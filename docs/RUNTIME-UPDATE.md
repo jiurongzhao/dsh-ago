@@ -274,10 +274,10 @@ RuntimeUpdater.withSharedLock(this) {
 | 更新期需要空闲 | 1,603,109,715 B = 1.49 GB（压缩包 + 解压产物 + 10%） |
 | tar 条目数 | 71,366（普通文件 63,684 / 目录 7,670 / 软链 13） |
 | 包内 node | v26.14.0（可执行位已恢复） |
-| 同步到 `/data/local/tmp/dsh-ago` | 再占约 1.06 GB（无 root 时的兜底路径；有 root 时用软链） |
+| 同步到 `/data/local/tmp/dsh-ago` | **已停用**（2026-12-09：node 直接从私有 runtime exec，不再复制 1GB；见 KNOWN-LIMITS 12.3） |
 
 所以：**设备剩余空间 < 1.5GB 时 `diskPrecheck` 会直接拒绝更新**（比解压到一半失败要好）。
-下载流量按 330MB/次计，建议只在 Wi-Fi 下自动更新（UI 侧自行判断，代码里没做网络类型限制）。
+下载流量按 330MB/次计。**更新只由用户点击触发**（见文末「触发方式」）；代码里没做网络类型限制，由用户在点击前自行判断 Wi-Fi/流量。
 
 ## 9. 与 `TarGzExtractor` 的接口
 
@@ -477,3 +477,20 @@ dsh package.json         "version": "0.2.3-alpha.5"
 两者目前不统一：`scripts/make-test-runtime.sh` 与 `scripts/release-runtime.sh` 产出的都是 tar.gz，
 所以更新通道可用；若以后想统一成 zstd，需要把 `RuntimeUpdater` 的解压入口也换成
 `TarGzExtractor.extractAuto`（磁盘 File → InputStream 版），本轮未做，属于明确未验证项。
+
+### 9. 触发方式：只有用户点一下才更新（明确约束，2026-12-09）
+
+这是**产品约束**，不是实现细节：
+
+- **App 没有任何自动/定时更新路径**。代码里 `RuntimeUpdater.apply(...)` 的唯一调用方是
+  `UpdateActivity`（`app/src/main/java/com/dshago/UpdateActivity.kt:343`）；
+  `BootReceiver`、`DshServerService`（5s 监控）、`InitActivity`、`MainActivity` 都**不调用**它
+  （`grep -rn "RuntimeUpdater" app/src/main/java` 可核对）。
+- 用户入口：长按图标 →「检查运行环境更新」快捷方式，或打开 `UpdateActivity`，
+  先「检查更新」，再**点「开始更新」**才下载/解压/切换/重启。
+- `server/start.js` 启动时的 `checkUpdates()` **只查询版本并写 `update-check.json`**，
+  不下载、不安装、不切换；`DSH_UPDATE_CHECK=off` 可完全关掉这个检查。
+- `UpdateActivity` 的 `--es action check|apply` intent 是**自动化验收入口**（本机无法注入触摸，
+  端到端只能这样触发），需要显式 `am start`，不属于用户常规路径；它也不会被任何后台组件调用。
+- 维护侧的「跟随官方上游」也是手动命令：`bash scripts/follow-upstream.sh --apply`
+  （`--check` 只读版本，`--apply` 才更新 vendor + 重建资产 + 刷新 App 内更新清单）。

@@ -124,9 +124,14 @@ docs/                   全部文档（见下）
 | DSH 本体 | `scripts/update-vendor.sh --check / --to <ver>` | ✅（早些时候验证；上游最新就是 0.2.3-alpha.4） |
 | node | `scripts/update-node.sh --check / --switch / --rollback` | ✅ |
 | 内核（Cromite） | `scripts/update-kernel.sh --check / --apply / --rollback` | ✅ `--apply` 本轮首次跑通（下载/校验/安装/复查 + 预置 FRE）；回滚未跑（无上一版） |
-| App 内 runtime | `UpdateActivity`（intent: `--es action check|apply`）+ `runtime/manifest.json` | ✅ 本轮端到端跑通（**载荷是合成版本 0.2.3-alpha.5**，上游无新版本） |
+| App 内 runtime | 用户点击 `UpdateActivity` 的「开始更新」+ `runtime/manifest.json`（`--es action check|apply` 仅验收用） | ✅ 本轮端到端跑通（**载荷是合成版本 0.2.3-alpha.5**，上游无新版本） |
+| 跟随官方上游 | `scripts/follow-upstream.sh --check / --apply` | ✅ 新增：以 npm 官方 dist-tags 为准，`--apply` 才更新 vendor + zstd 资产 + App 内更新清单（手动执行） |
 
-启动检查：`server/start.js` 异步写 `update-check.json`（三线汇总 + 47 项自检），`DSH_UPDATE_CHECK=off` 可关。
+启动检查：`server/start.js` 异步写 `update-check.json`（三线汇总 + 47 项自检），**只检查不更新**，`DSH_UPDATE_CHECK=off` 可关。
+
+> **更新触发规则（用户定调）**：App 只在用户点一下（快捷方式/更新页「开始更新」）时才下载安装；
+> 没有任何后台/定时自动更新。官方上游发版后，维护者手动跑 `scripts/follow-upstream.sh --apply`
+> 重建 Android 兼容 runtime 并刷新清单，用户再点一次完成升级。
 
 ---
 

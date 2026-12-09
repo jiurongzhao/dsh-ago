@@ -27,7 +27,15 @@ umask 022
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(dirname "$SCRIPT_DIR")"
-VENDOR_AI="$ROOT/vendor/deepseek-ai"
+# 当前布局：vendor-current → vendor-<版本>/，里面有 node_modules/ 与 deepseek-ai/（审计树）。
+# 旧布局 vendor/deepseek-ai 只在老仓库里出现，这里保留回退。
+if [ -d "$ROOT/vendor-current/deepseek-ai" ]; then
+  VENDOR_AI="$ROOT/vendor-current/deepseek-ai"
+elif [ -d "$ROOT/vendor/deepseek-ai" ]; then
+  VENDOR_AI="$ROOT/vendor/deepseek-ai"
+else
+  VENDOR_AI="$ROOT/vendor-current/deepseek-ai"
+fi
 LOCAL_PKG="$VENDOR_AI/dsh/package.json"
 REGISTRY_URL="https://registry.npmjs.org/@deepseek-ai%2Fdsh"
 
