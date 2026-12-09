@@ -84,6 +84,12 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- 常驻 DSH 服务（前台服务）：保持 node server/start.js 存活，实现秒开 -->
+        <service
+            android:name=".DshServerService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- 开机自启：BOOT_COMPLETED → 重新初始化权限 + 启动 Node 守护进程 -->
         <receiver
             android:name=".BootReceiver"

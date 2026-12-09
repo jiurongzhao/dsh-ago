@@ -22,3 +22,6 @@ server/prebuilt/bionic-node/SHA256SUMS
 
 # runtime 打包产物（329MB，由 scripts/pack-runtime.sh 生成）
 app/src/main/assets/runtime.tar.gz
+
+# 控制面实验产物 / 临时目录
+.dsh/

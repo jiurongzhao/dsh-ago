@@ -7,4 +7,6 @@
     <string name="floating_channel_name">Floating Terminal</string>
     <string name="floating_channel_desc">Persistent notification for the floating button (foreground service)</string>
     <string name="floating_button_text">Terminal</string>
+    <string name="server_channel_name">DSH Server</string>
+    <string name="server_channel_desc">Keeps the DSH service running for instant launch</string>
 </resources>

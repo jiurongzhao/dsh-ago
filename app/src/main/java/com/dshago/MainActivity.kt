@@ -4,9 +4,12 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
 import android.view.KeyEvent
 import android.view.View
 import android.webkit.WebView
+import android.webkit.WebViewClient
 
 /**
  * 主容器：全屏加载本地 DSH Web 界面。
@@ -28,6 +31,17 @@ class MainActivity : Activity() {
     @SuppressLint("NewApi", "PrivateApi")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val t0 = SystemClock.elapsedRealtime()
+
+        // 秒开：先起渲染容器（WebView/ActivityView 提前创建 + loadUrl），
+        // 权限/服务初始化延后异步执行，不阻塞首帧。
+        // 关键：内置 Chromium 未安装时直接走 WebView，避免 ActivityView 3s 降级黑屏等待。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && EmbeddedChromium.isAvailable(this)) {
+            setupActivityView()
+        } else {
+            setupWebView()
+        }
+        Log.i(TAG, "[warm] MainActivity 容器已启动（${SystemClock.elapsedRealtime() - t0}ms）")
 
         // 最高权限初始化 + 后台服务（异步，不阻塞 UI）
         RootBootstrap.init(this)
@@ -37,12 +51,6 @@ class MainActivity : Activity() {
         // 权限层：root 静默授权 / 无 root 跳设置页 + 运行时权限
         PermissionGate.init(this)
         PermissionGate.requestRuntimePermissions(this)
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            setupActivityView()
-        } else {
-            setupWebView()
-        }
     }
 
     /** 反射构造 @hide 的 android.app.ActivityView；任何异常都降级到 WebView。 */
@@ -96,11 +104,25 @@ class MainActivity : Activity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun setupWebView() {
+        val t0 = SystemClock.elapsedRealtime()
         val web = WebView(this)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
         web.settings.allowFileAccess = false
         web.setBackgroundColor(0xFF101010.toInt())
+        web.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                Log.i(TAG, "[warm] WebView onPageStarted（${SystemClock.elapsedRealtime() - t0}ms）")
+            }
+
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                Log.i(TAG, "[warm] WebView onPageCommitVisible（${SystemClock.elapsedRealtime() - t0}ms）")
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                Log.i(TAG, "[warm] WebView onPageFinished（${SystemClock.elapsedRealtime() - t0}ms）")
+            }
+        }
         setContentView(web)
         fallbackWebView = web
         web.loadUrl(URL)
@@ -118,6 +140,8 @@ class MainActivity : Activity() {
     }
 
     private companion object {
+        const val TAG = "dshago"
+
         /** 反向代理监听地址（server/start.js 的 8080）。 */
         const val URL = "http://127.0.0.1:8080"
     }

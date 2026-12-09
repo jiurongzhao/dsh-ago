@@ -7,4 +7,6 @@
     <string name="floating_channel_name">悬浮终端</string>
     <string name="floating_channel_desc">悬浮按钮常驻通知（用于前台服务）</string>
     <string name="floating_button_text">终端</string>
+    <string name="server_channel_name">DSH 服务</string>
+    <string name="server_channel_desc">保持 DSH 服务常驻，实现秒开</string>
 </resources>

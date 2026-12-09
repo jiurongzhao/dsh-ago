@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.View
@@ -15,6 +16,8 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import java.net.HttpURLConnection
+import java.net.URL
 
 /**
  * 启动页：首次启动自动初始化 + 进度展示 + 就绪后切 WebView。
@@ -35,6 +38,7 @@ class InitActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val t0 = SystemClock.elapsedRealtime()
 
         // 只做最高权限初始化（异步，不阻塞 UI）。
         // 刻意不在这里调 PermissionGate：无 root 时它会跳转系统设置页，把纯进度页挡住；
@@ -42,7 +46,31 @@ class InitActivity : Activity() {
         RootBootstrap.init(this)
 
         setContentView(buildUi())
-        startInit()
+
+        // 秒开：后台线程做 50ms 轻量探测 8080。
+        // 注意：网络操作不能放在主线程（否则 NetworkOnMainThreadException），必须开线程探测。
+        Thread {
+            val ready = probeReady(PROBE_MS)
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                if (ready) {
+                    Log.i(FirstRunInitializer.TAG, "[warm] 8080 已就绪（${SystemClock.elapsedRealtime() - t0}ms），直接进 MainActivity")
+                    keepServerAlive()
+                    openMain()
+                } else {
+                    Log.i(FirstRunInitializer.TAG, "[warm] 8080 未就绪（${SystemClock.elapsedRealtime() - t0}ms），走完整初始化")
+
+                    // 已初始化（runtime 就位）但服务没跑：先拉起常驻服务恢复 node，避免 60s 空等。
+                    // 真·首启（未初始化）不在这里起服务，交给 FirstRunInitializer 解压完成后统一拉起（避免双份解压）。
+                    if (FirstRunInitializer.isInitialized(this)) {
+                        Log.i(FirstRunInitializer.TAG, "[warm] 已初始化但 8080 未就绪，先拉起常驻服务恢复 node")
+                        keepServerAlive()
+                    }
+
+                    startInit()
+                }
+            }
+        }.start()
     }
 
     private fun buildUi(): View {
@@ -139,6 +167,7 @@ class InitActivity : Activity() {
     private fun onInitDone(result: FirstRunInitializer.Result) {
         if (result.started) {
             Log.i(FirstRunInitializer.TAG, "[init] 就绪，进入 WebView")
+            keepServerAlive()
             openMain()
         } else {
             Log.i(FirstRunInitializer.TAG, "[init] 未就绪，显示兜底交互 detail=${result.detail}")
@@ -146,6 +175,26 @@ class InitActivity : Activity() {
             fallbackLayout?.visibility = View.VISIBLE
         }
     }
+
+    /** 把 node 守护挂到常驻前台服务上（幂等，重复调用无害）。 */
+    private fun keepServerAlive() {
+        DshServerService.start(this)
+    }
+
+    /**
+     * 轻量探测 8080（50ms 超时）；返回非 5xx 视为服务就绪。
+     * 必须在后台线程调用（网络操作），同 [FirstRunInitializer] 的探活方式。
+     */
+    private fun probeReady(timeoutMs: Int): Boolean = runCatching {
+        val conn = URL("http://127.0.0.1:8080/").openConnection() as HttpURLConnection
+        conn.connectTimeout = timeoutMs
+        conn.readTimeout = timeoutMs
+        conn.requestMethod = "GET"
+        conn.instanceFollowRedirects = false
+        val code = conn.responseCode
+        runCatching { conn.disconnect() }
+        code in 200..399
+    }.getOrDefault(false)
 
     /** 就绪后切到主容器（WebView）。 */
     private fun openMain() {
@@ -200,5 +249,10 @@ class InitActivity : Activity() {
         progressView = null
         fallbackLayout = null
         super.onDestroy()
+    }
+
+    private companion object {
+        /** 秒开探测 8080 的超时（ms）。 */
+        const val PROBE_MS = 50
     }
 }
