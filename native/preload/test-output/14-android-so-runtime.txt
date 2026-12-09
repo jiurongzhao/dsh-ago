@@ -1,0 +1,42 @@
+# 14-android-so-runtime
+# date: 2026-12-09T19:36:36+00:00
+# cmd: bash /home/sfghhb/work/dsh-ago/native/preload/test/android-so-runtime.sh
+# ------------------------------------------------------------
+linker:      /system/bin/linker64
+bionic node: /data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/server/prebuilt/bionic-node/bin/node
+so:          /data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/preload/build/android-arm64/libdshago_preload.so
+  -rwxr-xr-x 1 cortex cortex 24640 Dec  9 19:36 /data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/preload/build/android-arm64/libdshago_preload.so
+
+--- 0) 无 LD_PRELOAD（基线） ---
+bionic node v26.14.0 arm64 pid=24915
+LD_PRELOAD=<unset>
+DSHAGO_READ_DENY=<unset>
+read /etc/hostname -> OK（未被拦截）
+child seccomp -> "NoNewPrivs: 0 Seccomp: 0"
+本库是否出现在 /proc/self/maps -> 否（未被加载）
+dlopen -> dlopen failed: library "/nonexistent.so" not found
+判定: LD_PRELOAD 是否生效 = 否
+rc=0
+
+--- 1) LD_PRELOAD=不存在的路径（对照） ---
+bionic node v26.14.0 arm64 pid=24924
+LD_PRELOAD=<unset>
+DSHAGO_READ_DENY=<unset>
+read /etc/hostname -> OK（未被拦截）
+child seccomp -> "NoNewPrivs: 0 Seccomp: 0"
+本库是否出现在 /proc/self/maps -> 否（未被加载）
+dlopen -> dlopen failed: library "/nonexistent.so" not found
+判定: LD_PRELOAD 是否生效 = 否
+rc=0
+
+--- 2) LD_PRELOAD=本库 android-arm64 产物 ---
+bionic node v26.14.0 arm64 pid=24933
+LD_PRELOAD=<unset>
+DSHAGO_READ_DENY=/etc/hostname
+read /etc/hostname -> OK（未被拦截）
+child seccomp -> "NoNewPrivs: 0 Seccomp: 0"
+本库是否出现在 /proc/self/maps -> 否（未被加载）
+dlopen -> dlopen failed: library "/nonexistent.so" not found
+判定: LD_PRELOAD 是否生效 = 否
+rc=0
+# exit: 0

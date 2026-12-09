@@ -40,9 +40,11 @@ class MainActivity : Activity() {
         // 秒开：先起渲染容器（WebView/ActivityView 提前创建 + loadUrl），
         // 权限/服务初始化延后异步执行，不阻塞首帧。
         // 关键：内置 Chromium 未安装时直接走 WebView，避免 ActivityView 3s 降级黑屏等待。
-        // 已装内核（如 update-kernel.sh 装的 Cromite）时，先预置「跳过首次运行」的 prefs：
-        // 只在第一次见到该包时做（~百毫秒 su），之后启动零开销；不做的话 ActivityView 会停在 FRE。
-        ChromiumProvisioner.prepareSync(this)
+        //
+        // 2026-12-10 修正（最终口径：默认按无 root）：**启动期不做任何 root 操作**——
+        // 原 `ChromiumProvisioner.prepareSync()`（写内核 FRE prefs，需 su）已从启动流程移除。
+        // 内核预置改为「用户/agent 明确触发 root 后」补做（见 InitActivity 的重试 root 成功分支）；
+        // 未预置时 ActivityView 可能停在 Cromite 首次运行页。
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && EmbeddedChromium.isAvailable(this)) {
             setupActivityView()
         } else {
@@ -50,14 +52,29 @@ class MainActivity : Activity() {
         }
         Log.i(TAG, "[warm] MainActivity 容器已启动（${SystemClock.elapsedRealtime() - t0}ms）")
 
-        // 最高权限初始化 + 后台服务（异步，不阻塞 UI）
-        RootBootstrap.init(this)
+        // 后台服务（异步，不阻塞 UI）。RootNodeLauncher.ensure 只走 App-uid/无 su 路径；
+        // ChromiumProvisioner.ensure 同样不再在启动期调用。
         RootNodeLauncher.ensure(this)
-        ChromiumProvisioner.ensure(this)
 
-        // 权限层：root 静默授权 / 无 root 跳设置页 + 运行时权限
-        PermissionGate.init(this)
-        PermissionGate.requestRuntimePermissions(this)
+        // 2026-12-10 修正：启动不再调用 su、不再预申请权限（只在功能需要时按需触发）。
+        // 这里只标记「新流程开始」（清 attempted + 重置 root 流程去重窗口）。
+        PermissionGate.onFlowStart(this)
+    }
+
+    /** 回到前台：只清流程标记（不申请、不跳设置页、不调用 su）。 */
+    override fun onResume() {
+        super.onResume()
+        PermissionGate.onFlowStart(this)
+    }
+
+    /** 系统权限框结果转发：清 attempted → 拒绝后「下次需要」仍可再弹一次。 */
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        PermissionGate.onRequestResult(this, requestCode)
     }
 
     /** 反射构造 @hide 的 android.app.ActivityView；任何异常都降级到 WebView。 */

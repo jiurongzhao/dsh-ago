@@ -1,0 +1,14 @@
+# 09-seccomp-baseline
+# date: 2026-12-09T19:36:30+00:00
+# cmd: env LD_PRELOAD=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/libdshago_preload.so DSHAGO_SECCOMP=none DSHAGO_TAG=ev-nosec bash -c echo '[baseline] seccomp=none：裸 mount/ptrace 走真实内核'; /home/sfghhb/work/dsh-ago/native/preload/build/probe_raw status;                /home/sfghhb/work/dsh-ago/native/preload/build/probe_raw mount; /home/sfghhb/work/dsh-ago/native/preload/build/probe_raw ptrace;                echo '[baseline] 裸 openat /etc/hostname（无路径策略）'; /home/sfghhb/work/dsh-ago/native/preload/build/probe_raw openat /etc/hostname
+# ------------------------------------------------------------
+[baseline] seccomp=none：裸 mount/ptrace 走真实内核
+  Seccomp:	0
+  Seccomp_filters:	0
+  NoNewPrivs:	0
+  CapEff:	0000000000000000
+{"probe":"raw-mount","ok":false,"errno":-1,"code":"Operation not permitted"}
+{"probe":"raw-ptrace","ok":true,"errno":0,"code":"-","ret":0}
+[baseline] 裸 openat /etc/hostname（无路径策略）
+{"probe":"raw-openat","ok":true,"errno":0,"code":"-","ret":3}
+# exit: 0

@@ -6,10 +6,43 @@
 // Load with:
 //   NODE_OPTIONS="--import /path/to/control/hook.mjs" node .../dsh/lib/bin.js web ...
 //
-// Three-file surface (everything else is this file's internals):
-//   control/hook.mjs     the only code (L2 module hook)
-//   control/policy.json  the only config (rules: module + export + action + pattern)
-//   control/audit.jsonl  auto-produced append-only audit trail
+// Four-file surface (everything else is this file's internals):
+//   control/hook.mjs            the only code (L2 module hook)
+//   control/policy.json         the only config (profiles → rules: module + export + action + pattern)
+//   control/profile.json        the process-wide active tier (written by server/start.js `/__dshago/mode`)
+//   control/session-tiers.json  optional per-session tier table (hot-reloaded; see below)
+//   control/audit.jsonl         auto-produced append-only audit trail
+//
+// 档位（profile）选择规则集，优先级从高到低：
+//   1. MEMBRANE_PROFILE 环境变量（server/start.js 按 tier 注入，最高优先级）
+//   2. <hook dir>/profile.json 的 `tier`（App「推理模型」选择器落盘的那份）
+//   3. policy.json 的 `defaultProfile`
+//   4. policy.json 顶层 `rules`（旧格式 / 未知档位兜底；仍是原来的 kill-switch 语义）
+// 档位缺失或未知时退回 defaultProfile，再不行退回顶层 rules，绝不放行到「无规则」——
+// 唯一的 all-allow 出口仍然是「policy.json 整个文件不存在」。
+// 通用包装（刀 B，MEMBRANE_GENERIC=1）由 server/start.js 按档位决定：instant 不开，
+// thinking/pro/deep-research 打开，采样密度由 MEMBRANE_SAMPLE 控制。
+//
+// per-session 档位（可选，control/session-tiers.json，或 MEMBRANE_SESSION_TIERS 指定路径）：
+//   { "schema": 1, "sessions": { "<sessionId>": "instant|thinking|pro|deep-research" }, "default": "<tier>|null" }
+//   优先级：会话显式档位 > session-tiers.json 的 default > 上面 1/2/3 的全局档位链。
+//   default 为 null/缺省 = 未列出的会话回退全局档位（不改变既有行为）；
+//   文件缺失或 sessions 为空且 default 为 null = 特性关闭（热路径零额外开销）。
+//   sessionId 来源（resolveSessionId，全部防御式读取，取不到就返回 null）：
+//     · Session.append                → this.id（Session 实例的 header.id getter）
+//     · SessionStore.prepare          → data.header.id（data 参数）
+//     · SessionStore.get              → id 实参（字符串）
+//     · SessionStore.flush            → session.id（第一个实参）
+//     · executeToolBatch/<ToolsService>.execute → input.agent.session.id（ReactLoopAgent.session）
+//     · ReactLoopAgent.*              → this.session.id
+//     · 其它 export                    → this.session.id / this.id / args[0].agent.session.id 兜底
+//   取不到 sessionId ⇒ 回退全局档位，绝不猜成某个会话。
+//   审计行（rule 命中/deny/redact/generic 采样）都带 sessionId + tier + tierSource。
+//   fs.watch 热更新：改 session-tiers.json 后 ~60ms 内生效，无需重启进程。
+//   边界：per-session 只覆盖**策略层**（audit/deny/redact 规则集）。进程级收紧
+//   （PM allowlist / cgroup / rlimit / seccomp / LD_PRELOAD / MEMBRANE_GENERIC 采样开关）
+//   在 dsh 子进程 spawn 时由 server/start.js 按进程档位一次性决定，仍是**全局**的，
+//   无法按会话切换——同一进程里所有会话共享同一份进程级收紧。
 //
 // Two hard constraints (do not relax):
 //   1. Audit is APPEND-ONLY. This file never deletes or rewrites audit lines;
@@ -33,9 +66,13 @@
 //
 // 刀 B — generic D0 wrapping (opt-in, env-gated):
 //   MEMBRANE_GENERIC=1        enable generic wrapping driven by control/atoms.json
-//   MEMBRANE_SAMPLE=N         audit 1 call in N per atom (default 50)
+//   MEMBRANE_SAMPLE=N         audit 1 call in N per atom (default 200)
 //   MEMBRANE_ATOMS=<path>     override the atom registry (default control/atoms.json)
 //   MEMBRANE_GENERIC_STATS=<path>  write a JSON snapshot of what got wrapped
+//   MEMBRANE_PROFILE=<name>   pick a policy.json profile (instant/thinking/pro/deep-research);
+//                             overrides control/profile.json (server/start.js 按 tier 注入)
+//   MEMBRANE_SAMPLE=N         generic sampling density (产品默认 1/200，三档通用档一致；
+//                             50 = ~+9.5s 启动、25/10 实测 >110s 起不来，只用于短时取证)
 //   Only registry rows with status === "wrappable" and kind function/class/var-let
 //   are wrapped. `const` / `const-object` / `forwarded` / needs-source-rewrite rows
 //   are skipped. Bindings already wrapped by WRAP_TABLE are never wrapped twice.
@@ -44,7 +81,7 @@
 
 import { registerHooks } from 'node:module'
 import { appendFileSync, readFileSync, existsSync, watch, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 // ---------------------------------------------------------------------------
@@ -53,8 +90,19 @@ import { fileURLToPath } from 'node:url'
 
 const HOOK_DIR = dirname(fileURLToPath(import.meta.url))
 const POLICY_PATH = join(HOOK_DIR, 'policy.json')
+const PROFILE_PATH = join(HOOK_DIR, 'profile.json')
+// per-session 档位表：默认 <hook dir>/session-tiers.json；测试/多实例可用 env 覆盖。
+const SESSION_TIERS_PATH = process.env.MEMBRANE_SESSION_TIERS
+  ? resolve(process.env.MEMBRANE_SESSION_TIERS)
+  : join(HOOK_DIR, 'session-tiers.json')
 const DEFAULT_AUDIT_PATH = process.env.MEMBRANE_LOG ?? join(HOOK_DIR, 'audit.jsonl')
 const MAX_SUMMARY = Number(process.env.MEMBRANE_SUMMARY_MAX ?? 500) || 500
+
+// 档位显式覆盖（server/start.js 按 tier 注入 MEMBRANE_PROFILE=instant|thinking|pro|deep-research）。
+const PROFILE_OVERRIDE = (() => {
+  const raw = process.env.MEMBRANE_PROFILE
+  return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : null
+})()
 
 function diag(message) {
   process.stderr.write(`[membrane] ${message}\n`)
@@ -114,8 +162,8 @@ const WRAP_TABLE = {
 
 const GENERIC_ENABLED = process.env.MEMBRANE_GENERIC === '1'
 const GENERIC_SAMPLE = (() => {
-  const n = Number(process.env.MEMBRANE_SAMPLE ?? 50)
-  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 50
+  const n = Number(process.env.MEMBRANE_SAMPLE ?? 200)
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 200
 })()
 const ATOMS_PATH = process.env.MEMBRANE_ATOMS ?? join(HOOK_DIR, 'atoms.json')
 const GENERIC_STATS_PATH = process.env.MEMBRANE_GENERIC_STATS ?? null
@@ -241,8 +289,28 @@ function loadGenericIndex() {
 
 let auditPath = DEFAULT_AUDIT_PATH
 let policyRules = []
+// 当前生效的档位名（null = 顶层 rules；profile.json 变更会在热重载时重新解析）。
+let activeProfile = null
 // Fast index: "module\0export" → matching rules. Empty ⇒ zero overhead pass-through.
 let ruleIndex = new Map()
+// 每个 profile 一份索引（per-session 档位按会话切规则集时用）：profileName → Map。
+// 未配置 session-tiers.json 时这份表只用于查询，不参与热路径。
+let profileIndexes = new Map()
+// 出现在任意一份 profile 规则集里的 "module\0export" 集合。per-session 只在命中这些
+// 边界时才需要在热路径解析 sessionId（换档位对没规则的 export 不可能有差异）。
+let profiledKeys = new Set()
+// per-session 档位表状态：
+//   active=false                      → 特性关闭，热路径完全不解析 sessionId（零开销）
+//   sessions: Map<sessionId, tier>    → 显式会话档位
+//   defaultTier: string|null          → 未列出会话的档位；null = 回退全局档位
+let sessionTiers = {
+  active: false,
+  file: SESSION_TIERS_PATH,
+  sessions: new Map(),
+  defaultTier: null,
+  loadedAt: null,
+  error: null,
+}
 
 function escapeRe(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -329,32 +397,82 @@ function normalizeRules(rules) {
     if (typeof r.module !== 'string' || typeof r.export !== 'string') continue
     if (r.action !== 'audit' && r.action !== 'deny' && r.action !== 'redact') continue
     let pattern = null
+    let flags = null
     if (r.pattern !== undefined && r.pattern !== null) {
       try {
-        new RegExp(r.pattern)
+        flags = typeof r.flags === 'string' ? [...r.flags].filter((f) => RULE_FLAGS.has(f)).join('') : null
+        new RegExp(r.pattern, flags ?? '')
         pattern = String(r.pattern)
+        if (flags === '') flags = null
       } catch {
         diag(`policy rule ${r.module}/${r.export} has invalid pattern; skipped`)
         continue
       }
     }
-    out.push({ module: r.module, export: r.export, action: r.action, pattern })
+    out.push({ module: r.module, export: r.export, action: r.action, pattern, flags })
   }
   return out
 }
 
-function rebuildIndex() {
+/** rules 数组 → "module\0export" → rules[] 的索引。 */
+function indexFromRules(rules) {
   const map = new Map()
-  for (const r of policyRules) {
+  for (const r of rules) {
     const key = `${r.module}\u0000${r.export}`
     const list = map.get(key)
     if (list) list.push(r)
     else map.set(key, [r])
   }
-  ruleIndex = map
+  return map
 }
 
-// Returns { status: 'ok'|'missing'|'invalid', logPath?, rules?, error? }.
+function rebuildIndex() {
+  ruleIndex = indexFromRules(policyRules)
+}
+
+// ---------------------------------------------------------------------------
+// 档位选择 —— MEMBRANE_PROFILE > control/profile.json:tier > defaultProfile > rules
+// ---------------------------------------------------------------------------
+
+// 读 <hook dir>/profile.json 的 tier；缺文件/坏 JSON/字段非法都返回 null（继续往后退）。
+function profileNameFromFile() {
+  try {
+    const doc = JSON.parse(readFileSync(PROFILE_PATH, 'utf8'))
+    if (doc && typeof doc.tier === 'string' && doc.tier.trim() !== '') return doc.tier.trim()
+  } catch { /* 缺文件 / 坏 JSON：由下层兜底 */ }
+  return null
+}
+
+/**
+ * 选出该用哪份规则集。
+ * 返回 { profile, rules, fallback? }：profile 是最终生效的档位名（可能是 null = 顶层 rules）。
+ */
+function selectProfile(parsed) {
+  const requested = PROFILE_OVERRIDE ?? profileNameFromFile()
+    ?? (typeof parsed.defaultProfile === 'string' && parsed.defaultProfile ? parsed.defaultProfile : null)
+  const profiles = parsed.profiles && typeof parsed.profiles === 'object' ? parsed.profiles : null
+  if (profiles === null) return { profile: null, rules: parsed.rules } // 旧格式 policy.json
+  if (requested !== null && Object.prototype.hasOwnProperty.call(profiles, requested)) {
+    const entry = profiles[requested]
+    const rules = entry && Array.isArray(entry.rules) ? entry.rules : []
+    if (!entry || !Array.isArray(entry.rules)) diag(`profile "${requested}" 无 rules 数组；按空规则集处理`)
+    return { profile: requested, rules }
+  }
+  // 未知名：退回 defaultProfile，再退回顶层 rules（保持旧语义，绝不放行）。
+  const fallback = typeof parsed.defaultProfile === 'string' && parsed.defaultProfile
+    && Object.prototype.hasOwnProperty.call(profiles, parsed.defaultProfile)
+    ? parsed.defaultProfile
+    : null
+  if (fallback !== null) {
+    diag(`unknown profile "${requested}"; fallback to "${fallback}"`)
+    const entry = profiles[fallback]
+    return { profile: fallback, requested, rules: entry && Array.isArray(entry.rules) ? entry.rules : [] }
+  }
+  diag(`unknown profile "${requested}"; fallback to top-level rules`)
+  return { profile: null, requested, rules: parsed.rules }
+}
+
+// Returns { status: 'ok'|'missing'|'invalid', logPath?, rules?, profile?, error? }.
 function readPolicyFile() {
   if (!existsSync(POLICY_PATH)) return { status: 'missing' }
   let raw
@@ -370,7 +488,21 @@ function readPolicyFile() {
     if (!process.env.MEMBRANE_LOG && typeof parsed.logPath === 'string' && parsed.logPath) {
       logPath = isAbsolute(parsed.logPath) ? parsed.logPath : resolve(HOOK_DIR, parsed.logPath)
     }
-    return { status: 'ok', logPath, rules: normalizeRules(parsed.rules) }
+    const selected = selectProfile(parsed)
+    // 全量 profile 索引：per-session 档位要能按会话切到「非当前进程档位」的规则集。
+    const profileIndexes = new Map()
+    const profiledKeys = new Set()
+    const profiles = parsed.profiles && typeof parsed.profiles === 'object' ? parsed.profiles : null
+    if (profiles !== null) {
+      for (const [name, entry] of Object.entries(profiles)) {
+        const rules = entry && Array.isArray(entry.rules) ? entry.rules : []
+        const index = indexFromRules(normalizeRules(rules))
+        profileIndexes.set(name, index)
+        for (const key of index.keys()) profiledKeys.add(key)
+      }
+    }
+    return { status: 'ok', logPath, rules: normalizeRules(selected.rules), profile: selected.profile,
+      requestedProfile: selected.requested ?? null, profileIndexes, profiledKeys, profilesKnown: profiles !== null }
   } catch (error) {
     return { status: 'invalid', error: String(error && error.message) }
   }
@@ -380,20 +512,230 @@ function applyPolicy(loaded, reason) {
   if (loaded.status === 'missing') {
     // Kill switch: file gone ⇒ all-allow.
     policyRules = []
+    profileIndexes = new Map()
+    profiledKeys = new Set()
+    activeProfile = null
     rebuildIndex()
     auditAppend({ ts: Date.now(), event: 'policy-reload', reason: 'missing', rules: 0, note: 'kill-switch: policy.json absent, all allow' })
     diag(`policy-reload (missing): all allow`)
   } else if (loaded.status === 'ok') {
     policyRules = loaded.rules
+    profileIndexes = loaded.profileIndexes
+    profiledKeys = loaded.profiledKeys
     auditPath = loaded.logPath
+    activeProfile = loaded.profile
     rebuildIndex()
-    auditAppend({ ts: Date.now(), event: 'policy-reload', reason: reason ?? 'startup', rules: policyRules.length, logPath: auditPath })
-    diag(`policy loaded: ${policyRules.length} rule(s), audit=${auditPath}`)
+    auditAppend({ ts: Date.now(), event: 'policy-reload', reason: reason ?? 'startup', profile: activeProfile,
+      requestedProfile: loaded.requestedProfile ?? activeProfile, source: PROFILE_OVERRIDE !== null ? 'env' : 'file/default',
+      generic: GENERIC_ENABLED, rules: policyRules.length, logPath: auditPath,
+      sessionTiers: { active: sessionTiers.active, sessions: sessionTiers.sessions.size, default: sessionTiers.defaultTier } })
+    diag(`policy loaded: profile=${activeProfile ?? '(top-level rules)'} rules=${policyRules.length} generic=${GENERIC_ENABLED} audit=${auditPath}`)
   } else {
     // Invalid JSON keeps the previous rules (never silently open the gate).
     auditAppend({ ts: Date.now(), event: 'policy-reload', reason: 'invalid', error: loaded.error, rules: policyRules.length, note: 'kept previous rules' })
     diag(`policy-reload (invalid JSON): kept previous rules — ${loaded.error}`)
   }
+}
+
+// ---------------------------------------------------------------------------
+// per-session 档位 —— control/session-tiers.json（fs.watch 热更新）
+//
+// 只切**策略层**（audit/deny/redact 规则集）：同一进程里的两个会话可以有不同档位，
+// 因此「同一个工具调用」在两个会话里可以一个只审计、另一个被拦。
+// 进程级收紧（PM/cgroup/rlimit/seccomp/LD_PRELOAD/MEMBRANE_GENERIC）在 spawn 时
+// 按进程档位决定，仍是全局的——per-session 无法改变它（边界，见报告）。
+// ---------------------------------------------------------------------------
+
+// 读档位表。缺文件/坏 JSON/坏字段都不抛：无效项逐条忽略并 diag。
+function readSessionTiersFile() {
+  if (!existsSync(SESSION_TIERS_PATH)) return { status: 'missing' }
+  let raw
+  try {
+    raw = readFileSync(SESSION_TIERS_PATH, 'utf8')
+  } catch (error) {
+    return { status: 'invalid', error: String(error && error.message) }
+  }
+  let doc
+  try {
+    doc = JSON.parse(raw)
+  } catch (error) {
+    return { status: 'invalid', error: String(error && error.message) }
+  }
+  if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) {
+    return { status: 'invalid', error: 'root is not an object' }
+  }
+  const sessions = new Map()
+  if (doc.sessions !== undefined && doc.sessions !== null) {
+    if (typeof doc.sessions !== 'object' || Array.isArray(doc.sessions)) {
+      return { status: 'invalid', error: '"sessions" is not an object' }
+    }
+    for (const [sessionId, tier] of Object.entries(doc.sessions)) {
+      if (typeof sessionId !== 'string' || sessionId === '') continue
+      if (typeof tier !== 'string' || tier.trim() === '') {
+        diag(`session-tiers: session "${sessionId}" 的档位非法；忽略`)
+        continue
+      }
+      sessions.set(sessionId, tier.trim())
+    }
+  }
+  let defaultTier = null
+  if (doc.default !== undefined && doc.default !== null) {
+    if (typeof doc.default !== 'string' || doc.default.trim() === '') {
+      diag('session-tiers: "default" 必须是档位字符串或 null；忽略')
+    } else {
+      defaultTier = doc.default.trim()
+    }
+  }
+  return { status: 'ok', sessions, defaultTier }
+}
+
+function applySessionTiers(loaded, reason) {
+  if (loaded.status === 'ok') {
+    const active = loaded.sessions.size > 0 || loaded.defaultTier !== null
+    sessionTiers = {
+      active,
+      file: SESSION_TIERS_PATH,
+      sessions: loaded.sessions,
+      defaultTier: loaded.defaultTier,
+      loadedAt: Date.now(),
+      error: null,
+    }
+    if (active) {
+      auditAppend({ ts: Date.now(), event: 'session-tiers', reason: reason ?? 'startup', file: SESSION_TIERS_PATH,
+        default: sessionTiers.defaultTier,
+        sessions: Object.fromEntries([...sessionTiers.sessions.entries()].sort()) })
+      diag(`session tiers: ${sessionTiers.sessions.size} session(s), default=${sessionTiers.defaultTier ?? '(global)'} file=${SESSION_TIERS_PATH}`)
+    } else if (reason !== 'startup') {
+      diag(`session tiers: 空表，per-session 特性关闭（${SESSION_TIERS_PATH}）`)
+    }
+  } else if (loaded.status === 'missing') {
+    const was = sessionTiers.active
+    sessionTiers = { active: false, file: SESSION_TIERS_PATH, sessions: new Map(), defaultTier: null, loadedAt: Date.now(), error: null }
+    if (was) {
+      auditAppend({ ts: Date.now(), event: 'session-tiers', reason: 'missing', file: SESSION_TIERS_PATH,
+        note: 'session-tiers.json absent; per-session tiers off' })
+      diag('session tiers: 文件缺失，回退全局档位')
+    }
+  } else {
+    // 坏 JSON 保留上一份（绝不悄悄放大权限，与 policy.json 同语义）。
+    sessionTiers.error = loaded.error ?? 'invalid'
+    auditAppend({ ts: Date.now(), event: 'session-tiers', reason: 'invalid', error: sessionTiers.error, note: 'kept previous session tiers' })
+    diag(`session tiers invalid: ${sessionTiers.error}; 保留上一份`)
+  }
+}
+
+// --- sessionId 提取：全部防御式读取，取不到一律返回 null（绝不猜） ---
+
+function idProp(value) {
+  if (value === null || typeof value !== 'object') return null
+  try {
+    const id = value.id
+    return typeof id === 'string' && id !== '' ? id : null
+  } catch { return null }
+}
+
+// `.session.id` 优先，再退回 `.id`：ReactLoopAgent 的 `.id` 是 agent id，必须用 .session.id。
+function sessionOf(value) {
+  if (value === null || typeof value !== 'object') return null
+  let session
+  try { session = value.session } catch { session = undefined }
+  const fromSession = idProp(session)
+  if (fromSession !== null) return fromSession
+  return idProp(value)
+}
+
+function headerId(value) {
+  if (value === null || typeof value !== 'object') return null
+  let header
+  try { header = value.header } catch { return null }
+  return idProp(header)
+}
+
+// 工具/agent 调用的 input 对象：input.agent.session.id > input.session.id > input.header.id。
+// 刻意**不**读 input.id：工具调用块的 id（callId）不是 sessionId，误读会把审计栽给别的会话。
+function inputSessionId(arg) {
+  if (arg === null || typeof arg !== 'object') return null
+  let agent
+  try { agent = arg.agent } catch { agent = undefined }
+  const fromAgent = sessionOf(agent)
+  if (fromAgent !== null) return fromAgent
+  let session
+  try { session = arg.session } catch { session = undefined }
+  const fromSession = idProp(session)
+  if (fromSession !== null) return fromSession
+  return headerId(arg)
+}
+
+/**
+ * 从包装调用现场取 sessionId。
+ * 每个 export 的签名不同，所以按 export 显式取；未知 export 走通用兜底。
+ * @returns {string|null} 命中的 sessionId；取不到返回 null（调用方回退全局档位）。
+ */
+function resolveSessionId(spec, thisArg, args) {
+  const arg0 = args.length > 0 ? args[0] : undefined
+  switch (spec.export) {
+    case 'Session.append':
+      // Session 实例方法：this.id 是 header.id getter。
+      return idProp(thisArg) ?? sessionOf(arg0)
+    case 'SessionStore.prepare':
+      return headerId(arg0) ?? inputSessionId(arg0)
+    case 'SessionStore.get':
+      if (typeof arg0 === 'string' && arg0 !== '') return arg0
+      return sessionOf(arg0)
+    case 'SessionStore.flush':
+      return sessionOf(arg0) ?? idProp(arg0)
+    case 'executeToolBatch':
+    case 'ToolsService.execute':
+      return inputSessionId(arg0) ?? sessionOf(thisArg)
+    default:
+      break
+  }
+  const fromSelf = sessionOf(thisArg)
+  if (fromSelf !== null) return fromSelf
+  return inputSessionId(arg0)
+}
+
+// 档位名 → 规则索引。null = 顶层 rules（旧格式）；未知档位返回 null（由调用方回退）。
+function tierIndex(tier) {
+  if (tier === null) return ruleIndex
+  const found = profileIndexes.get(tier)
+  if (found !== undefined) return found
+  if (activeProfile === tier) return ruleIndex
+  return null
+}
+
+/**
+ * 选出一次调用该用的规则集。
+ * 优先级：会话显式档位 > session-tiers.default > 全局档位（activeProfile → ruleIndex）。
+ * @returns {{tier: string|null, index: Map, source: string, requested?: string}}
+ */
+function tierPlan(sessionId) {
+  let tier = activeProfile
+  let source = 'global'
+  if (sessionTiers.active) {
+    if (sessionId !== null && sessionTiers.sessions.has(sessionId)) {
+      tier = sessionTiers.sessions.get(sessionId)
+      source = 'session'
+    } else if (sessionTiers.defaultTier !== null) {
+      tier = sessionTiers.defaultTier
+      source = 'session-default'
+    }
+  }
+  if (tier === activeProfile) return { tier: activeProfile, index: ruleIndex, source }
+  const index = tierIndex(tier)
+  if (index !== null) return { tier, index, source }
+  diag(`session tier "${tier}" 不在 policy.json profiles 里；回退全局档位 "${activeProfile ?? '(top-level rules)'}"`)
+  return { tier: activeProfile, index: ruleIndex, source: 'fallback-unknown', requested: tier }
+}
+
+// 审计行上的 sessionId/tier 标注。plan 为 null（热路径未启用 per-session）时惰性取 sessionId。
+function auditStamp(spec, thisArg, args, sessionId, plan) {
+  if (plan !== null) {
+    const stamp = { sessionId, tier: plan.tier ?? null, tierSource: plan.source }
+    if (plan.requested !== undefined) stamp.tierRequested = plan.requested
+    return stamp
+  }
+  return { sessionId: resolveSessionId(spec, thisArg, args), tier: activeProfile ?? null, tierSource: 'global' }
 }
 
 // ---------------------------------------------------------------------------
@@ -454,16 +796,20 @@ function summarize(value, max = MAX_SUMMARY) {
   }
 }
 
-function compilePattern(pattern) {
+// 规则可带 flag 子集（i / m / s / u）；'g' 恒开（redact 要 replaceAll）。
+const RULE_FLAGS = new Set(['i', 'm', 's', 'u'])
+
+function compilePattern(pattern, flags) {
+  const extra = typeof flags === 'string' ? [...flags].filter((f) => RULE_FLAGS.has(f)) : []
   try {
-    return new RegExp(pattern, 'g')
+    return new RegExp(pattern, ['g', ...new Set(extra)].join(''))
   } catch {
     return null
   }
 }
 
-function redact(value, pattern) {
-  const re = compilePattern(pattern)
+function redact(value, pattern, flags) {
+  const re = compilePattern(pattern, flags)
   if (!re) return value
   const seen = new WeakSet()
   const walk = (v) => {
@@ -483,12 +829,12 @@ function redact(value, pattern) {
   try { return walk(value) } catch { return value }
 }
 
-function redactArgs(spec, args, pattern) {
+function redactArgs(spec, args, pattern, flags) {
   const idxs = spec.redactArgIndexes
   if (!idxs) return args
   const out = args.slice()
   for (const i of idxs) {
-    if (i >= 0 && i < out.length) out[i] = redact(out[i], pattern)
+    if (i >= 0 && i < out.length) out[i] = redact(out[i], pattern, flags)
   }
   return out
 }
@@ -499,16 +845,21 @@ function redactArgs(spec, args, pattern) {
 
 function settle(base, result, t0) {
   if (result && typeof result.then === 'function') {
-    return Promise.resolve(result).then(
-      (value) => {
-        auditAppend({ ...base, ok: true, result: summarize(value), durationMs: Date.now() - t0 })
-        return value
-      },
-      (error) => {
-        auditAppend({ ...base, ok: false, error: String(error && error.message), durationMs: Date.now() - t0 })
-        throw error
-      },
-    )
+    // 观测式结算：只挂观察者，**原样返回** result，绝不换成 Promise.resolve(result)。
+    // 原因（实测 2026-12-10，3084 实例）：cordis 的 effect 协议认「thenable + 额外属性」——
+    // dsh-session-projection 会 `Object.assign(dispose, { then, catch, finally,
+    // [Symbol.toStringTag]: 'Promise' })` 造一个自定义 thenable 当 effect 用。换成真 Promise
+    // 之后：① 自定义 then 的身份/语义变了，cordis safeCollect 抛 `Invalid effect`；
+    // ② 后续再往真 Promise 上写只读 `Symbol.toStringTag` 抛 TypeError。
+    // 两者都会让 required 插件（agent-loop）激活失败 → 启动 fatal。观察者不改返回值即可避免。
+    const onValue = (value) => {
+      try { auditAppend({ ...base, ok: true, result: summarize(value), durationMs: Date.now() - t0 }) } catch { /* 审计失败不影响调用 */ }
+    }
+    const onError = (error) => {
+      try { auditAppend({ ...base, ok: false, error: String(error && error.message), durationMs: Date.now() - t0 }) } catch { /* 同上 */ }
+    }
+    try { result.then(onValue, onError) } catch { /* 恶意/一次性 thenable：放行，不拦业务 */ }
+    return result
   }
   auditAppend({ ...base, ok: true, result: summarize(result), durationMs: Date.now() - t0 })
   return result
@@ -520,7 +871,20 @@ function invokeWith(orig, thisArg, args, newTarget) {
 
 function call(spec, orig, thisArg, args, newTarget) {
   // `key` is precomputed when the spec is built: no string concat on the hot path.
-  const candidates = ruleIndex.get(spec.key ?? `${spec.module}\u0000${spec.export}`)
+  const key = spec.key ?? `${spec.module}\u0000${spec.export}`
+  // per-session 档位：只有「配置了 session-tiers.json」且「这个 export 真出现在某份
+  // profile 规则集里」才在热路径解析 sessionId（否则换档位也不可能有规则差异）。
+  // 未启用时零额外开销（走全局 ruleIndex），审计行在写记录时才惰性补 sessionId。
+  const sessionAware = sessionTiers.active && profiledKeys.has(key)
+  let sessionId = null
+  let plan = null
+  let index = ruleIndex
+  if (sessionAware) {
+    sessionId = resolveSessionId(spec, thisArg, args)
+    plan = tierPlan(sessionId)
+    index = plan.index
+  }
+  const candidates = index.get(key)
   // Fast path: no policy rule targets this export.
   if (!candidates || candidates.length === 0) {
     if (!spec.generic) return invokeWith(orig, thisArg, args, newTarget)
@@ -533,7 +897,8 @@ function call(spec, orig, thisArg, args, newTarget) {
     const gt0 = Date.now()
     return settle(
       {
-        ts: gt0, event: 'audit', generic: true, atom: spec.atom,
+        ts: gt0, ...auditStamp(spec, thisArg, args, sessionId, plan),
+        event: 'audit', generic: true, atom: spec.atom,
         sample: spec.sample, sampleIndex: spec.hits,
         module: spec.module, export: spec.export,
         ...(spec.member !== undefined ? { member: spec.member } : {}),
@@ -548,7 +913,7 @@ function call(spec, orig, thisArg, args, newTarget) {
   let rule = null
   for (const r of candidates) {
     if (r.pattern) {
-      const re = compilePattern(r.pattern)
+      const re = compilePattern(r.pattern, r.flags)
       if (re && !re.test(argsSummary)) continue
     }
     rule = r
@@ -557,7 +922,8 @@ function call(spec, orig, thisArg, args, newTarget) {
   if (!rule) return invokeWith(orig, thisArg, args, newTarget)
 
   const t0 = Date.now()
-  const base = { ts: t0, module: spec.module, export: spec.export, action: rule.action, args: argsSummary }
+  const base = { ts: t0, ...auditStamp(spec, thisArg, args, sessionId, plan),
+    module: spec.module, export: spec.export, action: rule.action, args: argsSummary }
   if (spec.atom !== undefined) base.atom = spec.atom
 
   if (rule.action === 'deny') {
@@ -571,7 +937,7 @@ function call(spec, orig, thisArg, args, newTarget) {
 
   if (rule.action === 'redact') {
     if (spec.redactArgIndexes) {
-      const actual = redactArgs(spec, args, rule.pattern)
+      const actual = redactArgs(spec, args, rule.pattern, rule.flags)
       return settle({ ...base, event: 'redact', argsRedacted: summarize(actual) }, invokeWith(orig, thisArg, actual, newTarget), t0)
     }
     return settle({ ...base, action: 'redact-unsupported', note: 'no redact target; passed through' }, invokeWith(orig, thisArg, args, newTarget), t0)
@@ -761,6 +1127,33 @@ const membrane = {
       calls: genericStats.calls, samples: genericStats.samples,
     }
   },
+  // per-session 档位：现状快照（测试/CLI/报告取证用）。
+  sessionTiers() {
+    return {
+      file: SESSION_TIERS_PATH,
+      active: sessionTiers.active,
+      default: sessionTiers.defaultTier,
+      sessions: Object.fromEntries([...sessionTiers.sessions.entries()].sort()),
+      globalTier: activeProfile,
+      profiles: [...profileIndexes.keys()].sort(),
+      loadedAt: sessionTiers.loadedAt,
+      error: sessionTiers.error,
+    }
+  },
+  // 某个 sessionId 实际会用的档位与规则数（取不到 sessionId 时传 null 也能查全局回退）。
+  tierFor(sessionId) {
+    const resolved = typeof sessionId === 'string' && sessionId !== '' ? sessionId : null
+    const plan = tierPlan(resolved)
+    let rules = 0
+    for (const list of plan.index.values()) rules += list.length
+    return { sessionId: resolved, tier: plan.tier ?? null, tierSource: plan.source,
+      ...(plan.requested !== undefined ? { tierRequested: plan.requested } : {}), rules }
+  },
+  // 手动重读（fs.watch 之外的第二条路；测试/CLI 用）。
+  reloadSessionTiers() {
+    applySessionTiers(readSessionTiersFile(), 'manual')
+    return membrane.sessionTiers()
+  },
 }
 
 globalThis.__dshMembrane = membrane
@@ -882,6 +1275,7 @@ function loadHook(url, context, nextLoad) {
 // ---------------------------------------------------------------------------
 
 applyPolicy(readPolicyFile(), 'startup')
+applySessionTiers(readSessionTiersFile(), 'startup')
 loadGenericIndex()
 if (GENERIC_ENABLED && GENERIC_STATS_PATH !== null) {
   // Snapshot on normal exit; long-lived servers also snapshot periodically in call().
@@ -906,9 +1300,19 @@ function scheduleReload() {
   }, 60)
 }
 
+let sessionReloadTimer = null
+function scheduleSessionReload() {
+  if (sessionReloadTimer) return
+  sessionReloadTimer = setTimeout(() => {
+    sessionReloadTimer = null
+    applySessionTiers(readSessionTiersFile(), 'changed')
+  }, 60)
+}
+
 try {
   const watcher = watch(HOOK_DIR, (event, filename) => {
-    if (filename === 'policy.json' || filename === null) scheduleReload()
+    if (filename === 'policy.json' || filename === 'profile.json' || filename === null) scheduleReload()
+    if (filename === 'session-tiers.json') scheduleSessionReload()
   })
   // Never keep a short-lived process (e.g. `dsh --version`) alive just for the
   // watcher. A long-lived server has its own handles that keep the loop running.
@@ -917,9 +1321,22 @@ try {
   diag(`fs.watch failed; hot reload disabled: ${error && error.message}`)
 }
 
+// MEMBRANE_SESSION_TIERS 指到其它目录时，再挂一个 watcher（默认位置已在上面覆盖）。
+if (dirname(SESSION_TIERS_PATH) !== HOOK_DIR) {
+  try {
+    const tiersWatcher = watch(dirname(SESSION_TIERS_PATH), (event, filename) => {
+      if (filename === null || filename === basename(SESSION_TIERS_PATH)) scheduleSessionReload()
+    })
+    tiersWatcher.unref()
+  } catch (error) {
+    diag(`fs.watch(${dirname(SESSION_TIERS_PATH)}) failed; session-tier hot reload disabled: ${error && error.message}`)
+  }
+}
+
 try {
   registerHooks({ resolve: resolveHook, load: loadHook })
-  diag(`registerHooks installed; policy=${POLICY_PATH} audit=${auditPath} rules=${policyRules.length}`)
+  diag(`registerHooks installed; policy=${POLICY_PATH} profile=${activeProfile ?? '(top-level rules)'} audit=${auditPath} rules=${policyRules.length}`)
+  diag(`session tiers: ${sessionTiers.active ? `${sessionTiers.sessions.size} session(s), default=${sessionTiers.defaultTier ?? '(global)'}` : 'off'} file=${SESSION_TIERS_PATH}`)
 } catch (error) {
   diag(`registerHooks FAILED: ${error && error.message}`)
 }

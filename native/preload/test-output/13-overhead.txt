@@ -1,0 +1,22 @@
+# 13-overhead
+# date: 2026-12-09T19:36:30+00:00
+# cmd: do_bench 200000
+# ------------------------------------------------------------
+[deep-preload] stage OK: /data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/libdshago_preload.so（canary 已确认 ld.so 能加载本库）
+== openat 开销（各 200000 次，目标 /data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/ok.txt）==
+-- 经 libc 符号（被本库拦截；DSHAGO_RESOLVE=canonical 默认）--
+{"mode":"libc","n":200000,"ok":200000,"fail":0,"total_ns":2196949563,"ns_per_op":10984.7}
+-- 经 libc 符号（本库拦截；DSHAGO_RESOLVE=lexical，跳过 realpath）--
+{"mode":"libc","n":200000,"ok":200000,"fail":0,"total_ns":486754395,"ns_per_op":2433.8}
+-- 经 libc 符号（不加载本库；仍受容器 libcortex-hook 影响）--
+{"mode":"libc","n":200000,"ok":200000,"fail":0,"total_ns":411038935,"ns_per_op":2055.2}
+-- 只跑 realpath（本库 canonical 模式的解析成本）--
+{"mode":"realpath","n":200000,"ok":200000,"fail":0,"total_ns":1594328592,"ns_per_op":7971.6}
+-- 裸 svc openat（无任何拦截，真实 syscall 成本）--
+{"mode":"raw","n":200000,"ok":200000,"fail":0,"total_ns":400702398,"ns_per_op":2003.5}
+== 启动开销（每种 100 次 /bin/true，5 轮 × 每轮 20 次，顺序轮转；基线已含容器 hook）==
+baseline                    :   1753 us/次
+baseline+hook(显式)       :   1805 us/次  (Δ vs baseline +51 us)
+preload(seccomp=none)       :   1871 us/次  (Δ vs baseline +117 us)
+preload(seccomp=builtin)    :   2283 us/次  (Δ vs baseline +529 us)
+# exit: 0

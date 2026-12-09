@@ -19,8 +19,9 @@
 
 const http = require('http');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const httpProxy = require('http-proxy');
 
 // 注意：dsh 的入口是 <包目录>/lib/bin.js，所以默认值必须指到 dsh 包本身，
@@ -367,6 +368,814 @@ function pluginPatchFiles() {
   }
   return [];
 }
+
+// ------------------------------------------------- 推理模型档位（官方设置页选择器）
+// 官方设置页「推理模型」行由 plugin/dshago-reasoning-modes 的 client 模块渲染（官方
+// SegmentedControl 原语），它用**同源**请求读写这里，不依赖 dsh 的 typert remote 协议
+// （Host 侧要暴露 Remote 命名空间需要 remote-client 类型生成，代价远超一个选择器）：
+//   GET  /__dshago/mode                      → { ok, tier, recommendedEffort, updatedAt, exists }
+//   POST /__dshago/mode  {"tier":"thinking"} → 原子写 control/profile.json 后返回同一形状
+// 落盘位置默认 <DSH_ROOT>/control/profile.json（DSHAGO_PROFILE_FILE 可覆盖）；DSH_ROOT 指向
+// 部署 runtime 时，这就是 control/hook.mjs 与深控启动器读的那份文件。
+// 档位表必须与 plugin/dshago-reasoning-modes/client.js 的 TIERS 保持一致（Host 为权威）。
+// 档位在 dsh 子进程 **spawn 时**读取一次：改档位对下次启动生效（进程级收紧无法热改）。
+const MODE_ROUTE = '/__dshago/mode';
+const MODE_TIERS = [
+  { id: 'instant', recommendedEffort: 'low' },
+  { id: 'thinking', recommendedEffort: 'high' },
+  { id: 'pro', recommendedEffort: 'max' },
+  { id: 'deep-research', recommendedEffort: 'max' },
+];
+const MODE_DEFAULT_TIER = 'thinking';
+const MODE_BODY_LIMIT = 4096;
+
+/** 档位档案文件：显式覆盖优先，否则落在部署目录的 control/ 下。 */
+function modeProfileFile() {
+  return process.env.DSHAGO_PROFILE_FILE
+    ? path.resolve(process.env.DSHAGO_PROFILE_FILE)
+    : path.join(DSH_ROOT, 'control', 'profile.json');
+}
+
+/** 档位 → 推荐推理等级；未知档位返回 null（调用方据此判非法）。 */
+function modeRecommendedEffort(tier) {
+  const entry = MODE_TIERS.find((candidate) => candidate.id === tier);
+  return entry === undefined ? null : entry.recommendedEffort;
+}
+
+/**
+ * 读已存档位。文件缺失/坏 JSON/档位非法都落回默认档并报 exists:false ——
+ * 页面首次打开时仍能拿到一个可用档位，不需要区分「没写过」和「写坏了」。
+ */
+function readModeProfile() {
+  const doc = readJsonQuiet(modeProfileFile());
+  const storedTier = doc && typeof doc.tier === 'string' && modeRecommendedEffort(doc.tier) !== null
+    ? doc.tier
+    : null;
+  const tier = storedTier ?? MODE_DEFAULT_TIER;
+  return {
+    schema: 1,
+    tier,
+    recommendedEffort: modeRecommendedEffort(tier),
+    updatedAt: storedTier !== null && typeof doc.updatedAt === 'string' ? doc.updatedAt : null,
+    exists: storedTier !== null,
+  };
+}
+
+// ------------------------------------------------- 控制膜（control/）与档位驱动
+// 零改 vendor/app：控制膜 = runtime 根 control/ 下三个文件的组合
+//   control/hook.mjs      唯一代码（L2 ESM 膜，NODE_OPTIONS=--import 加载进 dsh 子进程）
+//   control/policy.json   唯一配置（profiles: instant/thinking/pro/deep-research → rules）
+//   control/pm-shim.mjs   PM 垫片（fsync + 越界探测降级），只被 pro/deep 档预加载
+// 档位规划（内存里一张表，不新增配置文件）：
+//   instant        只固定 audit：膜加载但 MEMBRANE_GENERIC 不开（零注册表包装开销）
+//   thinking       膜 audit + 参数/路径 deny + 密钥 redact；generic 包装 1/200
+//   pro            thinking 的更严规则集；generic 1/200；给**子进程**追加 Node PM allowlist
+//   deep-research  pro + rlimit-only（无 root 也生效）+ seccomp denylist（第二个 --import，产物存在即注入，
+//                  不依赖 root）+ root 授予时的 cgroup v1 attach + LD_PRELOAD（native 产物存在时）；generic 1/200
+// 只有 dsh 子进程被收紧；start.js 自己（反代/档位路由）保持不设限，否则连 spawn 都做不到。
+const TIER_PLANS = {
+  instant: { profile: 'instant', generic: false, pm: false, cgroup: false, preload: false },
+  thinking: { profile: 'thinking', generic: true, sample: 200, pm: false, cgroup: false, preload: false },
+  // 采样密度产品默认 1/200（lead 2026-12-10 定）：1/50 会把启动 +9.5s，1/25 与 1/10 更实测
+  // 到 >110s 都起不来（每次采样一条 appendFileSync，dsh 启动期有百万级包装调用）。
+  // 更密只适合短时取证：MEMBRANE_SAMPLE=<n> 覆盖。档位差异体现在**规则集**与进程级收紧，不在采样密度。
+  pro: { profile: 'pro', generic: true, sample: 200, pm: true, cgroup: false, preload: false },
+  'deep-research': { profile: 'deep-research', generic: true, sample: 200, pm: true, cgroup: true, preload: true, rlimit: true, seccomp: true, ptrace: true },
+};
+const CGROUP_NAME = process.env.DSH_CGROUP_NAME || 'dsh-cgroup';
+/**
+ * 深控开关（由 root-perm 负责传进 node env，start.js 只读）：
+ *   DSHAGO_ROOT_STATE=GRANTED        → 允许做「必须有 root 才能做」的深控（cgroup attach 等）
+ *   UNKNOWN / DENIED / 未设置        → **安静降级**：不调 scripts/deep-cgroup.sh、不触发 su、
+ *                                      更不向用户弹任何权限请求（用户视角就是"这一档少了一层收紧"）
+ * deep 档里**与 root 无关**的几项另算，都要照常做（这正是「无 root 也能深控」的部分）：
+ *   rlimit-only（scripts/deep-cgroup.sh --rlimit-only）——只 prlimit 目标树，降限对同 uid 子进程无需特权；
+ *   seccomp denylist（control/seccomp-shim.mjs 走第二个 --import）——有产物就注入，装失败 fail-open；
+ *   LD_PRELOAD 只要有产物就注入（ld.so 不需要 root）。
+ * ptrace 已由 seccomp denylist 覆盖（mount/ptrace/kexec 等）；FUSE 尚未集成 → 直接跳过，同样静默。
+ */
+const ROOT_STATE = String(process.env.DSHAGO_ROOT_STATE ?? '').trim().toUpperCase();
+const ROOT_GRANTED = ROOT_STATE === 'GRANTED';
+
+/** runtime 根的 control/（含 hook.mjs）所在目录；DSHAGO_CONTROL_DIR 可显式指定。 */
+function resolveControlDir() {
+  const candidates = [];
+  if (process.env.DSHAGO_CONTROL_DIR) candidates.push(path.resolve(process.env.DSHAGO_CONTROL_DIR));
+  candidates.push(path.join(DSH_ROOT, 'control'));
+  candidates.push(path.join(path.resolve(__dirname, '..'), 'control'));
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, 'hook.mjs'))) return dir;
+  }
+  return null;
+}
+
+/** runtime 根：优先 control/ 的父目录（部署目录），再退回 DSH_ROOT / 仓库根。 */
+function resolveRuntimeRoot(controlDir) {
+  const candidates = [];
+  if (controlDir !== null) candidates.push(path.dirname(controlDir));
+  candidates.push(DSH_ROOT, path.resolve(__dirname, '..'));
+  for (const root of candidates) {
+    if (fs.existsSync(path.join(root, 'server', 'start.js')) || fs.existsSync(path.join(root, 'vendor-current'))) {
+      return root;
+    }
+  }
+  return DSH_ROOT;
+}
+
+const CONTROL_DIR = resolveControlDir();
+const CONTROL_HOOK = CONTROL_DIR === null ? null : path.join(CONTROL_DIR, 'hook.mjs');
+const CONTROL_PM_SHIM = CONTROL_DIR === null ? null : path.join(CONTROL_DIR, 'pm-shim.mjs');
+const RUNTIME_ROOT = resolveRuntimeRoot(CONTROL_DIR);
+const DSH_HOME_DIR = process.env.DSH_HOME || path.join(RUNTIME_ROOT, '.dsh');
+const MEMBRANE_TIER = readModeProfile().tier;
+const TIER_PLAN = TIER_PLANS[MEMBRANE_TIER] ?? TIER_PLANS[MODE_DEFAULT_TIER];
+
+/** NODE_OPTIONS 里带空格的路径要加引号（Node 自己的 NODE_OPTIONS 解析支持双引号）。 */
+function optionToken(flag, value) {
+  return /\s/.test(value) ? `${flag} "${value.replace(/(["\\])/g, '\\$1')}"` : `${flag} ${value}`;
+}
+
+/** 去重保序的路径拼装（PM 白名单必须无重复，顺序按长度升序，短路径在前）。 */
+function dedupePaths(paths) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of paths) {
+    if (typeof raw !== 'string' || raw === '') continue;
+    const value = path.resolve(raw);
+    if (seen.has(value)) continue;
+    seen.add(value);
+    out.push(value);
+  }
+  return out.sort((a, b) => a.length - b.length || a.localeCompare(b));
+}
+
+/** 路径链上的每一段符号链接本身也要读权限（/data/user/0 → /data/data 这种）。 */
+function symlinkComponents(target) {
+  const parts = path.resolve(target).split(path.sep).filter(Boolean);
+  const out = [];
+  let acc = path.sep;
+  for (const part of parts) {
+    acc = path.join(acc, part);
+    try {
+      if (fs.lstatSync(acc, { throwIfNoEntry: false })?.isSymbolicLink()) out.push(acc);
+    } catch { /* 无权限探测：跳过 */ }
+  }
+  return out;
+}
+
+/**
+ * Node 模块解析会逐级向上探测 <dir>/node_modules；PM 只认**已存在**的 allowlist 路径，
+ * 缺失路径被静默丢弃。默认把这条链上缺的空目录补出来（DSHAGO_PM_SEED=0 可关）。
+ */
+function probeDirChain(base) {
+  const out = [];
+  const seed = process.env.DSHAGO_PM_SEED !== '0';
+  let cur = path.resolve(base);
+  for (;;) {
+    const dir = cur === path.sep ? path.join(path.sep, 'node_modules') : path.join(cur, 'node_modules');
+    if (fs.existsSync(dir)) out.push(dir);
+    else if (seed) {
+      try { fs.mkdirSync(dir, { recursive: true }); out.push(dir); } catch { /* 只读处：放弃 */ }
+    }
+    if (cur === path.sep) break;
+    cur = path.dirname(cur);
+  }
+  return out;
+}
+
+/** pro/deep 档的子进程 PM 白名单：读覆盖 runtime/DSH_HOME/workspace/node，写只给状态与临时。 */
+function buildPmAllowlist() {
+  const tmp = process.env.TMPDIR && process.env.TMPDIR !== '' ? process.env.TMPDIR : '/tmp';
+  const home = process.env.HOME && process.env.HOME !== '' ? process.env.HOME : null;
+  const nodeDir = path.dirname(process.execPath);
+  const nodePrefix = path.basename(nodeDir) === 'bin' ? path.dirname(nodeDir) : nodeDir;
+
+  const readSeed = [
+    RUNTIME_ROOT, CONTROL_DIR, DSH_HOME_DIR, path.join(DSH_HOME_DIR, 'workspace'),
+    nodePrefix, nodeDir, tmp, '/tmp', '/proc',
+  ];
+  // per-session 档位表由 hook 读取；DSHAGO_SESSION_TIERS_FILE 指到 control/ 之外时也要放行读。
+  readSeed.push(path.dirname(sessionTiersFile()));
+  if (home !== null) readSeed.push(home, path.join(home, '.cache'), path.join(home, '.npm'));
+  if (process.env.NODE_EXTRA_CA_CERTS) readSeed.push(path.dirname(process.env.NODE_EXTRA_CA_CERTS));
+  readSeed.push('/etc/ssl/certs', '/system/etc/security/cacerts', '/etc/hosts', '/etc/resolv.conf');
+  if (process.env.DSH_STATE) readSeed.push(process.env.DSH_STATE);
+  // 逃生舱：PM 按 realpath 判定，runtime 根里的符号链接（vendor-current → 别的目录、
+  // 外挂 plugin 目录）指向根外时会被拒。DSHAGO_PM_ALLOW_READ/_WRITE 用逗号或冒号
+  // 分隔补充白名单条目，供这类部署显式放行（默认空 = 行为不变）。
+  const extra = (value) => String(value ?? '').split(/[,:]/).map((piece) => piece.trim()).filter(Boolean);
+  readSeed.push(...extra(process.env.DSHAGO_PM_ALLOW_READ));
+
+  const writeSeed = [DSH_HOME_DIR, path.join(DSH_HOME_DIR, 'workspace'), tmp, '/tmp'];
+  if (home !== null) writeSeed.push(path.join(home, '.cache'), path.join(home, '.npm'));
+  if (process.env.DSH_STATE) writeSeed.push(process.env.DSH_STATE);
+  writeSeed.push(...extra(process.env.DSHAGO_PM_ALLOW_WRITE));
+
+  // 祖先探测链（Node 的 packageDirFromAnchor / resolve.paths 会走到这些位置）
+  const probeCandidates = [RUNTIME_ROOT, DSH_HOME_DIR];
+  try {
+    for (const name of fs.readdirSync(path.join(DSH_HOME_DIR, 'profiles'))) {
+      probeCandidates.push(path.join(DSH_HOME_DIR, 'profiles', name));
+    }
+  } catch { /* 还没有 profiles 目录 */ }
+  probeCandidates.push(nodePrefix);
+  const probes = [];
+  for (const base of probeCandidates) probes.push(...probeDirChain(base));
+  const prefixProbes = [
+    path.join(nodeDir, 'node_modules'),
+    path.join(nodePrefix, 'lib', 'node'),
+  ];
+  if (home !== null) prefixProbes.push(path.join(home, '.node_modules'), path.join(home, '.node_libraries'));
+  for (const dir of prefixProbes) {
+    if (fs.existsSync(dir)) probes.push(dir);
+    else if (process.env.DSHAGO_PM_SEED !== '0') {
+      try { fs.mkdirSync(dir, { recursive: true }); probes.push(dir); } catch { /* 放弃 */ }
+    }
+  }
+
+  // 审计日志（膜写的那份）必须可写：PM 档默认落在 DSH_HOME，而不是只读的 runtime/control。
+  const auditTarget = process.env.MEMBRANE_LOG
+    ? path.resolve(process.env.MEMBRANE_LOG)
+    : path.join(DSH_HOME_DIR, 'membrane-audit.jsonl');
+  writeSeed.push(path.dirname(auditTarget));
+
+  const read = dedupePaths([...readSeed, ...probes, ...readSeed.flatMap(symlinkComponents)]);
+  const write = dedupePaths([...writeSeed, ...writeSeed.flatMap(symlinkComponents)]);
+  return { read, write, auditTarget };
+}
+
+/** deep-research 的 LD_PRELOAD 产物：显式指定 > <runtime>/native/preload/*.so（C3 产物）。 */
+function resolvePreloadSo() {
+  const explicit = process.env.DSHAGO_PRELOAD_SO;
+  if (explicit && fs.existsSync(explicit)) return explicit;
+  const dir = path.join(RUNTIME_ROOT, 'native', 'preload');
+  try {
+    const hit = fs.readdirSync(dir).filter((name) => name.endsWith('.so')).sort()[0];
+    if (hit) return path.join(dir, hit);
+  } catch { /* 没有 native/preload 目录：跳过 */ }
+  return null;
+}
+
+/**
+ * deep-research 的 ptrace 路径级 supervisor 产物候选（按平台优先排序）：
+ *   android 设备 → android-arm64 产物优先，host glibc 产物只能在本机容器跑，顺序相反。
+ * 谁真能跑由 probePtrace 的自检说了算（架构不对/内核不支持/权限不足都在这儿暴露）。
+ */
+function resolvePtraceCandidates() {
+  const explicit = process.env.DSHAGO_PTRACE_BIN;
+  if (explicit && fs.existsSync(explicit)) return [explicit];
+  const onAndroid = process.platform === 'android' || fs.existsSync('/system/bin/linker64');
+  const rels = (onAndroid
+    ? [path.join('build', 'android-arm64', 'ptrace-supervisor'), path.join('build', 'ptrace-supervisor')]
+    : [path.join('build', 'ptrace-supervisor'), path.join('build', 'android-arm64', 'ptrace-supervisor')]
+  ).map((rel) => path.join('native', 'ptrace-supervisor', rel));
+  const out = [];
+  const roots = [RUNTIME_ROOT, path.resolve(__dirname, '..')];
+  for (const root of roots) {
+    for (const rel of rels) {
+      const file = path.join(root, rel);
+      try {
+        if (fs.existsSync(file) && (fs.statSync(file).mode & 0o111) !== 0 && !out.includes(file)) out.push(file);
+      } catch { /* 权限/竞态：换下一个候选 */ }
+    }
+  }
+  return out;
+}
+
+/**
+ * 自检：真正跑一次 supervisor（fork + TRACEME + 一次被拒的写 open），只有拿到
+ * EACCES(13) 才算「本环境可用」。这是**唯一**的可用性判据 —— 无 root、缺 CAP_SYS_PTRACE、
+ * yama=1、内核不支持、产物架构不对、selinux 拦 ptrace，全都会在这里失败，于是安静跳过。
+ * 超时 6s（正常 <30ms），不阻塞启动。
+ */
+function probePtrace(bin) {
+  // 自检路径：真机 /tmp 常常不存在，而 os.tmpdir() 默认就返回 /tmp；所以按
+  // 「os.tmpdir() > DSH_HOME_DIR > /data/local/tmp」找个**父目录已存在**的候选，
+  // 否则 supervisor 会报 selftest-path-not-writable 而白白降级（真机上实测过的坑）。
+  const name = `dshago-ptrace-selftest-${process.pid}.tmp`;
+  const dirs = [os.tmpdir(), DSH_HOME_DIR, '/data/local/tmp', '/tmp'].filter(Boolean);
+  let selftestPath = null;
+  for (const dir of dirs) {
+    try {
+      if (fs.statSync(dir).isDirectory()) { selftestPath = path.join(dir, name); break; }
+    } catch { /* 目录不存在：换下一个候选 */ }
+  }
+  if (selftestPath === null) selftestPath = path.join(os.tmpdir(), name);
+  try {
+    const result = spawnSync(bin, ['--selftest', selftestPath], {
+      timeout: 6000,
+      encoding: 'utf8',
+      env: { ...process.env, DSHAGO_PTRACE_QUIET: '1' },
+    });
+    if (result.error) return { ok: false, reason: `起不来（${result.error.message}）` };
+    const lines = String(result.stdout ?? '').trim().split('\n').filter(Boolean);
+    const info = JSON.parse(lines[lines.length - 1] ?? '{}');
+    if (info.selftest === true) return { ok: true, info };
+    const detail = String(result.stderr ?? '').trim().split('\n').filter(Boolean).pop();
+    return {
+      ok: false,
+      reason: info.reason ?? `自检输出 ${lines[lines.length - 1] ?? `(空) status=${result.status}${detail ? ` stderr=${detail}` : ''}`}`,
+    };
+  } catch (error) {
+    return { ok: false, reason: error.message };
+  }
+}
+
+/**
+ * deep 档 ptrace 策略（**目录级粗白名单**，宁可粗也不要把 dsh 自己挡死）：
+ *   read  —— runtime/node 前缀、系统与运行时目录、审计目录所在盘；
+ *   write —— 只有运行时数据目录、runtime 根、临时目录、/dev/null；其余写意图一律 EACCES；
+ *   exec  —— node 本体 + 系统 bin + runtime 内 bin（dsh 起子进程用）；
+ *   connect —— 默认 **只审计不拦截**（'audit'）：dsh 自己要连模型 API，一刀切拦端口会
+ *              把 agent 打死。要真拦就显式给 DSHAGO_PTRACE_CONNECT=host:port,...
+ * 想关掉整层：DSHAGO_PTRACE=off；想只看不拦：DSHAGO_PTRACE_MODE=audit。
+ */
+function buildPtracePolicy(bin) {
+  const read = dedupePaths([
+    RUNTIME_ROOT, DSH_ROOT, DSH_HOME_DIR, DSH_VENDOR,
+    path.dirname(process.execPath),
+    os.tmpdir(),
+    '/tmp', '/etc', '/proc', '/sys', '/dev', '/usr', '/opt', '/var', '/run',
+    '/system', '/apex', '/data', '/vendor', '/product', '/mnt',
+  ]);
+  const write = dedupePaths([
+    DSH_HOME_DIR, DSH_ROOT, RUNTIME_ROOT, os.tmpdir(),
+    '/tmp', '/dev/null', '/proc/self',
+  ]);
+  const exec = dedupePaths([
+    process.execPath, path.dirname(process.execPath),
+    DSH_ROOT, RUNTIME_ROOT,
+    '/system/bin', '/system/xbin', '/bin', '/usr/bin', '/data/local/tmp',
+  ]);
+  const auditPath = process.env.DSHAGO_PTRACE_AUDIT || path.join(DSH_HOME_DIR, 'ptrace-audit.jsonl');
+  try { fs.mkdirSync(path.dirname(auditPath), { recursive: true }); } catch { /* 建不出来就让 supervisor 自己报 */ }
+  const mode = String(process.env.DSHAGO_PTRACE_MODE ?? '').toLowerCase() === 'audit' ? 'audit' : 'enforce';
+  const connect = process.env.DSHAGO_PTRACE_CONNECT ?? 'audit';
+  return {
+    bin, read, write, exec, auditPath, mode, connect,
+    args: ['--audit', auditPath, '--mode', mode],
+    env: {
+      DSHAGO_PTRACE_READ: read.join(':'),
+      DSHAGO_PTRACE_WRITE: write.join(':'),
+      DSHAGO_PTRACE_EXEC: exec.join(':'),
+      DSHAGO_PTRACE_CONNECT: connect,
+      DSHAGO_PTRACE_MODE: mode,
+    },
+  };
+}
+
+/**
+ * deep 档的 ptrace 决策（在打印档位汇总行之前算好，这样汇总里就能给出 ptrace=on/skip）。
+ * 返回 { on, reason, policy }；on=false 时 reason 是给日志看的中文原因。
+ */
+function resolvePtraceSetup(plan) {
+  if (!plan.ptrace) return { on: false, reason: '本档未启用' };
+  if (String(process.env.DSHAGO_PTRACE ?? '').trim().toLowerCase() === 'off') return { on: false, reason: 'DSHAGO_PTRACE=off' };
+  const candidates = resolvePtraceCandidates();
+  if (candidates.length === 0) return { on: false, reason: '缺产物 native/ptrace-supervisor/build/...' };
+  const failures = [];
+  for (const bin of candidates) {
+    const probe = probePtrace(bin);
+    if (probe.ok) return { on: true, reason: '', policy: buildPtracePolicy(bin), info: probe.info ?? {} };
+    failures.push(`${path.basename(path.dirname(bin))}/${path.basename(bin)}：${probe.reason}`);
+  }
+  return { on: false, reason: `自检未通过（${failures.join('；')}）` };
+}
+
+/**
+ * deep-research 的 seccomp --import 入口：显式指定 > control/seccomp-shim.mjs（control/ 优先）。
+ * addon 本身由该 mjs 自己按 <runtime>/native/seccomp-shim/build/... 候选解析（android-arm64 优先、
+ * host 构建兜底），所以这里只决定「要不要注入这一层」；入口文件缺失就安静跳过（不阻塞启动）。
+ */
+function resolveSeccompShim() {
+  const explicit = process.env.DSHAGO_SECCOMP_SHIM;
+  if (explicit && fs.existsSync(explicit)) return explicit;
+  const candidates = [];
+  if (CONTROL_DIR !== null) candidates.push(path.join(CONTROL_DIR, 'seccomp-shim.mjs'));
+  candidates.push(path.join(RUNTIME_ROOT, 'control', 'seccomp-shim.mjs'));
+  candidates.push(path.join(path.resolve(__dirname, '..'), 'control', 'seccomp-shim.mjs'));
+  for (const file of candidates) {
+    if (fs.existsSync(file)) return file;
+  }
+  return null;
+}
+
+/** 组装 dsh 子进程的环境：控制膜 --import、档位、PM flags（pro/deep）。 */
+function buildDshEnv(plan) {
+  const env = { ...process.env };
+  const tokens = [];
+
+  // deep 档：seccomp denylist 必须**最早**装（seccomp 是 per-thread 的，晚于某线程创建的过滤器
+  // 不覆盖那个线程）。实测（control/deep-gaps-report.md §2.3）：把 seccomp --import 排在
+  // hook.mjs 之后时，libuv threadpool 的 4 个 libuv-worker 线程已经存在 → 它们的异步 fs 绕过
+  // denylist；排在**第一个** --import 时，threadpool 随后创建并继承过滤器（4/4 被覆盖）。
+  // node 的 V8 平台线程在 bootstrap 期就创建，任何 --import 都覆盖不到（记录在案，见报告 §5）。
+  if (plan.seccomp) {
+    const shim = resolveSeccompShim();
+    plan.seccompShim = shim;
+    if (shim !== null) tokens.push(optionToken('--import', shim));
+  }
+
+  if (CONTROL_HOOK !== null) tokens.push(optionToken('--import', CONTROL_HOOK));
+
+  if (plan.pm) {
+    if (CONTROL_PM_SHIM !== null && fs.existsSync(CONTROL_PM_SHIM)) {
+      tokens.push(optionToken('--import', CONTROL_PM_SHIM));
+    } else {
+      console.warn(`[start] 警告：缺 ${CONTROL_PM_SHIM ?? 'control/pm-shim.mjs'}，${MEMBRANE_TIER} 档退化为「只加载膜、不启用 PM」`);
+      plan = { ...plan, pm: false };
+    }
+  }
+
+  env.MEMBRANE_PROFILE = plan.profile;
+  env.MEMBRANE_TIER = MEMBRANE_TIER;
+  // per-session 档位表：显式告诉 hook 读哪份（默认 = <control>/session-tiers.json，与
+  // /__dshago/tier 路由写的是同一份；DSHAGO_SESSION_TIERS_FILE 覆盖时两边也保持一致）。
+  env.MEMBRANE_SESSION_TIERS = sessionTiersFile();
+  if (plan.generic) {
+    env.MEMBRANE_GENERIC = '1';
+    env.MEMBRANE_SAMPLE = String(plan.sample ?? 200);
+    env.MEMBRANE_ATOMS = path.join(CONTROL_DIR ?? path.join(RUNTIME_ROOT, 'control'), 'atoms.json');
+    // 通用采样档一次启动会写 2.5 万行审计：绝不允许落进 runtime 根（打包后可能只读）。
+    // PM 档本来也走这里；instant（不采样、每次启动只有 1 行 policy-reload）保留刀 A 的默认 sink。
+    if (!env.MEMBRANE_LOG) env.MEMBRANE_LOG = path.join(DSH_HOME_DIR, 'membrane-audit.jsonl');
+  } else {
+    // instant：只固定 audit，必须显式清掉，避免从父进程继承到 generic 开关。
+    delete env.MEMBRANE_GENERIC;
+    delete env.MEMBRANE_SAMPLE;
+  }
+
+  if (plan.pm) {
+    const allow = buildPmAllowlist();
+    if (!env.MEMBRANE_LOG) env.MEMBRANE_LOG = allow.auditTarget;
+    tokens.push('--permission');
+    for (const dir of allow.read) tokens.push(optionToken('--allow-fs-read', dir));
+    for (const dir of allow.write) tokens.push(optionToken('--allow-fs-write', dir));
+    tokens.push('--allow-child-process', '--allow-worker', '--allow-addons', '--allow-net');
+    plan.pmRead = allow.read.length;
+    plan.pmWrite = allow.write.length;
+  }
+
+  if (plan.preload) {
+    const so = resolvePreloadSo();
+    if (so !== null) {
+      env.LD_PRELOAD = env.LD_PRELOAD ? `${so}:${env.LD_PRELOAD}` : so;
+      plan.preloadSo = so;
+    } else {
+      plan.preloadSo = null;
+      // 仅当产物存在才注入；缺产物是正常状态（C3 产物可能还没随包发布），安静跳过。
+      console.log('[deep] preload skipped: artifact missing');
+    }
+  }
+
+  const existing = typeof process.env.NODE_OPTIONS === 'string' ? process.env.NODE_OPTIONS.trim() : '';
+  if (tokens.length > 0) {
+    const filtered = existing && CONTROL_HOOK !== null && existing.includes(CONTROL_HOOK) ? '' : existing;
+    env.NODE_OPTIONS = [tokens.join(' '), filtered].filter(Boolean).join(' ');
+  } else if (existing === '') {
+    delete env.NODE_OPTIONS;
+  }
+  return env;
+}
+
+/** 找 scripts/deep-cgroup.sh：runtime 根优先，其次仓库根（部署形态与「仓库里直接跑」都支持）。 */
+function resolveDeepCgroupScript() {
+  return [path.join(RUNTIME_ROOT, 'scripts', 'deep-cgroup.sh'),
+    path.join(path.resolve(__dirname, '..'), 'scripts', 'deep-cgroup.sh')]
+    .find((file) => fs.existsSync(file)) ?? null;
+}
+
+/**
+ * deep 档 rlimit 请求值默认：`--nofile 8192 --nproc 4096`。
+ * 为什么不是 65536（旧默认）：容器与真机的 `Max open files` 硬限都是 **32768**（实测：容器 uid1000、
+ * 真机 /data/data/com.dshago/…/bin/node），prlimit/ulimit **不能提限**，请求 65536 只会 EPERM/失败
+ * → 等于这一层静默失效。8192 是「真降下来且远高于 node 实际用量」的值（deep 实测 nofile 都是几千以内），
+ * nproc 4096 相对 unlimited 是纯收紧（RLIMIT_NPROC 按 real uid 计数，Android 上该 uid 只有几十个进程）。
+ * 需要别的值用 DSHAGO_CGROUP_RLIMITS 覆盖（两种执行方式都吃这一个开关）。
+ */
+const DEFAULT_DEEP_RLIMITS = '--nofile 8192 --nproc 4096';
+
+/** 空格分隔的参数串 → argv 数组（DSHAGO_CGROUP_LIMITS / _RLIMITS 用）。 */
+function splitArgs(value) {
+  return String(value ?? '').trim().split(/\s+/).filter(Boolean);
+}
+
+/**
+ * 找一个可执行文件。explicit（DSHAGO_BASH/_PRLIMIT/_SH）**权威**：给了就只认它，不存在就算没有
+ * （这样自测能把「Android 无 bash/prlimit」模拟出来，也让运维能明确指定）；否则按 defaults 顺序
+ * 找绝对路径 → PATH（+Android 常见 bin 目录）扫描。返回绝对路径或 null。
+ * **不做执行探测**（只 existsSync），起不来的情况由调用方 fail-open。
+ */
+function whichBinary(explicit, defaults) {
+  if (String(explicit ?? '').trim().length > 0) {
+    const file = String(explicit).trim();
+    return fs.existsSync(file) ? file : null;
+  }
+  const candidates = defaults;
+  const dirs = String(process.env.PATH ?? '').split(':').filter(Boolean)
+    .concat(['/system/bin', '/system/xbin', '/vendor/bin', '/usr/local/bin']);
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (candidate.includes('/')) {
+      if (fs.existsSync(candidate)) return candidate;
+      continue;
+    }
+    for (const dir of dirs) {
+      const file = path.join(dir, candidate);
+      if (fs.existsSync(file)) return file;
+    }
+  }
+  return null;
+}
+
+/** `256M` / `128K` / `1048576` → KiB（`ulimit -v` 用的单位）；解析不了返回 null。 */
+function parseSizeToKb(text) {
+  const m = /^(\d+)([KkMmGg])?$/.exec(String(text ?? '').trim());
+  if (m === null) return null;
+  const n = Number(m[1]);
+  const unit = (m[2] ?? '').toUpperCase();
+  if (unit === 'G') return n * 1024 * 1024;
+  if (unit === 'M') return n * 1024;
+  return n;
+}
+
+/** 解析 deep-cgroup.sh 的 rlimit 选项（`--nofile N`/`--nproc N`/`--as 256M`，含 `--x=N` 写法）。 */
+function parseRlimitArgs(argv) {
+  const out = { nofile: null, nproc: null, asKb: null };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    const inline = /^(--nofile|--nproc|--as)=(.+)$/.exec(arg);
+    const name = inline !== null ? inline[1] : arg;
+    const value = inline !== null ? inline[2] : argv[i + 1];
+    if (inline === null) i += 1;
+    if (name === '--nofile' && /^\d+$/.test(String(value ?? ''))) out.nofile = Number(value);
+    else if (name === '--nproc' && /^\d+$/.test(String(value ?? ''))) out.nproc = Number(value);
+    else if (name === '--as') out.asKb = parseSizeToKb(value);
+  }
+  return out;
+}
+
+/**
+ * 生成 POSIX sh 包装（Android 无 bash/prlimit 时用）：逐项**只下调**（请求值 < 当前值，或当前 unlimited），
+ * 再 `exec "$0" "$@"` 把 dsh 子进程本体换进来 —— 限制在 exec 前设好，整棵树继承。
+ * `ulimit -p` 在 Android mksh 上是 RLIMIT_NPROC（实测 `ulimit -a: -p: processes`），
+ * 其它 shell 上不是时退回 `-u`；两者都不行就跳过（父进程会用 /proc 真值如实报告）。
+ */
+function buildShRlimitWrapper(values) {
+  const clamp = (flag, value) => {
+    const set = `ulimit ${flag} ${value} 2>/dev/null || true`;
+    return `cur=$(ulimit ${flag} 2>/dev/null || echo unlimited); `
+      + `if [ "$cur" = unlimited ] || [ "$cur" -gt ${value} ] 2>/dev/null; then ${set}; fi`;
+  };
+  const lines = [];
+  if (values.nofile !== null) lines.push(clamp('-n', values.nofile));
+  if (values.nproc !== null) {
+    // Android `/system/bin/sh`(mksh) 的 -p 就是 RLIMIT_NPROC（真机实测 `ulimit -a`：`-p: processes`）；
+    // bash 的 -p 是管道缓冲、RLIMIT_NPROC 才是 -u → 用 /proc 自检，没设上再用 -u 补一次。
+    lines.push(clamp('-p', values.nproc));
+    lines.push(`grep -q "^Max processes .*${values.nproc}" /proc/self/limits 2>/dev/null `
+      + `|| ulimit -u ${values.nproc} 2>/dev/null || true`);
+  }
+  if (values.asKb !== null) lines.push(clamp('-v', values.asKb));
+  lines.push('exec "$0" "$@"');
+  return lines.join('; ');
+}
+
+/**
+ * 决定 deep 档 rlimit 怎么执行（**只看能力，不看 root**）：
+ *   script  —— bash + prlimit + scripts/deep-cgroup.sh 三样齐全：起脚本做 `--rlimit-only`（容器走这条）；
+ *   wrapper —— 缺任一样（Android 真机：无 bash、无 prlimit）：改由 `/system/bin/sh -c 'ulimit …; exec …'`
+ *              在 dsh 子进程 exec 前设限（整棵树继承，不需要任何二进制、不需要 root）；
+ *   off     —— 显式关掉 / 参数解析不出来 / 找不到 POSIX shell（只记日志，不阻塞启动）。
+ * `DSHAGO_RLIMIT_MODE=auto|script|wrapper|off` 可强制指定（自测时用来走 Android 那条路径）。
+ */
+function planRlimitExecution() {
+  const argv = splitArgs(process.env.DSHAGO_CGROUP_RLIMITS ?? DEFAULT_DEEP_RLIMITS);
+  const values = parseRlimitArgs(argv);
+  const base = {
+    argv, values,
+    scriptPath: resolveDeepCgroupScript(),
+    bash: whichBinary(process.env.DSHAGO_BASH,
+      ['/bin/bash', '/usr/bin/bash', '/usr/local/bin/bash', '/system/bin/bash', 'bash']),
+    prlimit: whichBinary(process.env.DSHAGO_PRLIMIT,
+      ['/usr/bin/prlimit', '/bin/prlimit', '/system/bin/prlimit', 'prlimit']),
+  };
+  const wanted = String(process.env.DSHAGO_RLIMIT_MODE ?? 'auto').trim().toLowerCase();
+  if (!TIER_PLAN.rlimit) return { ...base, mode: 'off', reason: '本档未启用' };
+  if (argv.length === 0) return { ...base, mode: 'off', reason: 'DSHAGO_CGROUP_RLIMITS 为空' };
+  if (values.nofile === null && values.nproc === null && values.asKb === null) {
+    return { ...base, mode: 'off', reason: `无法解析 rlimit 参数（${argv.join(' ')}）` };
+  }
+  if (wanted === 'off') return { ...base, mode: 'off', reason: 'DSHAGO_RLIMIT_MODE=off' };
+  const missing = [
+    base.scriptPath === null ? 'scripts/deep-cgroup.sh' : null,
+    base.bash === null ? 'bash' : null,
+    base.prlimit === null ? 'prlimit' : null,
+  ].filter(Boolean);
+  const scriptReady = missing.length === 0;
+  if (wanted === 'script') {
+    if (!scriptReady) return { ...base, mode: 'off', reason: `DSHAGO_RLIMIT_MODE=script 但缺 ${missing.join('/')}` };
+    return { ...base, mode: 'script', reason: null, shell: null };
+  }
+  if (wanted === 'auto' && scriptReady) return { ...base, mode: 'script', reason: null, shell: null };
+  // shell 顺序：先本环境自己的 /bin/sh（容器 = dash，真机 App 命名空间 = /system/bin/sh 的符号链接），
+  // 再 /usr/bin/sh，最后 /system/bin/sh（Android 的 mksh；容器里它在、但 exec glibc 的 node 会失败）。
+  const shell = whichBinary(process.env.DSHAGO_SH, ['/bin/sh', '/usr/bin/sh', '/system/bin/sh', 'sh']);
+  if (shell === null) return { ...base, mode: 'off', reason: `找不到 POSIX shell（缺 ${missing.join('/')}）` };
+  const reason = wanted === 'wrapper'
+    ? 'DSHAGO_RLIMIT_MODE=wrapper'
+    : `脚本方式不可用（缺 ${missing.join('/')}）→ 改用 sh 包装`;
+  const shText = buildShRlimitWrapper(values);
+  // **上机前自检**：用真正的 exec 目标（本进程的 node）跑一次包装，确认这个 shell 在这个环境里
+  // 真能把 node exec 起来（容器里 mksh exec glibc 的 node 会失败；真机 App 环境下 /system/bin/sh 正常）。
+  // 自检失败 → 直接降到 off（**绝不让 rlimit 挡住 dsh 启动**），原因写进日志。
+  const probe = spawnSync(shell, ['-c', shText, process.execPath, '-e', 'process.stdout.write("dshago-rlimit-ok")'],
+    { env: { ...process.env, NODE_OPTIONS: '' }, timeout: 5000, encoding: 'utf8' });
+  const probed = probe.status === 0 && String(probe.stdout ?? '').includes('dshago-rlimit-ok');
+  if (!probed) {
+    const why = probe.error ? probe.error.message : `exit ${probe.status}${probe.signal ? `/${probe.signal}` : ''}`;
+    return { ...base, mode: 'off', reason: `sh 包装自检失败（${shell} exec node：${why}）`, shell, shText };
+  }
+  return { ...base, mode: 'wrapper', reason, shell, shText, probed: true };
+}
+
+/** 读 /proc/<pid>/limits 的三项内核真值（soft）；读不到返回 null（进程还没起来 / 已退出）。 */
+function readProcLimits(pid) {
+  let text;
+  try {
+    text = fs.readFileSync(`/proc/${String(pid)}/limits`, 'utf8');
+  } catch {
+    return null;
+  }
+  const pick = (label) => {
+    const line = text.split('\n').find((row) => row.startsWith(label));
+    if (line === undefined) return null;
+    const soft = line.slice(label.length).trim().split(/\s+/)[0];
+    return soft === 'unlimited' ? Number.POSITIVE_INFINITY : Number.parseInt(soft, 10);
+  };
+  return { nofile: pick('Max open files'), nproc: pick('Max processes'), asKb: pick('Max address space') };
+}
+
+/** 把请求值与 /proc 真值对照成一行日志文本 + 是否「至少 nofile 生效」。 */
+function verifyRlimits(pid, values) {
+  const actual = readProcLimits(pid);
+  if (actual === null) return { actual: null, text: '内核真值读不到', nofileOk: null, nprocOk: null };
+  const fmt = (value) => (value === Number.POSITIVE_INFINITY ? 'unlimited'
+    : (Number.isFinite(value) ? String(value) : '?'));
+  const verdict = (actual, request) => (actual === request ? ''
+    : (Number.isFinite(actual) && actual < request ? '，实际更严' : ' 未达成'));
+  const parts = [];
+  let nofileOk = null;
+  let nprocOk = null;
+  if (values.nofile !== null) {
+    nofileOk = Number.isFinite(actual.nofile) && actual.nofile <= values.nofile;
+    parts.push(`nofile=${fmt(actual.nofile)}(请求 ${values.nofile}${verdict(actual.nofile, values.nofile)})`);
+  }
+  if (values.nproc !== null) {
+    nprocOk = Number.isFinite(actual.nproc) && actual.nproc <= values.nproc;
+    parts.push(`nproc=${fmt(actual.nproc)}(请求 ${values.nproc}${verdict(actual.nproc, values.nproc)})`);
+  }
+  if (values.asKb !== null) parts.push(`as=${fmt(actual.asKb)}KiB(请求 ${values.asKb}KiB)`);
+  return { actual, text: parts.join(' '), nofileOk, nprocOk };
+}
+
+/**
+ * 跑一步 deep-cgroup.sh，把 `[label]` 前缀的子进程输出原样 relay 到本进程日志；
+ * onDone(code, error) 恰好调用一次（spawn 失败与正常退出都走它）。
+ * bashPath 是**解析出来的绝对路径**（Android 无 bash，直接用 'bash' 会 EACCES/ENOENT）。
+ */
+function runDeepCgroupStep(bashPath, script, args, label, onDone) {
+  let child;
+  let settled = false;
+  const finish = (code, error) => {
+    if (settled) return;
+    settled = true;
+    onDone(code, error ?? null);
+  };
+  try {
+    child = spawn(bashPath, [script, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (error) {
+    finish(null, error);
+    return;
+  }
+  child.stdout.on('data', (chunk) => process.stdout.write(`[${label}] ${chunk.toString()}`));
+  child.stderr.on('data', (chunk) => process.stderr.write(`[${label}] ${chunk.toString()}`));
+  child.on('error', (error) => finish(null, error));
+  child.on('exit', (code) => finish(code, null));
+}
+
+/**
+ * deep 档的第一层（**不依赖 root**）：只对 dsh 子进程整棵树 prlimit（deep-cgroup.sh --rlimit-only）。
+ * 降限（≤ 当前值）对同 uid 的自己/子进程合法，所以无 root 也生效；不建 cgroup、不碰 cgroupfs、
+ * 不做特权探测（因此不会触发 tsu/sudo/su）。失败只记日志，绝不阻塞启动。
+ *
+ * 两种执行方式（见 `planRlimitExecution()`）：容器/bash+prlimit 齐全 → 起脚本；Android 真机（无 bash、
+ * 无 prlimit）→ spawn 时的 **sh 包装**（限制在 exec 前设好、整棵树继承）。两条路都在这里读
+ * `/proc/<pid>/limits` 内核真值核对，再打印 `[deep] rlimit=on/off`。
+ */
+function applyDeepRlimits(pid) {
+  const plan = DEEP_RLIMIT;
+  if (plan.mode === 'off') {
+    console.log(`[deep] rlimit=off (${plan.reason})`);
+    return;
+  }
+  if (plan.mode === 'script') {
+    // `--tree` 让脚本覆盖整棵树（它自己会打印每个 pid 的 /proc 真值）。
+    runDeepCgroupStep(plan.bash, plan.scriptPath,
+      ['--rlimit-only', 'attach', String(pid), '--tree', ...plan.argv], 'deep:rlimit',
+      (code, error) => {
+        const truth = verifyRlimits(pid, plan.values);
+        if (error !== null) {
+          console.log(`[deep] rlimit=off (deep-cgroup.sh 起不来：${error.message}；bash=${plan.bash})`);
+        } else if (code === 0) {
+          console.log(`[deep] rlimit=on pid=${pid}（含后代；${plan.argv.join(' ')}，无 cgroup / 无需 root；`
+            + `内核真值 ${truth.text}）`);
+        } else {
+          console.log(`[deep] rlimit=off (deep-cgroup.sh exit ${code}，不阻塞启动；内核真值 ${truth.text})`);
+        }
+      });
+    return;
+  }
+  // wrapper：限制已经在 spawn 的 sh 包装里设好，这里只核对内核真值（pid 就是那个 sh → exec 成 dsh 本体）。
+  // 包装里是「先 nofile、再 nproc、最后 exec」，启动瞬间读 /proc 可能读到只设了一半 → 轮询到稳定为止。
+  const attempt = (triesLeft) => {
+    const truth = verifyRlimits(pid, plan.values);
+    const settled = truth.actual !== null && truth.nofileOk === true
+      && (plan.values.nproc === null || truth.nprocOk === true);
+    if (!settled && triesLeft > 0) {
+      setTimeout(() => attempt(triesLeft - 1), 150).unref();
+      return;
+    }
+    const mode = `sh 包装 ${plan.shell}（exec 前设限、整棵树继承）`;
+    if (truth.nofileOk === false) {
+      console.log(`[deep] rlimit=off (${mode} 后 nofile 仍未生效：内核真值 ${truth.text}；请求 ${plan.argv.join(' ')})`);
+      return;
+    }
+    const note = truth.nprocOk === false ? '；nproc 未生效（该 shell 的 -p 不是 RLIMIT_NPROC）' : '';
+    console.log(`[deep] rlimit=on pid=${pid}（${mode}；请求 ${plan.argv.join(' ')}；内核真值 ${truth.text}${note}）`);
+  };
+  attempt(5);
+}
+
+/**
+ * deep-research：把 dsh 子进程整棵树 attach 进 cgroup v1（失败只记日志，绝不阻塞启动）。
+ * 顺序必须是 create → limits → attach：attach 只往已存在的 cgroup.procs 写，
+ * 组不存在时它只报 “No such file or directory”（实测）。限值默认很克制（pids），
+ * 不给 memory/cpu 硬上限——deep 档也不能把 dsh 自己掐死；DSHAGO_CGROUP_LIMITS 可覆盖。
+ * 注意：这一层**只有 root 授予时才跑**；rlimit 由 applyDeepRlimits（无 root 也生效）单独负责，
+ * 所以这里不再往 attach 传 rlimit，避免两层重复做同一件事。
+ */
+function attachDeepCgroup(pid) {
+  const script = resolveDeepCgroupScript();
+  if (script === null) {
+    console.warn('[start] cgroup：未找到 scripts/deep-cgroup.sh，跳过（不阻塞）');
+    return;
+  }
+  // deep-cgroup.sh 是 bash 脚本：Android 真机只有 /system/bin/sh（mksh）→ 这里如实说明原因，
+  // 而不是 spawn('bash') 拿到 EACCES 再报一句看不懂的话。
+  const bash = DEEP_RLIMIT.bash ?? whichBinary(null, ['/bin/bash', '/usr/bin/bash', 'bash']);
+  if (bash === null) {
+    console.warn('[start] cgroup：本机没有 bash（deep-cgroup.sh 是 bash 脚本），跳过（不阻塞）');
+    return;
+  }
+  const limits = splitArgs(process.env.DSHAGO_CGROUP_LIMITS ?? '--pids 512');
+  const steps = [
+    { label: 'create', args: ['-g', CGROUP_NAME, 'create'] },
+    { label: 'limits', args: ['-g', CGROUP_NAME, 'limits', ...limits] },
+    { label: 'attach', args: ['-g', CGROUP_NAME, 'attach', String(pid), '--tree'] },
+  ];
+  const next = (index) => {
+    if (index >= steps.length) {
+      console.log(`[start] cgroup：pid=${pid} 已放入 ${CGROUP_NAME}（含后代；cgroup 限值 ${limits.join(' ') || '无'}；rlimit 见 [deep] rlimit= 那一行）`);
+      return;
+    }
+    const step = steps[index];
+    runDeepCgroupStep(bash, script, step.args, `cgroup:${step.label}`, (code, error) => {
+      if (error !== null) console.warn(`[start] cgroup ${step.label} 起不来（不阻塞）：${error.message}`);
+      else if (code !== 0) console.warn(`[start] cgroup ${step.label} 退出码 ${code}（不阻塞，继续）`);
+      next(index + 1);
+    });
+  };
+  next(0);
+}
+
+const MEMBRANE_ENV = buildDshEnv(TIER_PLAN);
+// deep 档的 ptrace 层：算好「能不能用」再打印汇总行（自检 <30ms，失败一律安静降级）。
+const PTRACE = resolvePtraceSetup(TIER_PLAN);
+// deep 档 rlimit 层：先算「脚本方式 / sh 包装 / off」（只看能力，不看 root），再打印汇总行。
+const DEEP_RLIMIT = planRlimitExecution();
+console.log(`[start] 控制膜：tier=${MEMBRANE_TIER} profile=${TIER_PLAN.profile} generic=${TIER_PLAN.generic ? `1/${TIER_PLAN.sample}` : 'off'}` +
+  ` pm=${TIER_PLAN.pm ? `on(读 ${TIER_PLAN.pmRead ?? 0}/写 ${TIER_PLAN.pmWrite ?? 0})` : 'off'}` +
+  ` root=${ROOT_STATE || '未设置'}` +
+  ` cgroup=${TIER_PLAN.cgroup ? (ROOT_GRANTED ? 'on' : 'skip(root 未授予)') : 'off'}` +
+  ` rlimit=${DEEP_RLIMIT.mode === 'off' ? (TIER_PLAN.rlimit ? `off(${DEEP_RLIMIT.reason})` : 'off')
+    : `${DEEP_RLIMIT.mode === 'wrapper' ? 'on(sh 包装)' : 'on(脚本)'}(${DEEP_RLIMIT.argv.join(' ')})`}` +
+  ` seccomp=${TIER_PLAN.seccomp ? (TIER_PLAN.seccompShim ? 'on' : 'skip(无 seccomp-shim.mjs)') : 'off'}` +
+  ` preload=${TIER_PLAN.preload ? (TIER_PLAN.preloadSo ?? 'skip(无产物)') : 'off'}` +
+  ` ptrace=${TIER_PLAN.ptrace ? (PTRACE.on ? `on(${path.basename(PTRACE.policy.bin)})` : `skip(${PTRACE.reason})`) : 'off'}`);
+console.log(`[start] 膜文件：hook=${CONTROL_HOOK ?? '(未找到 control/hook.mjs，跳过)'} audit=${MEMBRANE_ENV.MEMBRANE_LOG ?? path.join(CONTROL_DIR ?? '', 'audit.jsonl')}`);
+console.log(`[start] 会话档位表（per-session 策略层）：${sessionTiersFile()}（GET/POST/DELETE /__dshago/tier）`);
+
 const dshArgs = [path.join(DSH_VENDOR, 'lib', 'bin.js'), '--profile', 'web'];
 for (const patch of pluginPatchFiles()) {
   dshArgs.push('--patch', patch);
@@ -384,11 +1193,50 @@ for (const trusted of Array.isArray(webAccess.trustedHosts) ? webAccess.trustedH
 if (typeof webAccess.tlsCert === 'string' && webAccess.tlsCert.length > 0) dshArgs.push('--tls-cert', webAccess.tlsCert);
 if (typeof webAccess.tlsKey === 'string' && webAccess.tlsKey.length > 0) dshArgs.push('--tls-key', webAccess.tlsKey);
 console.log(`[start] dsh 监听 host=${webHost}${webAccess.publicUrl ? ` publicUrl=${webAccess.publicUrl}` : ''}`);
+// ptrace 打开时：supervisor 包住 node 本体（supervisor 父进程 pid = dshChild.pid，
+// 它把 TERM/INT/HUP/QUIT 转发给 node，node 的退出码/信号由它原样透传回来）。
+// Android 无 bash/prlimit 时：再用 `/system/bin/sh -c '<ulimit …>; exec "$0" "$@"'` 把最外层包一层，
+// 限制在 exec 前设好 → 整棵树（supervisor → node → 工具子进程）都继承（DEEP_RLIMIT.mode==='wrapper'）。
+const DSH_INNER_BIN = PTRACE.on ? PTRACE.policy.bin : process.execPath;
+const DSH_INNER_ARGS = PTRACE.on ? [...PTRACE.policy.args, '--', process.execPath, ...dshArgs] : dshArgs;
+const RLIMIT_WRAP = DEEP_RLIMIT.mode === 'wrapper' ? DEEP_RLIMIT : null;
 dshChild = spawn(
-  process.execPath,
-  dshArgs,
-  { cwd: DSH_VENDOR, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] },
+  RLIMIT_WRAP === null ? DSH_INNER_BIN : RLIMIT_WRAP.shell,
+  RLIMIT_WRAP === null ? DSH_INNER_ARGS : ['-c', RLIMIT_WRAP.shText, DSH_INNER_BIN, ...DSH_INNER_ARGS],
+  {
+    cwd: DSH_VENDOR,
+    env: PTRACE.on ? { ...MEMBRANE_ENV, ...PTRACE.policy.env } : MEMBRANE_ENV,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  },
 );
+if (RLIMIT_WRAP !== null) {
+  console.log(`[deep] rlimit=注入中 (${RLIMIT_WRAP.shell} -c '…; exec "$0" "$@"'，${RLIMIT_WRAP.reason}；上机自检通过)`);
+}
+if (PTRACE.on) {
+  const p = PTRACE.policy;
+  console.log(`[deep] ptrace=on（路径级 supervisor，只拦 openat/openat2/connect/execve/execveat）`);
+  console.log(`[deep] ptrace 白名单：read=${p.read.length} 条 write=${p.write.length} 条 exec=${p.exec.length} 条 connect=${p.connect === 'audit' ? 'audit(只审计不拦)' : p.connect}`);
+  console.log(`[deep] ptrace 审计：${p.auditPath}；模式 ${p.mode}；关掉它：DSHAGO_PTRACE=off`);
+}
+if (TIER_PLAN.cgroup) {
+  // 层 1（**不依赖 root**）：rlimit-only —— 每个 deep 启动都做，失败只记日志。
+  if (dshChild.pid) applyDeepRlimits(dshChild.pid);
+  else console.log('[deep] rlimit=off (child pid unknown)');
+  // 层 2（**需要 root**）：安静降级：没有 root 就不碰 cgroup（不调脚本 → 不触发 su / 不弹权限请求）。
+  if (ROOT_GRANTED && dshChild.pid) attachDeepCgroup(dshChild.pid);
+  else if (ROOT_GRANTED) console.warn('[deep] cgroup skipped: child pid unknown');
+  else console.log(`[deep] cgroup skipped: root not granted${ROOT_STATE ? ` (DSHAGO_ROOT_STATE=${ROOT_STATE})` : ' (DSHAGO_ROOT_STATE 未设置)'}`);
+  // 层 2'（**不依赖 root**）：seccomp denylist 在 spawn 时就经第二个 --import 注入了
+  // （见 buildDshEnv），这里只报「注入/未注入」；过滤器是否真装上由子进程打 `[seccomp] installed=1`。
+  if (TIER_PLAN.seccomp) {
+    if (TIER_PLAN.seccompShim) console.log(`[deep] seccomp=on (import=${TIER_PLAN.seccompShim}；安装结果见子进程 [seccomp] 行)`);
+    else console.log('[deep] seccomp=skip (缺 control/seccomp-shim.mjs)');
+  } else {
+    console.log('[deep] seccomp=skip (本档未启用)');
+  }
+  if (!PTRACE.on) console.log(`[deep] ptrace=skip (${PTRACE.reason})`);
+  console.log('[deep] FUSE skipped: not integrated');
+}
 
 // dsh web 自带鉴权：启动时打印 http://127.0.0.1:<port>/?token=...
 // 反代必须替浏览器补上这个 token（否则一律 401）。
@@ -716,55 +1564,162 @@ function serveBridgeJson(req, res) {
   res.end(body);
 }
 
-// ------------------------------------------------- 推理模型档位（官方设置页选择器）
-// 官方设置页「推理模型」行由 plugin/dshago-reasoning-modes 的 client 模块渲染（官方
-// SegmentedControl 原语），它用**同源**请求读写这里，不依赖 dsh 的 typert remote 协议
-// （Host 侧要暴露 Remote 命名空间需要 remote-client 类型生成，代价远超一个选择器）：
-//   GET  /__dshago/mode                      → { ok, tier, recommendedEffort, updatedAt, exists }
-//   POST /__dshago/mode  {"tier":"thinking"} → 原子写 control/profile.json 后返回同一形状
-// 落盘位置默认 <DSH_ROOT>/control/profile.json（DSHAGO_PROFILE_FILE 可覆盖）；DSH_ROOT 指向
-// 部署 runtime 时，这就是 control/hook.mjs 与深控启动器读的那份文件。
-// 档位表必须与 plugin/dshago-reasoning-modes/client.js 的 TIERS 保持一致（Host 为权威）。
-const MODE_ROUTE = '/__dshago/mode';
-const MODE_TIERS = [
-  { id: 'instant', recommendedEffort: 'low' },
-  { id: 'thinking', recommendedEffort: 'high' },
-  { id: 'pro', recommendedEffort: 'max' },
-  { id: 'deep-research', recommendedEffort: 'max' },
-];
-const MODE_DEFAULT_TIER = 'thinking';
-const MODE_BODY_LIMIT = 4096;
+// ------------------------------------------------- per-session 档位（策略层，可选）
+// hook.mjs 读同一份 control/session-tiers.json，按会话切 audit/deny/redact 规则集并热更新；
+// 这里只负责读写这张表，不碰 cookie/上游，也不碰进程级收紧（PM/cgroup/rlimit/seccomp/preload
+// 仍是 dsh 子进程 spawn 时按进程档位决定的，改这张表不会改变它们）。
+//   GET    /__dshago/tier                                   → { ok, file, active, default, count, sessions }
+//   POST   /__dshago/tier {"sessionId":"…","tier":"instant"} → 写入/覆盖该会话（原子写，hook ~60ms 内生效）
+//   POST   /__dshago/tier {"sessionId":"…","tier":null}      → 移除该会话覆盖（回退 default / 全局档位）
+//   DELETE /__dshago/tier {"sessionId":"…"} 或 ?sessionId=…  → 同上「移除」
+// sessionId 校验：非空字符串、≤200 字符、不含控制字符；tier 校验：命中 MODE_TIERS 或 null。
+const TIER_ROUTE = '/__dshago/tier';
+const TIER_BODY_LIMIT = 4096;
+const TIER_SESSION_ID_MAX = 200;
 
-/** 档位档案文件：显式覆盖优先，否则落在部署目录的 control/ 下。 */
-function modeProfileFile() {
-  return process.env.DSHAGO_PROFILE_FILE
-    ? path.resolve(process.env.DSHAGO_PROFILE_FILE)
-    : path.join(DSH_ROOT, 'control', 'profile.json');
+/** session-tiers.json 路径：与 hook.mjs 同目录（部署时都在 runtime 根 control/ 下）。 */
+function sessionTiersFile() {
+  if (process.env.DSHAGO_SESSION_TIERS_FILE) return path.resolve(process.env.DSHAGO_SESSION_TIERS_FILE);
+  return path.join(CONTROL_DIR === null ? path.join(DSH_ROOT, 'control') : CONTROL_DIR, 'session-tiers.json');
 }
 
-/** 档位 → 推荐推理等级；未知档位返回 null（调用方据此判非法）。 */
-function modeRecommendedEffort(tier) {
-  const entry = MODE_TIERS.find((candidate) => candidate.id === tier);
-  return entry === undefined ? null : entry.recommendedEffort;
+/** 会话 id 合法性：非空、长度上限、无控制字符（sessionId 会原样进 JSON 与审计）。 */
+function isValidSessionId(value) {
+  return typeof value === 'string'
+    && value.length > 0 && value.length <= TIER_SESSION_ID_MAX
+    && !/[\u0000-\u001f\u007f]/.test(value);
 }
 
-/**
- * 读已存档位。文件缺失/坏 JSON/档位非法都落回默认档并报 exists:false ——
- * 页面首次打开时仍能拿到一个可用档位，不需要区分「没写过」和「写坏了」。
- */
-function readModeProfile() {
-  const doc = readJsonQuiet(modeProfileFile());
-  const storedTier = doc && typeof doc.tier === 'string' && modeRecommendedEffort(doc.tier) !== null
-    ? doc.tier
-    : null;
-  const tier = storedTier ?? MODE_DEFAULT_TIER;
-  return {
-    schema: 1,
-    tier,
-    recommendedEffort: modeRecommendedEffort(tier),
-    updatedAt: storedTier !== null && typeof doc.updatedAt === 'string' ? doc.updatedAt : null,
-    exists: storedTier !== null,
-  };
+/** 读当前表：缺文件 → 空表（首次 POST 自动建）；坏 JSON → 抛错，绝不覆盖坏文件。 */
+function readSessionTiersFile() {
+  const file = sessionTiersFile();
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return { file, doc: { schema: 1, default: null, sessions: {} } };
+    throw error;
+  }
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('root 不是 JSON 对象');
+  }
+  const sessions = parsed.sessions && typeof parsed.sessions === 'object' && !Array.isArray(parsed.sessions)
+    ? parsed.sessions
+    : {};
+  // default 原样保留（未知档位由 hook 侧回退全局，不在这里销毁用户数据）。
+  const fallback = typeof parsed.default === 'string' && parsed.default !== '' ? parsed.default : null;
+  return { file, doc: { schema: 1, default: fallback, sessions } };
+}
+
+/** 原子写（临时文件 + rename）：hook 的 fs.watch 认 rename，读者永远看到完整 JSON。 */
+function writeSessionTiersFile(doc) {
+  const file = sessionTiersFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmp, file);
+  return file;
+}
+
+/** GET/成功响应共用的现状摘要。 */
+function tierSummary(file, doc) {
+  const sessions = doc.sessions ?? {};
+  const count = Object.keys(sessions).length;
+  return { ok: true, file, active: count > 0 || doc.default !== null, default: doc.default ?? null, count, sessions };
+}
+
+/** GET 读表；POST 写/删单条；DELETE 删单条；其它 405。 */
+function serveTier(req, res, url) {
+  const method = req.method;
+  if (method === 'GET' || method === 'HEAD') {
+    let current;
+    try {
+      current = readSessionTiersFile();
+    } catch (error) {
+      sendModeJson(res, 500, { ok: false, error: `session-tiers.json 读取失败：${error.message}` });
+      return;
+    }
+    sendModeJson(res, 200, tierSummary(current.file, current.doc));
+    return;
+  }
+  if (method !== 'POST' && method !== 'DELETE') {
+    res.writeHead(405, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Allow: 'GET, HEAD, POST, DELETE',
+    });
+    res.end(JSON.stringify({ ok: false, error: 'method not allowed' }));
+    return;
+  }
+  const querySessionId = url.searchParams.get('sessionId');
+  readRequestBody(req, TIER_BODY_LIMIT).then((text) => {
+    let body;
+    if (text.trim() === '') {
+      body = {}; // DELETE 允许空 body；POST 空 body 会在下面的 tier 校验里 400。
+    } else {
+      try { body = JSON.parse(text); } catch { body = null; }
+      if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+        sendModeJson(res, 400, { ok: false, error: 'body 必须是 JSON 对象 {sessionId,tier}' });
+        return;
+      }
+    }
+    const rawId = typeof body.sessionId === 'string' ? body.sessionId : (querySessionId ?? '');
+    const sessionId = rawId.trim();
+    if (!isValidSessionId(sessionId)) {
+      sendModeJson(res, 400, {
+        ok: false,
+        error: `sessionId 必须是非空字符串（≤${TIER_SESSION_ID_MAX} 字符、无控制字符）`,
+      });
+      return;
+    }
+    // DELETE = 移除；POST 必须显式带 tier：合法字符串 = 设置，null = 移除。
+    let remove = method === 'DELETE';
+    let tier = null;
+    if (!remove) {
+      if (body.tier === null) {
+        remove = true;
+      } else if (typeof body.tier === 'string' && modeRecommendedEffort(body.tier) !== null) {
+        tier = body.tier;
+      } else {
+        sendModeJson(res, 400, {
+          ok: false,
+          error: `tier 必须是 ${MODE_TIERS.map((entry) => entry.id).join(' / ')} 或 null`,
+        });
+        return;
+      }
+    }
+    let current;
+    try {
+      current = readSessionTiersFile();
+    } catch (error) {
+      sendModeJson(res, 500, { ok: false, error: `session-tiers.json 解析失败，未覆盖：${error.message}` });
+      return;
+    }
+    const sessions = { ...(current.doc.sessions ?? {}) };
+    if (remove) delete sessions[sessionId];
+    else sessions[sessionId] = tier;
+    let file;
+    try {
+      file = writeSessionTiersFile({ schema: 1, default: current.doc.default ?? null, sessions });
+    } catch (error) {
+      console.error('per-session 档位写入失败：', error.message);
+      sendModeJson(res, 500, { ok: false, error: 'write failed' });
+      return;
+    }
+    console.log(`[tier] 会话 ${sessionId} → ${remove ? '(移除覆盖，回退 default/全局档位)' : tier}（${file}）`
+      + '；策略层热更新生效，进程级收紧不变');
+    sendModeJson(res, 200, {
+      ok: true,
+      sessionId,
+      tier: remove ? null : tier,
+      removed: remove,
+      ...tierSummary(file, { default: current.doc.default ?? null, sessions }),
+    });
+  }).catch(() => {
+    if (!res.headersSent) sendModeJson(res, 400, { ok: false, error: 'invalid body' });
+    else if (!res.destroyed) res.destroy();
+  });
 }
 
 /** 原子落盘（临时文件 + rename）：读到的永远是完整 JSON。 */
@@ -847,7 +1802,10 @@ function serveMode(req, res) {
       sendModeJson(res, 500, { ok: false, error: 'write failed' });
       return;
     }
-    console.log(`[mode] 推理模型档位 → ${saved.tier}（推荐 ${saved.recommendedEffort}，${modeProfileFile()}）`);
+    // 档位是**进程级**收紧（NODE_OPTIONS / PM / cgroup），只能在 dsh 子进程 spawn 时生效：
+    // 这里原子落盘后，膜的规则集会热重载，但 PM/cgroup 要等下次启动（App 重启或冷启）。
+    console.log(`[mode] 推理模型档位 → ${saved.tier}（推荐 ${saved.recommendedEffort}，${modeProfileFile()}）`
+      + `${saved.tier === MEMBRANE_TIER ? '' : `；当前实例 tier=${MEMBRANE_TIER}，进程级收紧自下次启动生效`}`);
     sendModeJson(res, 200, { ok: true, ...saved });
   }).catch(() => {
     if (!res.headersSent) sendModeJson(res, 400, { ok: false, error: 'invalid body' });
@@ -873,6 +1831,11 @@ proxyServer = http.createServer((req, res) => {
   // 还没起来时就要展示更新入口，这条路由不依赖上游、也不碰 cookie 逻辑。
   if (url.pathname === BRIDGE_ROUTE) {
     serveBridgeJson(req, res);
+    return;
+  }
+  // per-session 档位表（策略层，可选）：读写 control/session-tiers.json，hook 侧热加载。
+  if (url.pathname === TIER_ROUTE) {
+    serveTier(req, res, url);
     return;
   }
   // cleanUrl：不含 token 的原始路径，供内部重试使用。

@@ -1,0 +1,13 @@
+
+[1;36m===== 固定开销（/bin/true 启动，9 次取最小） =====[0m
+  baseline : 4 ms
+  supervised: 7 ms
+
+[1;36m===== openat 微基准（5000 次，程序内计时） =====[0m
+  baseline : opens=5000 ok=5000 loop_ms=11.3 us_per_open=2.3
+  allow    : opens=5000 ok=5000 loop_ms=276.0 us_per_open=55.2
+  deny     : opens=5000 ok=0 loop_ms=181.1 us_per_open=36.2
+
+[1;36m===== node 启动开销（node -e 1，9 次取最小） =====[0m
+  baseline : 31 ms
+  supervised: 51 ms

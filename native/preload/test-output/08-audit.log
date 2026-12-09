@@ -1,0 +1,3 @@
+[deep-preload] ALLOW connect connect fd=4 dest=127.0.0.1:45999 pid=24307 comm=ld-linux-aarch6 tag=ev-conn
+[deep-preload] DENY connect connect fd=4 dest=127.0.0.1:45998 pid=24308 comm=ld-linux-aarch6 tag=ev-conn
+[deep-preload] DENY connect connect fd=4 dest=127.0.0.1:45997 pid=24306 comm=ld-linux-aarch6 tag=ev-conn

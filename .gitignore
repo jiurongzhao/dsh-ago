@@ -33,3 +33,6 @@ app/src/main/assets/runtime.tar.zst
 
 # 运行期「推理模型」档位状态（由 server/start.js 的 /__dshago/mode 写入；删文件回默认档）
 control/profile.json
+
+# 运行期 per-session 档位表（由 /__dshago/tier 写入）
+control/session-tiers.json

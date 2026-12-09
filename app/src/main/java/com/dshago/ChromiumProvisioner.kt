@@ -70,6 +70,13 @@ object ChromiumProvisioner {
     fun prepareSync(ctx: Context): Boolean {
         val pkg = installedPackage(ctx) ?: return false
         if (seeded(ctx, pkg)) return true
+        // 2026-12-10 修正（最终口径：默认按无 root）：启动期**不主动 su / 不弹授权框**。
+        // 只有 root 已被其它明确触发的操作成功缓存后，这里才顺手做静默预置（缓存命中、无弹框）；
+        // 否则跳过（Chromium 会停在首次运行页时由用户显式触发 root 后再预置）。
+        if (!RootBootstrap.hasRootCached(ctx)) {
+            Log.i(TAG, "[kernel] root 未缓存（默认无 root），跳过首次运行预置（不弹 su）")
+            return false
+        }
         val t0 = System.currentTimeMillis()
         val ok = seedFirstRun(ctx, pkg)
         if (ok) {
@@ -118,7 +125,8 @@ object ChromiumProvisioner {
                 // 分两条 grep：多文件 `grep -c` 会输出 `file:count`，解析不出来会被误判成失败。
                 "grep -c first_run_flow '$main' 2>/dev/null; " +
                 "grep -c first_run_flow '$chrome' 2>/dev/null; true"
-            val out = RootBootstrap.suOut(cmd)
+            // 走统一状态机：失败时置 root 诊断（available=false/deniedAt）→ 后续启动不再反复尝试
+            val out = RootBootstrap.runAsRootOut(ctx, cmd, 20_000L)
             // 两条 grep -c 各输出一个计数；任一为 0 或缺失即失败
             val counts = out.lines().mapNotNull { it.trim().toIntOrNull() }
             counts.size >= 2 && counts.all { it >= 1 }
@@ -139,6 +147,11 @@ object ChromiumProvisioner {
             prepareSync(ctx)
             return@Thread
         }
+        // 默认按无 root：未缓存 root 前不尝试 pm install（避免启动期弹 su 授权框）
+        if (!RootBootstrap.hasRootCached(ctx)) {
+            Log.i(TAG, "[kernel] root 未缓存（默认无 root），跳过内置内核静默安装")
+            return@Thread
+        }
         val apk = File(ctx.cacheDir, "browser.apk")
         if (!apk.exists()) {
             runCatching {
@@ -150,7 +163,7 @@ object ChromiumProvisioner {
                 return@Thread
             }
         }
-        RootBootstrap.su("pm install -r --user 0 ${apk.absolutePath}")
+        RootBootstrap.runAsRoot(ctx, "pm install -r --user 0 ${apk.absolutePath}", 180_000L)
         apk.delete()
         installedPackage(ctx)?.let { prepareSync(ctx) }
     }.start()

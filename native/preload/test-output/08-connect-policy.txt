@@ -1,0 +1,14 @@
+# 08-connect-policy
+# date: 2026-12-09T19:36:30+00:00
+# cmd: env LD_PRELOAD=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/libdshago_preload.so:/data/user/0/org.cortex.terminal/files/cortex/usr/lib/libcortex-hook.so DSHAGO_SECCOMP=none DSHAGO_TAG=ev-conn DSHAGO_CONNECT_ALLOW=127.0.0.1:45999 DSHAGO_CONNECT_DENY=127.0.0.1:45998 DSHAGO_AUDIT_ALLOW=1 DSHAGO_AUDIT_FILE=/home/sfghhb/work/dsh-ago/native/preload/test-output/08-audit.log bash -c echo '[allowed] 127.0.0.1:45999（有监听）'; /home/sfghhb/work/dsh-ago/native/preload/build/probe_libc connect 127.0.0.1 45999;                echo '[denied]  127.0.0.1:45998（策略拒绝，不是 ECONNREFUSED）'; /home/sfghhb/work/dsh-ago/native/preload/build/probe_libc connect 127.0.0.1 45998;                echo '[denied]  127.0.0.1:45997（不在白名单）'; /home/sfghhb/work/dsh-ago/native/preload/build/probe_libc connect 127.0.0.1 45997
+# ------------------------------------------------------------
+[allowed] 127.0.0.1:45999（有监听）
+[deep-preload] ALLOW connect connect fd=4 dest=127.0.0.1:45999 pid=24307 comm=ld-linux-aarch6 tag=ev-conn
+{"op":"connect","target":"127.0.0.1:45999","ok":true,"errno":0,"code":"-"}
+[denied]  127.0.0.1:45998（策略拒绝，不是 ECONNREFUSED）
+[deep-preload] DENY connect connect fd=4 dest=127.0.0.1:45998 pid=24308 comm=ld-linux-aarch6 tag=ev-conn
+{"op":"connect","target":"127.0.0.1:45998","ok":false,"errno":-13,"code":"Permission denied"}
+[denied]  127.0.0.1:45997（不在白名单）
+[deep-preload] DENY connect connect fd=4 dest=127.0.0.1:45997 pid=24306 comm=ld-linux-aarch6 tag=ev-conn
+{"op":"connect","target":"127.0.0.1:45997","ok":false,"errno":-13,"code":"Permission denied"}
+# exit: 1

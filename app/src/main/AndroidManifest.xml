@@ -30,6 +30,11 @@
     <!-- 探测 Chromium/Shizuku 等包（API 30+ 生效；<30 声明被忽略） -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
+    <!-- 安装 APK：API 26+ 必需，否则本 App 不会出现在「安装未知应用」列表里、canRequestPackageInstalls() 恒 false。
+         无 root 的内核安装走系统安装器（ACTION_VIEW + FileProvider content://）时用它；
+         有 root 时走静默 pm install，不依赖该权限。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- 无障碍服务绑定（全版本） -->
     <uses-permission android:name="android.permission.BIND_ACCESSIBILITY_SERVICE" />
 
@@ -88,6 +93,22 @@
             android:theme="@android:style/Theme.Material.NoActionBar"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard">
         </activity>
+
+        <!-- FileProvider：无 root 安装内核 APK 时把 file:// 换成 content://（API 24+ 直接给安装器传 file://
+             会抛 FileUriExposedException）。实现见 app/src/main/java/com/dshago/KernelFileProvider.kt
+             （Kotlin 源码；手工构建链没有 androidx，不能用 androidx.core.content.FileProvider）。
+             authority 写字面量而不是 ${applicationId}.fileprovider：手工 aapt2 link 不展开该占位符
+             （实测 dump 出来仍是字面量），而 applicationId/package 均为 com.dshago，二者等价；
+             运行时 KernelUpdater.providerAuthority() 从 ProviderInfo 读真实 authority。 -->
+        <provider
+            android:name=".KernelFileProvider"
+            android:authorities="com.dshago.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <!-- 无障碍服务：仅声明能力，默认不执行任何危险动作 -->
         <service

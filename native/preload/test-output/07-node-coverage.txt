@@ -1,0 +1,24 @@
+# 07-node-coverage
+# date: 2026-12-09T19:36:30+00:00
+# cmd: env LD_PRELOAD=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/libdshago_preload.so:/data/user/0/org.cortex.terminal/files/cortex/usr/lib/libcortex-hook.so DSHAGO_TAG=ev-node DSHAGO_FIXTURE=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture DSHAGO_VERBOSE=1 DSHAGO_READ_DENY=/etc/hostname DSHAGO_WRITE_DENY=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/deny DSHAGO_STATS=1 DSHAGO_AUDIT_FILE=/home/sfghhb/work/dsh-ago/native/preload/test-output/07-audit.log /opt/node26/bin/node /home/sfghhb/work/dsh-ago/native/preload/test/node-preload.js
+# ------------------------------------------------------------
+[deep-preload] seccomp path=seccomp(TSYNC) rules=32 errno=0 list=mount,umount2,ptrace,kexec_load,kexec_file_load,init_module,finit_module,delete_module,reboot,swapon,swapoff,pivot_root,setns,chroot,bpf,userfaultfd,perf_event_open,open_by_handle_at,mount_snode=v26.14.0 arch=arm64 pid=24287
+policy READ_DENY=/etc/hostname WRITE_DENY=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/deny
+[deep-preload] DENY read open64 path=/etc/hostname resolved=/etc/hostname flags=0x80000 pid=24287 comm=node-MainThread tag=ev-node
+read /etc/hostname            -> {"ok":false,"code":"EACCES","errno":-13,"msg":"EACCES: permission denied, open '/etc/hostname'"}
+read /etc/hosts               -> {"ok":true,"data":"127.0.0.1 localhost localhost.localdomai"}
+[deep-preload] DENY write open64 path=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/deny/x.txt resolved=/home/.dshago-preload/fixture/deny/x.txt flags=0x80241 pid=24287 comm=node-MainThread tag=ev-node
+write /data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/deny/x   -> {"ok":false,"code":"EACCES","errno":-13,"msg":"EACCES: permission denied, open '/data/user/0/org.cortex.terminal/files/cortex/h"}
+write /data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/n  -> {"ok":true,"data":"written"}
+child  cat /etc/hostname      -> status=1 stdout="" stderr="[deep-preload] DENY read open path=/etc/hostname resolved=/etc/hostname flags=0x0 pid=24294 comm=ld-linux-aarch6 tag=ev-node\ncat: /etc/hostname: Permission denied"
+child  cat /etc/hosts         -> status=0 stdout="127.0.0.1 localhost loca"
+grand  bash->sh->cat /etc/hostname -> status=1 stderr="[deep-preload] DENY read open path=/etc/hostname resolved=/etc/hostname flags=0x0 pid=24297 comm=ld-linux-aarch6 tag=ev-node\ncat: /etc/hostname: Permission denied"
+grand  bash->cat allowed      -> status=0 stdout="ALLOWED-CONTENT"
+--- native/seccomp-shim 复用 ---
+shim.getSeccompStatus()       -> {"viaLibc":{"path":"prctl","seccompMode":0,"seccompModeName":"disabled","noNewPrivs":1},"viaRaw":{"path":"raw-svc","seccompMode":2,"seccompModeName":"filter","noNewPrivs":1},"seccompMode":2,"seccompModeName":"filter","rawPrctlSupported":true}
+shim.syscallNumberFor(mount)  -> 40
+child  probe_raw status     -> status=0 out="Seccomp: 2 Seccomp_filters: 1 NoNewPrivs: 1 CapEff: 0000000000000000 [deep-preload] STATS tag=ev-node opens=0 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=inherited-skip rules=0"
+child  probe_raw mount      -> status=1 out="{\"probe\":\"raw-mount\",\"ok\":false,\"errno\":-13,\"code\":\"Permission denied\"} [deep-preload] STATS tag=ev-node opens=0 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=inherited-skip rules=0"
+child  probe_raw ptrace     -> status=1 out="{\"probe\":\"raw-ptrace\",\"ok\":false,\"errno\":-13,\"code\":\"Permission denied\"} [deep-preload] STATS tag=ev-node opens=0 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=inherited-skip rules=0"
+[deep-preload] STATS tag=ev-node opens=24 deny_read=2 deny_write=1 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=seccomp-tsync rules=32
+# exit: 0

@@ -1,10 +1,357 @@
 {
+  "schema": 2,
   "logPath": "audit.jsonl",
+  "defaultProfile": "thinking",
+  "profiles": {
+    "instant": {
+      "description": "instant：固定 audit（只观测，不拦不改）。注册表 generic 不加载，零额外包装。",
+      "rules": [
+        {
+          "module": "@deepseek-ai/dsh-session-store",
+          "export": "Session.append",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-session-store",
+          "export": "SessionStore.prepare",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-session-store",
+          "export": "SessionStore.get",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-agent-loop",
+          "export": "ReactLoopAgent.step",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-tools",
+          "export": "executeToolBatch",
+          "action": "audit",
+          "pattern": ".*"
+        }
+      ]
+    },
+    "thinking": {
+      "description": "thinking：audit + 参数/路径 deny（系统敏感路径）+ 密钥 redact。generic 1/50。",
+      "rules": [
+        {
+          "module": "@deepseek-ai/dsh-tools",
+          "export": "executeToolBatch",
+          "action": "deny",
+          "pattern": "/(?:etc|root|opt|system|data/data|proc/sys)/"
+        },
+        {
+          "module": "@deepseek-ai/dsh-session-store",
+          "export": "Session.append",
+          "action": "redact",
+          "pattern": "(token|secret|authorization|api[_-]?key|password)",
+          "flags": "i"
+        },
+        {
+          "module": "@deepseek-ai/dsh-tools",
+          "export": "executeToolBatch",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-session-store",
+          "export": "Session.append",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-session-store",
+          "export": "SessionStore.prepare",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-session-store",
+          "export": "SessionStore.get",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-agent-loop",
+          "export": "ReactLoopAgent.step",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-llm-deepseek",
+          "export": "DeepSeekAdapter.stream",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-subagent",
+          "export": "SubagentRuntime.prompt",
+          "action": "audit",
+          "pattern": ".*"
+        }
+      ]
+    },
+    "pro": {
+      "description": "pro：thinking + 更严（更宽路径 deny、危险命令 deny、工具注册 deny、更大审计面）。generic 1/25 + Node PM。",
+      "rules": [
+        {
+          "module": "@deepseek-ai/dsh-tools",
+          "export": "executeToolBatch",
+          "action": "deny",
+          "pattern": "/(?:etc|root|opt|var|usr|system|sdcard|storage|data/data|data/local/tmp)/|\\b(?:mkfs|insmod|reboot|shutdown|dd\\s+if=)\\b"
+        },
+        {
+          "module": "@deepseek-ai/dsh-tools",
+          "export": "ToolsService.register",
+          "action": "deny",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-session-store",
+          "export": "Session.append",
+          "action": "redact",
+          "pattern": "(token|secret|authorization|api[_-]?key|password|bearer)",
+          "flags": "i"
+        },
+        {
+          "module": "@deepseek-ai/dsh-tools",
+          "export": "executeToolBatch",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-tools",
+          "export": "ToolsService.execute",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-session-store",
+          "export": "Session.append",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-session-store",
+          "export": "SessionStore.prepare",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-session-store",
+          "export": "SessionStore.get",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-agent-loop",
+          "export": "ReactLoopAgent.step",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-agent-loop",
+          "export": "ReactLoopAgent.prepareRequest",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-llm-deepseek",
+          "export": "DeepSeekAdapter.stream",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-llm",
+          "export": "LlmAdapter.resolveModel",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-subagent",
+          "export": "SubagentRuntime.prompt",
+          "action": "audit",
+          "pattern": ".*"
+        }
+      ]
+    },
+    "deep-research": {
+      "description": "deep-research：pro + 最严（系统路径/危险命令/外连 deny，子智能体与压缩面全审计）。generic 1/10 + Node PM + cgroup + LD_PRELOAD。",
+      "rules": [
+        {
+          "module": "@deepseek-ai/dsh-tools",
+          "export": "executeToolBatch",
+          "action": "deny",
+          "pattern": "/(?:etc|root|opt|var|usr|bin|sbin|system|sdcard|storage|data/data|data/local/tmp|proc/sys)/|\\b(?:mkfs|insmod|reboot|shutdown|dd\\s+if=|chmod\\s+777|curl|wget)\\b"
+        },
+        {
+          "module": "@deepseek-ai/dsh-tools",
+          "export": "ToolsService.register",
+          "action": "deny",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-subagent",
+          "export": "SubagentRuntime.sendMessage",
+          "action": "deny",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-session-store",
+          "export": "Session.append",
+          "action": "redact",
+          "pattern": "(token|secret|authorization|api[_-]?key|password|bearer|private[_-]?key)",
+          "flags": "i"
+        },
+        {
+          "module": "@deepseek-ai/dsh-tools",
+          "export": "executeToolBatch",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-tools",
+          "export": "ToolsService.execute",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-session-store",
+          "export": "Session.append",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-session-store",
+          "export": "SessionStore.prepare",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-session-store",
+          "export": "SessionStore.get",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-session-store",
+          "export": "SessionStore.flush",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-agent-loop",
+          "export": "ReactLoopAgent.step",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-agent-loop",
+          "export": "ReactLoopAgent.prepareRequest",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-llm-deepseek",
+          "export": "DeepSeekAdapter.stream",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-llm",
+          "export": "LlmAdapter.resolveModel",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-subagent",
+          "export": "SubagentRuntime.prompt",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-subagent",
+          "export": "SubagentRuntime.listDescendants",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/dsh-compaction-basic",
+          "export": "BasicCompactionEngine.compactNow",
+          "action": "audit",
+          "pattern": ".*"
+        },
+        {
+          "module": "@deepseek-ai/cordis",
+          "export": "Fiber._execute",
+          "action": "audit",
+          "pattern": ".*"
+        }
+      ]
+    }
+  },
   "rules": [
-    { "module": "@deepseek-ai/dsh-session-store", "export": "Session.append", "action": "audit", "pattern": ".*" },
-    { "module": "@deepseek-ai/dsh-session-store", "export": "SessionStore.prepare", "action": "audit", "pattern": ".*" },
-    { "module": "@deepseek-ai/dsh-session-store", "export": "SessionStore.get", "action": "audit", "pattern": ".*" },
-    { "module": "@deepseek-ai/dsh-agent-loop", "export": "ReactLoopAgent.step", "action": "audit", "pattern": ".*" },
-    { "module": "@deepseek-ai/dsh-tools", "export": "executeToolBatch", "action": "audit", "pattern": ".*" }
+    {
+      "module": "@deepseek-ai/dsh-tools",
+      "export": "executeToolBatch",
+      "action": "deny",
+      "pattern": "/(?:etc|root|opt|system|data/data|proc/sys)/"
+    },
+    {
+      "module": "@deepseek-ai/dsh-session-store",
+      "export": "Session.append",
+      "action": "redact",
+      "pattern": "(token|secret|authorization|api[_-]?key|password)",
+      "flags": "i"
+    },
+    {
+      "module": "@deepseek-ai/dsh-tools",
+      "export": "executeToolBatch",
+      "action": "audit",
+      "pattern": ".*"
+    },
+    {
+      "module": "@deepseek-ai/dsh-session-store",
+      "export": "Session.append",
+      "action": "audit",
+      "pattern": ".*"
+    },
+    {
+      "module": "@deepseek-ai/dsh-session-store",
+      "export": "SessionStore.prepare",
+      "action": "audit",
+      "pattern": ".*"
+    },
+    {
+      "module": "@deepseek-ai/dsh-session-store",
+      "export": "SessionStore.get",
+      "action": "audit",
+      "pattern": ".*"
+    },
+    {
+      "module": "@deepseek-ai/dsh-agent-loop",
+      "export": "ReactLoopAgent.step",
+      "action": "audit",
+      "pattern": ".*"
+    },
+    {
+      "module": "@deepseek-ai/dsh-llm-deepseek",
+      "export": "DeepSeekAdapter.stream",
+      "action": "audit",
+      "pattern": ".*"
+    },
+    {
+      "module": "@deepseek-ai/dsh-subagent",
+      "export": "SubagentRuntime.prompt",
+      "action": "audit",
+      "pattern": ".*"
+    }
   ]
 }

@@ -1,0 +1,24 @@
+### child-follow
+### cmd: /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/build/ptrace-supervisor --audit /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/child-follow.jsonl --read /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test:/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test:/tmp:/data/user/0/org.cortex.terminal/files/cortex/usr/lib:/data/user/0/org.cortex.terminal/files/cortex/usr/lib/aarch64-linux-gnu:/data/user/0/org.cortex.terminal/files/cortex/usr/local/lib/aarch64-linux-gnu:/data/user/0/org.cortex.terminal/files/cortex/lib:/data/user/0/org.cortex.terminal/files/cortex/lib64:/data/user/0/org.cortex.terminal/files/cortex/bin:/data/user/0/org.cortex.terminal/files/cortex/usr/bin:/usr/lib:/usr/bin:/system -- /bin/sh -c /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat /etc/hostname r
+
+[ptrace] start mode=enforce read=20 write=0 exec=0 connect=0 audit=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/child-follow.jsonl
+[ptrace] allow openat pid=51643 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow execve pid=51643 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] enforcement on (target exec'd pid=51643)
+[ptrace] allow openat pid=51643 target=/data/user/0/org.cortex.terminal/files/cortex/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1 access=read rule=/usr/lib reason=ok
+[ptrace] allow openat pid=51643 target=/data/user/0/org.cortex.terminal/files/cortex/bin/dash access=read rule=/usr/bin reason=ok
+[ptrace] allow openat pid=51643 target=/data/user/0/org.cortex.terminal/files/cortex/usr/lib/libcortex-hook.so access=read rule=/usr/lib reason=ok
+[ptrace] allow openat pid=51643 target=/data/user/0/org.cortex.terminal/files/cortex/usr/local/lib/aarch64-linux-gnu/libc.so.6 access=read rule=/data/user/0/org.cortex.terminal/files/cortex/usr/local/lib/aarch64-linux-gnu reason=ok
+[ptrace] allow openat pid=51643 target=/data/user/0/org.cortex.terminal/files/cortex/usr/lib/aarch64-linux-gnu/libc.so.6 access=read rule=/usr/lib reason=ok
+[ptrace] deny openat pid=51643 target=/data/user/0/org.cortex.terminal/files/cortex/var/lib/cortex/hardlinks access=write rule=none reason=no-write-allowlist
+[ptrace] deny openat pid=51643 target=/data/user/0/org.cortex.terminal/files/cortex/var/lib/cortex/owners access=write rule=none reason=no-write-allowlist
+[ptrace] follow pid=51644 (event=2 parent=51643)
+[ptrace] allow openat pid=51644 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat access=read rule=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test reason=ok
+[ptrace] allow openat pid=51644 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat access=read rule=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test reason=ok
+[ptrace] allow openat pid=51644 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat access=read rule=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test reason=ok
+[ptrace] allow execve pid=51644 target=/data/app/org.cortex.terminal-y2j6i3FBtvCNbl3JKZekQg==/lib/arm64/libcortex-exec.so access=exec rule=none reason=no-exec-allowlist
+[ptrace] allow openat pid=51644 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat access=read rule=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test reason=ok
+[ptrace] deny openat pid=51644 target=/etc/hostname access=read rule=none reason=not-in-read-allowlist
+openat path=/etc/hostname mode=r fd=-1 errno=13(Permission denied)
+[ptrace] done exit=13 decisions=15 denies=3 failopens=0 syscall_info=yes
+### exit=13

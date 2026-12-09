@@ -1,0 +1,17 @@
+# 15-android-seccomp-shim
+# date: 2026-12-09T19:36:37+00:00
+# cmd: env SHIM=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/seccomp-shim/build/android-arm64/seccomp_shim.node /system/bin/linker64 /data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/server/prebuilt/bionic-node/bin/node /data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/preload/test/android-seccomp-shim.js
+# ------------------------------------------------------------
+bionic node v26.14.0 arm64
+shim.loaded installSeccomp=function
+status before: {"viaLibc":{"path":"prctl","seccompMode":0,"seccompModeName":"disabled","noNewPrivs":0},"viaRaw":{"path":"raw-svc","seccompMode":0,"seccompModeName":"disabled","noNewPrivs":0},"seccompMode":0,"seccompModeName":"disabled","rawPrctlSupported":true}
+baseline mount (无 filter) -> status=1 stderr="mount: bad /etc/fstab: No such file or directory"
+baseline child seccomp -> "Seccomp:\t0"
+baseline strace（无 filter） -> "rc=0"
+install: {"installed":true,"ruleCount":3,"syscallPath":"prctl","action":"SECCOMP_RET_ERRNO","seccompModeAfter":2,"appliedRules":[{"name":"mount","nr":40},{"name":"ptrace","nr":117},{"name":"kexec_load","nr":104}]}
+status after: {"viaLibc":{"path":"prctl","seccompMode":2,"seccompModeName":"filter","noNewPrivs":1},"viaRaw":{"path":"raw-svc","seccompMode":2,"seccompModeName":"filter","noNewPrivs":1},"seccompMode":2,"seccompModeName":"filter","rawPrctlSupported":true}
+child seccomp status -> "NoNewPrivs: 1 Seccomp: 2 Seccomp_filters: 1"
+child mount (有 filter) -> status=1 stderr="mount: bad /etc/fstab: No such file or directory"
+child strace（有 filter：ptrace 被拒） -> "rc=1\nstrace: ptrace(PTRACE_TRACEME, ...): Permission denied"
+child normal op -> status=0 stdout="normal-op-ok"
+# exit: 0

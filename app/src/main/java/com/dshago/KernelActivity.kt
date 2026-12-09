@@ -14,6 +14,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import java.io.File
 
 /**
  * 内核（Chromium / Cromite）更新入口 —— [KernelUpdater] 的唯一 UI。
@@ -25,14 +26,22 @@ import android.widget.TextView
  * 行为约定（用户定调）：
  *   - **只有用户点一下才检查/安装**；没有任何后台/定时自动更新；
  *   - 「检查内核更新」只读清单 + 读 PackageManager，不下载；
- *   - 「安装内核更新」才下载（约 300MB）→ 校验 sha256 → root `pm install -r --user 0`
- *     → 校验已装版本 → 预置「跳过首次运行」prefs；安装后重新打开 App 生效；
+ *   - 「安装内核更新」才下载（约 300MB）→ 校验 sha256 → 两条安装路径：
+ *       · root 已缓存 GRANTED → 静默 `pm install -r --user 0`；
+ *       · 否则（默认）→ [KernelFileProvider] `content://` + 系统安装器（`ACTION_VIEW` +
+ *         `FLAG_GRANT_READ_URI_PERMISSION`）；未知来源未授权时先跳 `ACTION_MANAGE_UNKNOWN_APP_SOURCES`；
+ *         用户从设置/安装器回来时 onResume 自动继续 / 校验版本；
+ *   - 校验已装版本 → 记录内核包名 + 预置「跳过首次运行」prefs；安装后重新打开 App 生效；
  *   - 失败一律展示真实 error（不把「安装失败」说成成功）。
+ *   - **用户可见文案口径（2026-12-10 产品定调）：默认完全按无 root，界面不主动提 root、不引导。**
+ *     按钮文案只说「系统安装器」/「静默安装」；root/forceNoRoot/useRoot 的差异只写 logcat（tag=dshago）。
+ *     `--ez use_root true` 是 agent 自动化入口（会尝试一次 su 授权），UI 永不传它。
  *
  * 自动化入口（本机无法注入触摸）：intent extras
  *   am start -n com.dshago/.KernelActivity --es action kernel_check
  *   am start -n com.dshago/.KernelActivity --es action kernel_apply \
- *       --es manifest_url http://127.0.0.1:18080/manifest.json [--ez force true]
+ *       --es manifest_url http://127.0.0.1:18080/manifest.json [--ez force true] \
+ *       [--ez use_root true] [--ez force_no_root true]
  * 结果写 logcat（tag=dshago）：`[kernel] check ...` / `[kernel] apply ...` / `[kernel] progress ...`。
  */
 class KernelActivity : Activity() {
@@ -52,6 +61,14 @@ class KernelActivity : Activity() {
     private var destroyed = false
     private var autoApply = false
     private var force = false
+    /** 显式 root 请求（`--ez use_root true`）：仍先尝试一次 su 授权；失败则回落系统安装器。 */
+    private var useRootRequest = false
+    /** 无 root 路径的挂起状态：等用户在系统设置/安装器里操作完后 onResume 继续。 */
+    private var pendingManifest: KernelUpdater.Manifest? = null
+    private var pendingApkPath: String? = null
+    private var pendingUnknownSources = false
+    private var launchedInstallerOrSettings = false
+    private var lastModeLabel: String? = null
     /** 最近一次 check 的结论：决定「安装内核更新」是否可点。 */
     private var updateAvailable = false
     private var lastLoggedStage: String? = null
@@ -63,6 +80,7 @@ class KernelActivity : Activity() {
         urlInput?.setText(KernelUpdater.manifestUrl(this))
         refreshInstalledVersion()
         handleIntentExtras()
+        refreshInstallMode()
     }
 
     /**
@@ -83,9 +101,16 @@ class KernelActivity : Activity() {
         val action = i?.getStringExtra(EXTRA_ACTION)?.trim().orEmpty()
         val urlExtra = i?.getStringExtra(EXTRA_MANIFEST_URL)?.trim().orEmpty()
         force = i?.getBooleanExtra(EXTRA_FORCE, false) == true
+        useRootRequest = i?.getBooleanExtra(EXTRA_USE_ROOT, false) == true
+        if (i?.hasExtra(EXTRA_FORCE_NO_ROOT) == true) {
+            val forced = i.getBooleanExtra(EXTRA_FORCE_NO_ROOT, false)
+            KernelUpdater.setForceNoRoot(this, forced)
+            Log.i(KernelUpdater.TAG, "[kernel] force_no_root=$forced（已写入 kernel.forceNoRoot prefs）")
+        }
         Log.i(
             KernelUpdater.TAG,
-            "[kernel] intent action=${action.ifBlank { "(none)" }} manifest_url=${urlExtra.ifBlank { "(none)" }} force=$force",
+            "[kernel] intent action=${action.ifBlank { "(none)" }} manifest_url=${urlExtra.ifBlank { "(none)" }} " +
+                "force=$force use_root=$useRootRequest force_no_root=${KernelUpdater.forceNoRoot(this)}",
         )
         if (urlExtra.isNotBlank()) {
             KernelUpdater.setManifestUrl(this, urlExtra)
@@ -114,7 +139,8 @@ class KernelActivity : Activity() {
 
         content.addView(text("DSH AGO · 内核更新", 22f, 0xFFEEEEEE.toInt(), Gravity.START))
         content.addView(text(
-            "内核 = 独立浏览器 APK（Cromite）。只在你点一下时检查/安装，不会自动更新；安装需要 root。",
+            "内核 = 独立浏览器 APK（Cromite）。只在你点一下时检查/安装，不会自动更新；" +
+                "安装方式：系统安装器（若已授权则静默安装）。",
             13f, 0xFF999999.toInt(), Gravity.START, top = 6,
         ))
 
@@ -140,14 +166,14 @@ class KernelActivity : Activity() {
             setPadding(0, dp(12), 0, 0)
         }
         val check = button("检查内核更新") { doCheck() }
-        val apply = button("安装内核更新") { doApply(false) }.apply { isEnabled = false }
+        val apply = button("安装内核更新（${modeLabel()}）") { doApply(false) }.apply { isEnabled = false }
         checkButton = check
         applyButton = apply
         row.addView(check, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(apply, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         content.addView(row)
 
-        val forceBtn = button("重装已装版本（强制）") { doApply(true) }
+        val forceBtn = button("重装已装版本（强制 · ${modeLabel()}）") { doApply(true) }
         forceButton = forceBtn
         content.addView(forceBtn, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -174,7 +200,8 @@ class KernelActivity : Activity() {
         content.addView(result)
 
         content.addView(text(
-            "提示：安装包约 300MB，下载 + 安装期需要约 2× 空间；安装后重新打开 App 生效，" +
+            "提示：安装包约 300MB，下载 + 安装期需要约 2× 空间；安装时会打开系统安装器" +
+                "（若系统要求，需先允许本应用「安装应用」，回来自动继续）；安装后重新打开 App 生效，" +
                 "App 会通过 ActivityView 嵌入新内核。",
             12f, 0xFF777777.toInt(), Gravity.START, top = 18,
         ))
@@ -197,6 +224,32 @@ class KernelActivity : Activity() {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
+
+    // ---------------------------------------------------------------- 安装路径文案
+
+    /**
+     * 用户可见的安装路径标签：默认「系统安装器」，已授权静默安装时「静默安装」。
+     * 口径：界面不主动提 root（相关细节只在 logcat 里区分）。
+     */
+    private fun modeLabel(): String = if (silentPathAvailable()) "静默安装" else "系统安装器"
+
+    private fun silentPathAvailable(): Boolean =
+        !KernelUpdater.forceNoRoot(this) && (RootBootstrap.hasRootCached(this) || useRootRequest)
+
+    /** 刷新两个安装按钮文案（默认「系统安装器」；root 已授权时「静默安装」——不提 root）。 */
+    private fun refreshInstallMode() {
+        val label = modeLabel()
+        applyButton?.text = "安装内核更新（$label）"
+        forceButton?.text = "重装已装版本（强制 · $label）"
+        if (label != lastModeLabel) {
+            lastModeLabel = label
+            Log.i(
+                KernelUpdater.TAG,
+                "[kernel] 安装按钮文案=$label（forceNoRoot=${KernelUpdater.forceNoRoot(this)} " +
+                    "rootCached=${RootBootstrap.hasRootCached(this)} useRootExtra=$useRootRequest）",
+            )
+        }
+    }
 
     // ---------------------------------------------------------------- 已装版本
 
@@ -293,6 +346,7 @@ class KernelActivity : Activity() {
             resultView?.setTextColor(0xFFAAAAAA.toInt())
         }
         refreshInstalledVersion()
+        refreshInstallMode()
     }
 
     // ---------------------------------------------------------------- 安装
@@ -310,26 +364,25 @@ class KernelActivity : Activity() {
         val t0 = SystemClock.elapsedRealtime()
 
         Thread {
-            if (!RootBootstrap.su("id")) {
-                runOnUiThread {
-                    if (destroyed) return@runOnUiThread
-                    setBusy(false, "需要 root", indeterminate = false)
-                    resultView?.setTextColor(0xFFFF6B6B.toInt())
-                    resultView?.text = "需要 root 才能静默安装内核。请先在 root 管理器里授权本 App（或改用 scripts/update-kernel.sh --apply）。"
-                    Log.i(KernelUpdater.TAG, "[kernel] apply ok=false error=no-root")
-                }
-                return@Thread
+            // 不再因无 root 拒绝：root 缓存命中 / 显式 use_root 授权成功 → 静默安装；否则交系统安装器
+            val r = runCatching {
+                KernelUpdater.apply(
+                    this,
+                    onProgress = { stage, percent -> onProgress(stage, percent) },
+                    manifest = remote,
+                    force = forceReinstall,
+                    useRoot = useRootRequest,
+                )
+            }.getOrElse {
+                KernelUpdater.ApplyResult(
+                    false, remote?.version ?: "", "", it.message ?: it.javaClass.simpleName, false,
+                )
             }
-            val r = KernelUpdater.apply(
-                this,
-                onProgress = { stage, percent -> onProgress(stage, percent) },
-                manifest = remote,
-                force = forceReinstall,
-            )
             val cost = SystemClock.elapsedRealtime() - t0
             Log.i(
                 KernelUpdater.TAG,
                 "[kernel] apply ok=${r.ok} version=${r.version} installed=${r.installed} " +
+                    "needsUserInstall=${r.needsUserInstall} unknownSources=${r.requiresUnknownSourcesPermission} " +
                     "relaunchNeeded=${r.relaunchNeeded} error=${r.error} cost=${cost}ms",
             )
             runOnUiThread {
@@ -337,14 +390,173 @@ class KernelActivity : Activity() {
                 setBusy(false, null, indeterminate = false)
                 applyButton?.isEnabled = false
                 refreshInstalledVersion()
-                if (r.ok) {
-                    stageView?.text = "内核已就绪：${r.version}（${cost}ms）"
-                    resultView?.setTextColor(0xFF9ADF9A.toInt())
-                    resultView?.text = "安装成功：${r.version}\n重新打开 App 生效（App 通过 ActivityView 嵌入新内核）。"
-                } else {
-                    stageView?.text = "安装失败（${cost}ms）"
-                    resultView?.setTextColor(0xFFFF6B6B.toInt())
-                    resultView?.text = "失败：${r.error ?: "未知错误"}"
+                when {
+                    r.needsUserInstall -> onNeedsUserInstall(r, remote)
+                    r.ok -> {
+                        stageView?.text = "内核已就绪：${r.version}（${cost}ms）"
+                        resultView?.setTextColor(0xFF9ADF9A.toInt())
+                        resultView?.text = "安装成功：${r.version}\n重新打开 App 生效（App 通过 ActivityView 嵌入新内核）。"
+                    }
+                    else -> {
+                        stageView?.text = "安装失败（${cost}ms）"
+                        resultView?.setTextColor(0xFFFF6B6B.toInt())
+                        resultView?.text = "失败：${r.error ?: "未知错误"}"
+                    }
+                }
+            }
+        }.start()
+    }
+
+    // ---------------------------------------------------------------- 无 root：系统安装器 / 未知来源
+
+    /** 无 root 路径：保存挂起状态，然后启动「未知来源」设置页或系统安装器（由用户确认安装）。 */
+    private fun onNeedsUserInstall(r: KernelUpdater.ApplyResult, fallback: KernelUpdater.Manifest?) {
+        pendingManifest = r.manifest ?: fallback ?: checkedManifest
+        pendingApkPath = r.apkPath
+        pendingUnknownSources = r.requiresUnknownSourcesPermission
+        if (pendingManifest == null || r.installerIntent == null) {
+            clearPending()
+            stageView?.text = "安装上下文缺失"
+            resultView?.setTextColor(0xFFFF6B6B.toInt())
+            resultView?.text = "失败：安装上下文缺失（manifest/intent 为空）"
+            return
+        }
+        if (pendingUnknownSources) launchUnknownSourcesSettings() else launchSystemInstaller()
+    }
+
+    private fun clearPending() {
+        pendingManifest = null
+        pendingApkPath = null
+        pendingUnknownSources = false
+        launchedInstallerOrSettings = false
+    }
+
+    /** 未知来源：API 26+ 且 `canRequestPackageInstalls()==false` 时先跳设置页，用户回来自动继续。 */
+    private fun launchUnknownSourcesSettings() {
+        val intent = runCatching { KernelUpdater.unknownSourcesIntent(this) }.getOrElse {
+            clearPending()
+            stageView?.text = "构建设置页 intent 失败"
+            resultView?.setTextColor(0xFFFF6B6B.toInt())
+            resultView?.text = "无法构造「安装未知应用」设置页 intent：${it.message}"
+            return
+        }
+        launchedInstallerOrSettings = true
+        stageView?.text = "等待「允许安装未知应用」授权…"
+        resultView?.setTextColor(0xFFFFCC66.toInt())
+        resultView?.text = "本 App 需要「允许安装未知应用」才能调起系统安装器。\n" +
+            "已打开系统设置，请打开该开关；回到本页会自动继续安装。"
+        try {
+            startActivity(intent)
+            Log.i(KernelUpdater.TAG, "[kernel] 已跳转未知来源设置 action=${intent.action} data=${intent.data}")
+        } catch (t: Throwable) {
+            clearPending()
+            stageView?.text = "跳转设置失败"
+            resultView?.setTextColor(0xFFFF6B6B.toInt())
+            resultView?.text = "跳转「安装未知应用」设置失败：${t.message}"
+            Log.w(KernelUpdater.TAG, "[kernel] 跳转未知来源设置失败：${t.message}")
+        }
+    }
+
+    /** 用 FileProvider content:// URI 打开系统安装器（无 root 安装路径的最后一跳）。 */
+    private fun launchSystemInstaller() {
+        val path = pendingApkPath
+        val apk = if (path.isNullOrBlank()) null else File(path)
+        if (apk == null || !apk.isFile) {
+            clearPending()
+            stageView?.text = "内核包已不在本地"
+            resultView?.setTextColor(0xFFFF6B6B.toInt())
+            resultView?.text = "下载的内核包已不存在（缓存被清理？），请重新点「安装内核更新」。"
+            return
+        }
+        val intent = runCatching { KernelUpdater.installerIntent(this, apk) }.getOrElse {
+            clearPending()
+            stageView?.text = "构建安装 intent 失败"
+            resultView?.setTextColor(0xFFFF6B6B.toInt())
+            resultView?.text = "无法构造系统安装器 intent：${it.message}"
+            return
+        }
+        launchedInstallerOrSettings = true
+        stageView?.text = "已打开系统安装器，请在系统界面确认安装…"
+        resultView?.setTextColor(0xFFFFCC66.toInt())
+        resultView?.text = "请在系统安装器里点「安装」。\n" +
+            "包：${apk.name}（${KernelUpdater.humanSize(apk.length())}）\n装完回到本页会自动校验版本。"
+        try {
+            startActivity(intent)
+            Log.i(
+                KernelUpdater.TAG,
+                "[kernel] 已打开系统安装器 apk=${apk.absolutePath} action=${intent.action} data=${intent.data}",
+            )
+        } catch (t: Throwable) {
+            clearPending()
+            stageView?.text = "打开系统安装器失败"
+            resultView?.setTextColor(0xFFFF6B6B.toInt())
+            resultView?.text = "打开系统安装器失败：${t.message}"
+            Log.w(KernelUpdater.TAG, "[kernel] 打开系统安装器失败：${t.message}")
+        }
+    }
+
+    /**
+     * 无 root 路径的续跑（onResume）：
+     *   1) 从「未知来源」设置页回来 → 已授权就自动打开系统安装器；仍未授权则保持挂起并提示；
+     *   2) 从系统安装器回来 → PackageManager 校验已装版本，匹配才写 prefs。
+     */
+    private fun resumePendingUserInstall() {
+        val m = pendingManifest ?: return
+        if (!launchedInstallerOrSettings || busy || destroyed) return
+        if (pendingUnknownSources) {
+            if (!KernelUpdater.canInstallPackages(this)) {
+                stageView?.text = "仍在等待「允许安装未知应用」授权"
+                resultView?.setTextColor(0xFFFFCC66.toInt())
+                resultView?.text = "本 App 仍未被允许安装未知应用。\n" +
+                    "请在系统设置里打开该开关（可再点「安装内核更新」重试）。"
+                Log.i(KernelUpdater.TAG, "[kernel] 未知来源仍未授权，保持挂起待用户操作")
+                return
+            }
+            Log.i(KernelUpdater.TAG, "[kernel] 未知来源已授权 → 自动继续打开系统安装器")
+            pendingUnknownSources = false
+            launchSystemInstaller()
+            return
+        }
+        // 从系统安装器返回：改由 PackageManager 校验
+        launchedInstallerOrSettings = false
+        verifyAfterUserInstall(m)
+    }
+
+    /** 系统安装器装完回来：校验已装版本；不一致就报错（不静默成功）。 */
+    private fun verifyAfterUserInstall(m: KernelUpdater.Manifest) {
+        val apkPath = pendingApkPath
+        setBusy(true, "正在校验已装内核版本…", indeterminate = true)
+        Thread {
+            val r = runCatching { KernelUpdater.verifyUserInstall(this, m, apkPath) }.getOrElse {
+                KernelUpdater.ApplyResult(false, m.version, "", "校验异常：${it.message}", false, manifest = m)
+            }
+            Log.i(
+                KernelUpdater.TAG,
+                "[kernel] user-install verify ok=${r.ok} installed=${r.installed.ifBlank { "(none)" }} error=${r.error}",
+            )
+            runOnUiThread {
+                if (destroyed) return@runOnUiThread
+                clearPending()
+                setBusy(false, null, indeterminate = false)
+                refreshInstalledVersion()
+                when {
+                    r.ok -> {
+                        stageView?.text = "系统安装器安装成功：${r.version}"
+                        resultView?.setTextColor(0xFF9ADF9A.toInt())
+                        resultView?.text = "安装成功：${r.version}\n重新打开 App 生效（App 通过 ActivityView 嵌入新内核）。"
+                    }
+                    r.installed.isNotBlank() -> {
+                        // 真·版本不一致：红色 + 失败原文
+                        stageView?.text = "安装后版本不一致"
+                        resultView?.setTextColor(0xFFFF6B6B.toInt())
+                        resultView?.text = "失败：${r.error ?: "未知错误"}"
+                    }
+                    else -> {
+                        stageView?.text = "尚未完成安装"
+                        resultView?.setTextColor(0xFFFFCC66.toInt())
+                        resultView?.text = "${r.error ?: "未检测到安装完成"}\n" +
+                            "（若已在安装器里取消，可再点「安装内核更新」重试）"
+                    }
                 }
             }
         }.start()
@@ -375,6 +587,12 @@ class KernelActivity : Activity() {
         if (indeterminate) progressView?.progress = 0
     }
 
+    override fun onResume() {
+        super.onResume()
+        refreshInstallMode()
+        resumePendingUserInstall()
+    }
+
     override fun onDestroy() {
         destroyed = true
         super.onDestroy()
@@ -384,6 +602,8 @@ class KernelActivity : Activity() {
         const val EXTRA_ACTION = "action"
         const val EXTRA_MANIFEST_URL = "manifest_url"
         const val EXTRA_FORCE = "force"
+        const val EXTRA_USE_ROOT = "use_root"
+        const val EXTRA_FORCE_NO_ROOT = "force_no_root"
         const val ACTION_CHECK = "kernel_check"
         const val ACTION_APPLY = "kernel_apply"
     }

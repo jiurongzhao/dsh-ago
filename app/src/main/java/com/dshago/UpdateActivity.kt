@@ -344,6 +344,14 @@ class UpdateActivity : Activity() {
 
     private fun doApply() {
         if (busy) return
+        // 用户触发的「读写运行环境文件」操作：缺存储权限才申请一次（GRANTED 时静默 pm grant）。
+        // 覆盖旧版 /sdcard/dsh-ago 中转/兼容路径（新路径写 App 私有目录，不需要该权限）。
+        // 首次点击通常只完成「弹一次系统框」；授权后再点一次即可真正开始下载。
+        if (!PermissionGate.require(this, PermissionGate.Need.STORAGE)) {
+            resultView?.setTextColor(0xFFFFBB33.toInt())
+            resultView?.text = "需要存储权限才能读写运行环境文件：已申请/跳转设置，授权后再点一次「开始更新」。"
+            return
+        }
         val url = currentUrl()
         persistUrl(url)
         // 只有 URL 没变时才复用 check 的清单；否则让 apply 自己按新 URL 拉一次，避免用旧清单装错版本。
@@ -456,6 +464,22 @@ class UpdateActivity : Activity() {
 
     private fun toast(msg: String) {
         runCatching { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
+    }
+
+    /** 系统权限框结果转发：回来即清 attempted，**下次再点「开始更新」还能再弹一次**。 */
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        PermissionGate.onRequestResult(this, requestCode)
+    }
+
+    /** 每次进入前台只清流程标记（零申请、零 su）。 */
+    override fun onResume() {
+        super.onResume()
+        PermissionGate.onFlowStart(this)
     }
 
     override fun onDestroy() {

@@ -1,0 +1,74 @@
+# DEEP-CONTROL — 深控落地总览（2026-12-10）
+
+> 本轮把「推理模型」四档真正接到运行时：档位 → 控制膜/PM/cgroup/rlimit/seccomp/ptrace；
+> 全部零修改官方后端（vendor 未动），无 root 也能安静降级。详细实测见 `control/` 下各报告。
+
+## 1. 档位 → 控制栈
+
+| 档位 | profile 规则 | 通用采样 | Node PM | cgroup | rlimit | seccomp | ptrace |
+|---|---|---|---|---|---|---|---|
+| 即时 Instant | audit（5 条） | off | off | off | off | off | off |
+| 思考 Thinking（默认） | 9 条（1 deny/1 redact） | 1/200 | off | off | off | off | off |
+| 专业 Pro | 13 条 | 1/200 | **on** | off | off | off | off |
+| 深度研究 Deep Research | 18 条 | 1/200 | **on** | **仅 root=GRANTED** | **on（无需 root）** | **on（addon）** | **on（无需 root）** |
+
+- 启动链：`server/start.js` 读 `<runtime>/control/profile.json` → 给 dsh 子进程设 `NODE_OPTIONS=--import hook.mjs`（seccomp shim 在**第一个** token）、`MEMBRANE_PROFILE`；pro 追加 `--permission` allowlist；deep 额外 rlimit/cgroup/seccomp/ptrace；
+- 采样默认 **1/200**（boot +1.4–1.9s；1/50 曾 +9.5s 被否）；
+- 所有深控失败 **fail-open + 日志**，不影响启动。
+
+## 2. 无 root 行为（默认）
+
+- App 启动 node 用 `ProcessBuilder`（app uid），**0 su、0 弹窗**（真机实测：node 进程 uid=10102、logcat 无 uid 10102 的 su 请求）；
+- cgroup 需 root → 未 GRANTED 时**安静跳过**（`[deep] cgroup skipped: root not granted`），不调 su/不提示；
+- **rlimit / seccomp / ptrace 不需要 root**，照常生效；
+- root 三态 UNKNOWN/GRANTED/DENIED 仅在用户触发的 root 操作里推进，用户不提就永远不查。
+
+## 3. 实测数字（容器/真机）
+
+| 项 | 结果 |
+|---|---|
+| 四档 boot（3084） | 基线 3.01s；instant 3.13s、thinking 4.40s、pro 4.63s、deep 4.95s |
+| Node PM（pro） | 越界读写/spawn/worker/dlopen → `ERR_ACCESS_DENIED` |
+| cgroup（deep + root） | pids.max=512/内存/cpu 三控制器 attach；无 root 时成员 0 且无 su |
+| rlimit（deep 无 root） | `ulimit -n 64`、EMFILE、`/proc/pid/limits` nofile 8192（默认 32768） |
+| seccomp（deep） | `Seccomp: 2`、mount/ptrace/kexec → `EACCES`，python 子进程继承 |
+| ptrace（deep，无需 root） | openat/openat2/connect/execve 拦截；线程 4/4、子孙跟随；openat 2.4→49.9µs（×21）、node 启动 +15ms；默认 connect 只审计 |
+| 无 root 装内核 | 系统安装器（FileProvider + 未知来源引导），安装回来校验版本；UI 不主动提 root |
+| 启动 su | 冷启动/二次启动 **0**（`[root] su#` 0 行；app uid 无 su 请求） |
+
+## 4. per-session 档位
+
+- `control/session-tiers.json`：按 sessionId 覆盖 tier（hook 热更新；`/__dshago/tier` 提供写接口）；
+- 只切**策略层**（audit/deny/redact）；PM/cgroup/rlimit/seccomp/ptrace 是进程级，仍由全局档位决定（边界如实记录）。
+
+## 5. 明确没做/不可用
+
+- **FUSE**：未接；root 下路径级由 ptrace 覆盖，FUSE 需额外挂载/libfuse，暂不做；
+- **Android LD_PRELOAD**：bionic 会静默丢弃，真机不可用；用 seccomp（syscall 号）+ptrace（路径）兜底；
+- **ptrace 性能**：PTRACE_SYSCALL 每条 syscall 停两次，未做 seccomp RET_TRACE 快路径；
+- **connect 默认只审计**（不拦），避免挡 dsh 自身出网；需要拦截显式设 `DSHAGO_PTRACE_CONNECT`。
+
+## 6. 配置速查
+
+```text
+control/profile.json          {"tier":"thinking|instant|pro|deep-research"}
+control/session-tiers.json    {"sessions":{"<sessionId>":"deep-research"}}
+POST /__dshago/tier           {"sessionId":"...","tier":"deep-research"}
+POST /__dshago/mode           {"tier":"deep-research"}   # 全局档位
+DSHAGO_ROOT_STATE             由 App 启动 node 时注入（GRANTED/UNKNOWN/DENIED，只读缓存）
+DSHAGO_PTRACE=off             关闭 ptrace supervisor
+DSHAGO_SECCOMP=off            关闭 seccomp denylist
+```
+
+
+## 7. 真机深控验收（2026-12-10，云手机 Android 10 / arm64）
+
+- 运行时部署最终 asset 后，`POST /__dshago/mode {"tier":"deep-research"}` → 重启 node，日志 plan：
+  `tier=deep-research profile=deep-research generic=1/200 pm=on(读 31/写 8) root=UNKNOWN cgroup=skip(root 未授予) rlimit=on(sh 包装)(--nofile 8192 --nproc 4096) seccomp=on preload=skip(无产物) ptrace=on(ptrace-supervisor)`；
+- `[deep] ptrace=on`（白名单 read 20/write 6/exec 8/connect audit；审计 `.dsh/ptrace-audit.jsonl` 2.9MB）；
+- `[deep] rlimit=on`（`/bin/sh` 包装，`/proc/<pid>/limits` = nofile 8192 / nproc 4096）；
+- `[seccomp] installed=1`（`Seccomp:2`、rules=21、ERRNO:EACCES）；
+- `[deep] cgroup skipped: root not granted (DSHAGO_ROOT_STATE=UNKNOWN)`（默认无 root，不调 su）；
+- `[deep] FUSE skipped: not integrated`（路径级由 ptrace 覆盖）；
+- **启动/重启 app uid su 次数 = 0**（`logcat` 中 uid=10102 的 su 请求 0 条）；
+- 审计：`.dsh/membrane-audit.jsonl` 14.9MB、`.dsh/ptrace-audit.jsonl` 2.9MB（采样 1/200）。

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  KernelFileProvider 的可访问路径（由 AndroidManifest.xml 的 provider meta-data
+  android.support.FILE_PROVIDER_PATHS 引用，语义与 androidx FileProvider 的 file_paths.xml 一致）。
+
+  只暴露无 root 安装内核 APK 所需的两处：
+    - kernel_cache：cacheDir/kernel/  —— KernelUpdater.download() 的落盘点
+      （文件名形如 org.cromite.cromite-<version>.apk）
+    - kernel_files：filesDir/         —— 预留：必要时把已校验的 APK 挪到私有目录再交给安装器
+  不含 external-path：无 root 场景不需要外部存储，越少暴露越好。
+  注意：KernelFileProvider 只读（openFile 仅接受 mode="r"），并且对 URI 做 canonical 前缀校验防越界。
+-->
+<paths>
+    <cache-path name="kernel_cache" path="kernel/" />
+    <files-path name="kernel_files" path="." />
+</paths>

@@ -1,0 +1,14 @@
+### deny-openat2
+### cmd: /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/build/ptrace-supervisor --audit /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/deny-openat2.jsonl --read /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test:/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test:/tmp -- /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat2 /etc/hostname
+
+[ptrace] start mode=enforce read=4 write=0 exec=0 connect=0 audit=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/deny-openat2.jsonl
+[ptrace] allow openat pid=51633 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow openat pid=51633 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow openat pid=51633 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow execve pid=51633 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] enforcement on (target exec'd pid=51633)
+[ptrace] allow openat pid=51633 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat2 access=read rule=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test reason=ok
+[ptrace] deny openat2 pid=51633 target=/etc/hostname access=read rule=none reason=not-in-read-allowlist
+openat2 path=/etc/hostname fd=-1 errno=13(Permission denied)
+[ptrace] done exit=13 decisions=6 denies=1 failopens=0 syscall_info=yes
+### exit=13

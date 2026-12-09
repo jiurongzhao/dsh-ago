@@ -1,0 +1,5 @@
+### node-baseline
+### cmd: /opt/node26/bin/node -e console.log("node-ok", process.version)
+
+node-ok v26.14.0
+### exit=0

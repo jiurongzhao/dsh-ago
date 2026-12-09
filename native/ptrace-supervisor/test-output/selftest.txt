@@ -1,0 +1,15 @@
+### selftest
+### cmd: /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/build/ptrace-supervisor --selftest /data/user/0/org.cortex.terminal/files/cortex/tmp/dshago-ptrace-selftest.tmp
+
+[ptrace] allow openat pid=51624 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow execve pid=51624 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] enforcement on (target exec'd pid=51624)
+[ptrace] allow openat pid=51624 target=/data/user/0/org.cortex.terminal/files/cortex/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1 access=read rule=none reason=no-read-allowlist
+[ptrace] allow openat pid=51624 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/build/ptrace-supervisor access=read rule=none reason=no-read-allowlist
+[ptrace] allow openat pid=51624 target=/data/user/0/org.cortex.terminal/files/cortex/usr/lib/libcortex-hook.so access=read rule=none reason=no-read-allowlist
+[ptrace] allow openat pid=51624 target=/data/user/0/org.cortex.terminal/files/cortex/usr/local/lib/aarch64-linux-gnu/libc.so.6 access=read rule=none reason=no-read-allowlist
+[ptrace] allow openat pid=51624 target=/data/user/0/org.cortex.terminal/files/cortex/usr/lib/aarch64-linux-gnu/libc.so.6 access=read rule=none reason=no-read-allowlist
+[ptrace] deny openat pid=51624 target=/data/user/0/org.cortex.terminal/files/cortex/tmp/dshago-ptrace-selftest.tmp access=write rule=none reason=not-in-write-allowlist
+[ptrace] done exit=13 decisions=8 denies=1 failopens=0 syscall_info=yes
+{"selftest":true,"trace":true,"get_syscall_info":true,"exit":13,"expected_exit":13,"decisions":8,"denies":1,"failopens":0,"arch":"aarch64","version":"1.0.0"}
+### exit=0

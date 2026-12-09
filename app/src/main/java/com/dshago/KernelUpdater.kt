@@ -1,7 +1,10 @@
 package com.dshago
 
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.StatFs
 import android.util.Log
 import org.json.JSONObject
@@ -27,8 +30,15 @@ import java.util.Locale
  *
  * 安全约束（与 RuntimeUpdater 一致）：
  *   - 清单必须给 64 位 sha256；校验不通过一律中止并删除下载分片；
- *   - 安装走 root 的 `pm install -r --user 0`，不做「无 root 自动点安装器」；
+ *   - 校验通过后**两条安装路径**（2026-12-10 起支持无 root）：
+ *       1. root 可用（已缓存 GRANTED，或显式 `useRoot` 授权成功）→ `pm install -r --user 0` 静默安装；
+ *       2. 无 root（默认）→ [KernelFileProvider] 的 `content://` URI + 系统安装器
+ *          （`ACTION_VIEW`，兜底 `ACTION_INSTALL_PACKAGE`，带 `FLAG_GRANT_READ_URI_PERMISSION`），
+ *          安装由用户在系统 UI 里确认（不再拒绝无 root）；
+ *   - 未知来源未授权（API 26+ `canRequestPackageInstalls()==false`）→ 先跳
+ *     `ACTION_MANAGE_UNKNOWN_APP_SOURCES`（带包名），用户回来自动继续；
  *   - 安装后校验已装 versionName 必须等于清单版本，否则报错（不静默成功）；
+ *     静默路径在 [apply] 内查，系统安装器路径由 KernelActivity.onResume 调 [verifyUserInstall] 查；
  *   - 安装成功后记录内核包名，并预置「跳过首次运行」prefs（否则 ActivityView 会停在 Welcome 页）。
  *
  * 清单格式见 `kernel/manifest.json`（schema 1）：
@@ -41,6 +51,16 @@ object KernelUpdater {
     private const val PREFS = "dshago"
     private const val KEY_MANIFEST_URL = "kernel.manifest.url"
     const val KEY_PKG = "kernel.browser.package"
+
+    /** 强制走无 root（系统安装器）分支：`DSHAGO_FORCE_NO_ROOT=1` / `dshago.forceNoRoot=1` / prefs。
+     *  prefs 由 KernelActivity 的 `--ez force_no_root true|false` 写入，用于真机走无 root 分支验证。 */
+    private const val KEY_FORCE_NO_ROOT = "kernel.forceNoRoot"
+
+    /** 系统安装器 MIME（APK）。 */
+    const val APK_MIME = KernelFileProvider.APK_MIME
+
+    /** FileProvider authority 后缀（清单注册值 = `${applicationId}.fileprovider`）。 */
+    const val FILE_PROVIDER_SUFFIX = ".fileprovider"
 
     /** 需替换成你自己的仓库 raw 地址；未配置时 check 会明确报错（不会静默用错源）。 */
     const val DEFAULT_MANIFEST_URL =
@@ -79,6 +99,16 @@ object KernelUpdater {
         val installed: String,
         val error: String?,
         val relaunchNeeded: Boolean,
+        /** 安装改由用户在系统安装器里确认（无 root 路径）；[installerIntent] 必须由 Activity 启动。 */
+        val needsUserInstall: Boolean = false,
+        /** 交给 Activity 启动的 intent：系统安装器；[requiresUnknownSourcesPermission]=true 时是未知来源设置页。 */
+        val installerIntent: Intent? = null,
+        /** 已下载且 sha256 校验通过的 APK 绝对路径（onResume 校验 / 重开安装器用）。 */
+        val apkPath: String? = null,
+        /** true = 先要用户授权「安装未知应用」（API 26+ `canRequestPackageInstalls()` 为 false）。 */
+        val requiresUnknownSourcesPermission: Boolean = false,
+        /** 本次使用的清单（无 root 路径下 Activity 需要它做安装后校验）。 */
+        val manifest: Manifest? = null,
     )
 
     // ---------------------------------------------------------------- 清单 URL / prefs
@@ -108,6 +138,104 @@ object KernelUpdater {
         } catch (t: Throwable) {
             null
         }
+    }
+
+    // ---------------------------------------------------------------- 无 root 降级（系统安装器）
+
+    /** 是否被强制当成无 root（测试开关：env / system property / prefs，任一为 1/true 即生效）。 */
+    fun forceNoRoot(ctx: Context): Boolean {
+        val env = System.getenv("DSHAGO_FORCE_NO_ROOT")
+        val prop = System.getProperty("dshago.forceNoRoot")
+        return env == "1" || prop == "1" ||
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_FORCE_NO_ROOT, false)
+    }
+
+    /** 写入强制无 root 开关（KernelActivity 的 `--ez force_no_root true|false` 用它做真机走分支验证）。 */
+    fun setForceNoRoot(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_FORCE_NO_ROOT, enabled)
+            .apply()
+    }
+
+    /**
+     * FileProvider authority：优先读清单里**真正注册**的值。
+     * 手工构建链的 aapt2 不展开 `${applicationId}`（实测 dump 出来仍是字面量），
+     * 所以这里查 ProviderInfo，查不到才回落 `packageName + ".fileprovider"`。
+     */
+    fun providerAuthority(ctx: Context): String {
+        runCatching {
+            val info = ctx.packageManager.getPackageInfo(
+                ctx.packageName,
+                PackageManager.GET_PROVIDERS or PackageManager.GET_META_DATA,
+            )
+            info.providers?.firstOrNull { it.name == KernelFileProvider::class.java.name }?.authority
+        }.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
+        return ctx.packageName + FILE_PROVIDER_SUFFIX
+    }
+
+    /** 系统安装器是否可用：API 26+ 需要用户已允许本 App「安装未知应用」。 */
+    fun canInstallPackages(ctx: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.O || ctx.packageManager.canRequestPackageInstalls()
+
+    /** 「允许安装未知应用」设置页（带包名；用户回来自动继续安装）。 */
+    fun unknownSourcesIntent(ctx: Context): Intent =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            // 注意：ACTION_MANAGE_UNKNOWN_APP_SOURCES 定义在 android.provider.Settings，不在 Intent
+            Intent(
+                android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${ctx.packageName}"),
+            )
+        } else {
+            Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS)
+        }
+
+    /**
+     * 无 root 安装 intent：FileProvider `content://` URI + `ACTION_VIEW`（APK MIME），
+     * 带 `FLAG_GRANT_READ_URI_PERMISSION`；无安装器响应时兜底 `ACTION_INSTALL_PACKAGE`。
+     *
+     * 注意：返回的 intent 必须由 Activity（前台）`startActivity`；不要从后台服务直接启动。
+     */
+    fun installerIntent(ctx: Context, apk: File): Intent {
+        val uri = KernelFileProvider.getUriForFile(ctx, providerAuthority(ctx), apk)
+        val view = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, APK_MIME)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (ctx.packageManager.queryIntentActivities(view, 0).isNotEmpty()) return view
+        Log.w(TAG, "[kernel] 无 Activity 响应 ACTION_VIEW($APK_MIME)，兜底 ACTION_INSTALL_PACKAGE")
+        return Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+            data = uri
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(Intent.EXTRA_RETURN_RESULT, true)
+        }
+    }
+
+    /**
+     * 用户在系统安装器里装完回来（KernelActivity.onResume）调用：
+     * 用 PackageManager 校验已装 versionName 必须等于清单版本；匹配才写 prefs + 预置 FRE。
+     */
+    fun verifyUserInstall(ctx: Context, m: Manifest, apkPath: String? = null): ApplyResult {
+        val now = installedVersion(ctx, m.pkg) ?: ""
+        if (versionCmp(now, m.version) != 0) {
+            val err = if (now.isBlank()) {
+                "尚未检测到已装的 ${m.pkg}（可能还没装完，或用户在安装器里取消了）"
+            } else {
+                "安装后版本不一致：期望 ${m.version}，实际 $now"
+            }
+            Log.i(TAG, "[kernel] user-install 校验未通过 pkg=${m.pkg} now=${now.ifBlank { "(none)" }}")
+            return ApplyResult(false, m.version, now, err, false, manifest = m, apkPath = apkPath)
+        }
+        markInstalled(ctx, m)
+        Log.i(TAG, "[kernel] user-install 校验通过：${m.pkg} ${now}（系统安装器路径）")
+        return ApplyResult(true, m.version, now, null, true, manifest = m)
+    }
+
+    /** 记录内核包名 + 预置「跳过首次运行」（否则 ActivityView 会停在 Welcome 页）。 */
+    private fun markInstalled(ctx: Context, m: Manifest) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_PKG, m.pkg)
+            .apply()
+        val seeded = ChromiumProvisioner.prepareSync(ctx)
+        Log.i(TAG, "[kernel] 已记录内核包名 ${m.pkg}，FRE 预置=$seeded")
     }
 
     // ---------------------------------------------------------------- check
@@ -182,13 +310,22 @@ object KernelUpdater {
     /**
      * 执行内核更新（阻塞，必须后台线程）。manifest 为 null 时按 [manifestUrl] 自行拉取。
      *
+     * 安装路径（2026-12-10 起支持无 root）：
+     *   - root 可用（已缓存 GRANTED，或 [useRoot]=true 且这次 su 授权成功）→ 静默 `pm install -r --user 0`；
+     *   - 无 root（默认）→ 下载 + sha256 校验后返回 `needsUserInstall=true` + [ApplyResult.installerIntent]
+     *     （FileProvider content:// + 系统安装器），由 Activity 启动；安装后由 Activity onResume 校验版本；
+     *   - 未知来源未授权 → `installerIntent` 是 `ACTION_MANAGE_UNKNOWN_APP_SOURCES`（带包名），
+     *     `requiresUnknownSourcesPermission=true`，用户回来自动继续安装。
+     *
      * @param force true 时即使已是最新也重装（用于验收/修复损坏安装）
+     * @param useRoot true = 用户显式要求静默安装（会尝试一次 su 授权；失败则回落系统安装器）
      */
     fun apply(
         ctx: Context,
         onProgress: (stage: String, percent: Int) -> Unit = { _, _ -> },
         manifest: Manifest? = null,
         force: Boolean = false,
+        useRoot: Boolean = false,
     ): ApplyResult {
         return try {
             val m = manifest ?: fetchManifest(manifestUrl(ctx))
@@ -215,37 +352,69 @@ object KernelUpdater {
             // 下载 + 校验
             val apk = download(ctx, m, onProgress)
 
+            // 安装路径决策：root 缓存命中 / 显式 useRoot 且 su 授权成功 → 静默；否则 → 系统安装器
+            val forcedNoRoot = forceNoRoot(ctx)
+            val rootCached = RootBootstrap.hasRootCached(ctx)
+            val rootReady = !forcedNoRoot && (rootCached || (useRoot && RootBootstrap.ensure(ctx, force = true)))
+            Log.i(TAG, "[kernel] 安装路径 root=$rootReady（forceNoRoot=$forcedNoRoot useRoot=$useRoot rootCached=$rootCached）")
+
+            if (!rootReady) {
+                // 无 root：FileProvider content:// + 系统安装器（不再拒绝无 root）
+                // 注：progress/stage 文案会显示在 KernelActivity 上，故只说「系统安装器」；细节写 logcat
+                onProgress("正在准备系统安装器…", 86)
+                if (!canInstallPackages(ctx)) {
+                    Log.i(TAG, "[kernel] 未知来源未授权（API ${Build.VERSION.SDK_INT}）→ 跳 ACTION_MANAGE_UNKNOWN_APP_SOURCES")
+                    return ApplyResult(
+                        false, m.version, current,
+                        "已下载并校验内核包，但需要先允许本 App「安装未知应用」；已打开该设置，回来自动继续安装",
+                        false,
+                        needsUserInstall = true,
+                        installerIntent = unknownSourcesIntent(ctx),
+                        apkPath = apk.absolutePath,
+                        requiresUnknownSourcesPermission = true,
+                        manifest = m,
+                    )
+                }
+                return ApplyResult(
+                    false, m.version, current,
+                    "已下载并 sha256 校验通过（${humanSize(m.size)}），请在弹出的系统安装器里确认安装；装完回到本页会自动校验版本",
+                    false,
+                    needsUserInstall = true,
+                    installerIntent = installerIntent(ctx, apk),
+                    apkPath = apk.absolutePath,
+                    manifest = m,
+                )
+            }
+
             // 静默安装（root）
-            onProgress("正在静默安装（pm install -r --user 0）…", 86)
-            val out = RootBootstrap.suOut("pm install -r --user 0 '${apk.absolutePath}' 2>&1", 180_000)
+            onProgress("正在静默安装…", 86)
+            Log.i(TAG, "[kernel] 静默安装（root 缓存命中）：pm install -r --user 0 '${apk.absolutePath}'")
+            val out = RootBootstrap.runAsRootOut(ctx, "pm install -r --user 0 '${apk.absolutePath}' 2>&1", 180_000L)
             if (!out.contains("Success")) {
-                return ApplyResult(false, m.version, current, "pm install 未返回 Success：${out.takeLast(600)}", false)
+                return ApplyResult(
+                    false, m.version, current, "pm install 未返回 Success：${out.takeLast(600)}", false, manifest = m,
+                )
             }
 
             // 安装后校验版本（PackageManager 缓存有时滞后，再兜底 dumpsys）
             onProgress("安装完成，正在校验已装版本…", 95)
             var now = installedVersion(ctx, m.pkg) ?: ""
             if (versionCmp(now, m.version) != 0) {
-                val dumped = RootBootstrap.suOut("dumpsys package '${m.pkg}' 2>/dev/null | grep -m1 versionName")
+                val dumped = RootBootstrap.runAsRootOut(ctx, "dumpsys package '${m.pkg}' 2>/dev/null | grep -m1 versionName")
                 val v = dumped.substringAfter("versionName=", "").trim()
                 if (v.isNotBlank()) now = v
             }
             if (versionCmp(now, m.version) != 0) {
                 return ApplyResult(
                     false, m.version, now,
-                    "安装后版本不一致：期望 ${m.version}，实际 ${now.ifBlank { "（未检测到）" }}", false,
+                    "安装后版本不一致：期望 ${m.version}，实际 ${now.ifBlank { "（未检测到）" }}", false, manifest = m,
                 )
             }
 
-            // 记录内核包名 + 预置「跳过首次运行」（否则 ActivityView 会停在 Welcome 页）
-            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putString(KEY_PKG, m.pkg)
-                .apply()
-            val seeded = ChromiumProvisioner.prepareSync(ctx)
-            Log.i(TAG, "[kernel] 已记录内核包名 ${m.pkg}，FRE 预置=$seeded")
+            markInstalled(ctx, m)
 
             onProgress("内核已更新到 ${m.version}；重新打开 App 生效", 100)
-            ApplyResult(true, m.version, now, null, true)
+            ApplyResult(true, m.version, now, null, true, manifest = m)
         } catch (t: Throwable) {
             Log.w(TAG, "[kernel] apply 失败：${t.message}")
             onProgress("更新失败：${t.message}", 100)

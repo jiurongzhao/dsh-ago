@@ -27,12 +27,17 @@ import java.util.concurrent.TimeUnit
 object RootNodeLauncher {
 
     private const val TAG = "dshago"
-    private const val DIR = "/data/local/tmp/dsh-ago"
+    private const val DIR = RootBootstrap.DIR
     private const val DSH_PORT = 7070
     private const val PROXY_PORT = 8080
 
     /** 停旧 node 的等待上限（kill -9 是即时的，留足余量给 /proc 刷新）。 */
     private const val STOP_TIMEOUT_MS = 6_000L
+
+    /** root 路径各步 su 超时（探测/chmod/启动，均不含授权弹框等待，弹框在 ensure 里）。 */
+    private const val PROBE_TIMEOUT_MS = 20_000L
+    private const val CHMOD_TIMEOUT_MS = 30_000L
+    private const val LAUNCH_TIMEOUT_MS = 20_000L
 
     /**
      * 重启窗口标记：restartFromRuntimeDir 从「停旧进程」到「新进程写出 pid 文件」之间，
@@ -42,8 +47,16 @@ object RootNodeLauncher {
     @Volatile
     private var restarting = false
 
-    /** 是否有 root（su -c id 成功）。 */
-    fun hasRoot(): Boolean = RootBootstrap.su("id")
+    /**
+     * 是否有 root：读 [RootBootstrap] 的持久化缓存（零 su）。
+     *
+     * 启动期**绝不**再探测 root（旧实现 `su -c id` 每 5s 一次 → 每次启动弹很多授权 toast）。
+     * root 真实性由 [RootBootstrap.runAsRoot]/[runAsRootOut] 在真正需要 root 时验证。
+     */
+    fun hasRoot(ctx: Context): Boolean = RootBootstrap.hasRootCached(ctx)
+
+    /** 兼容旧无 ctx 签名：读进程内缓存（零 su）。供日志/展示用。 */
+    fun hasRoot(): Boolean = RootBootstrap.rootCachedInMemory()
 
     /** 解析 node 二进制：优先 bionic 布局 bin/node，回退旧 glibc 布局 node。 */
     private fun nodeBin(runtimeDir: File): File? {
@@ -77,6 +90,7 @@ object RootNodeLauncher {
             return true
         }
         // 当前部署形态：node 从 App 私有 runtime 直接 exec（App uid 子进程，不需要 root）。
+        // **这条路径零 su**（每 5s 的监控线程也因此不会再弹 Magisk 框）。
         // 有 root 时也优先它 —— 否则 RootBootstrap 拿到 root 后会走 launchRoot，往
         // /data/local/tmp 再解压一份 1GB runtime，并和私有实例抢 7070（2026-12-09 实测：
         // 内核更新回滚后监控线程把整包又解压到 /data/local/tmp，1.6GB / 约 30s）。
@@ -84,12 +98,34 @@ object RootNodeLauncher {
         if (nodeBin(privateDir) != null && File(privateDir, "server/start.js").isFile) {
             return startFrom(ctx, privateDir)
         }
-        return if (hasRoot()) {
-            launchRoot(ctx)
-            true
-        } else {
-            launchNoRoot(ctx)
+
+        // 私有 runtime 缺失（老部署 / 未解压）：**这里也不查 root 状态、不调 su**
+        // （launch 会被 DshServerService 监控线程每 5s 调一次，属于后台路径）。
+        // root 部署只在用户/agent 明确触发时走 [launchWithRoot]。
+        Log.w(TAG, "[init] 私有 runtime 缺失：走无 root 路径（root 部署需显式触发 launchWithRoot）")
+        return launchNoRoot(ctx)
+    }
+
+    /**
+     * **显式触发**（用户/agent 明确要求用 root 部署并启动 node）：
+     * 只有这条入口会为「启动 node」去尝试 root（UNKNOWN/DENIED → 一次 su，可能弹一次授权框）。
+     * 启动流程与后台监控线程**不会**调用它。
+     */
+    fun launchWithRoot(ctx: Context): Boolean {
+        if (restarting) {
+            Log.i(TAG, "[init] 正在重启 node，跳过本次 root 启动")
+            return true
         }
+        if (isRunning(ctx)) {
+            Log.i(TAG, "[init] start.js 已在运行，跳过启动")
+            return true
+        }
+        if (!RootBootstrap.hasRootCached(ctx) && !RootBootstrap.ensure(ctx)) {
+            Log.w(TAG, "[init] 显式 root 启动失败（UNKNOWN/DENIED 且未获授权）")
+            return false
+        }
+        launchRoot(ctx)
+        return true
     }
 
     /**
@@ -130,11 +166,24 @@ object RootNodeLauncher {
     }.getOrDefault(false)
 
     // ---------------------------------------------------------------- root 路径
+    /**
+     * root 启动（仅私有 runtime 缺失时的老部署路径）。
+     *
+     * su 次数最小化：① 一条 su 探测目录；② 必要时解压后一条 su chmod；
+     * ③ 一条 su 完成「启动 node + 写 pid + 读 pid」。全部经
+     * [RootBootstrap.runAsRoot]/[runAsRootOut]（失败会触发 invalidate + recover 状态机，
+     * 即「root 被撤销」的检测点）。
+     */
     private fun launchRoot(ctx: Context) {
         // root 目录未就位（缺 node 或 start.js）才从 assets 解压，避免重复搬运大文件。
-        val nodeOk = RootBootstrap.suOut("test -x $DIR/bin/node -o -x $DIR/node && echo ok").isNotBlank()
-        val entryOk = RootBootstrap.suOut("test -f $DIR/server/start.js && echo ok").isNotBlank()
-        if (!nodeOk || !entryOk) {
+        // 一条 su 同时判 node 可执行 + start.js 存在（marker "ready"）。
+        val ready = RootBootstrap.runAsRootOut(
+            ctx,
+            "{ [ -x $DIR/bin/node ] || [ -x $DIR/node ]; } && [ -f $DIR/server/start.js ] && echo ready",
+            PROBE_TIMEOUT_MS,
+        ).contains("ready")
+        if (!ready) {
+            Log.i(TAG, "[init] $DIR 未就位，从 assets 解压 runtime（root 路径）")
             val hasTarGz = runCatching { ctx.assets.open("runtime.tar.gz").close() }.isSuccess
             if (hasTarGz) {
                 TarGzExtractor.extract(ctx, "runtime.tar.gz", DIR) { entries, bytes ->
@@ -145,25 +194,35 @@ object RootNodeLauncher {
             } else {
                 AssetExtractor.extract(ctx, "runtime", DIR)
             }
-            RootBootstrap.su("chmod 755 $DIR/bin/node $DIR/node 2>/dev/null")
-            RootBootstrap.su("find $DIR/vendor-current -name '*.node' -exec chmod 755 {} \\; 2>/dev/null")
+            // 一条 su 批量 chmod（`; true` 保证 script 自身错误不改变「su 可用」判定；
+            // su 被拒时进程不会跑起来，退出码非 0，状态机仍能识别）
+            RootBootstrap.runAsRoot(
+                ctx,
+                "chmod 755 $DIR/bin/node $DIR/node 2>/dev/null; " +
+                    "find $DIR/vendor-current -name '*.node' -exec chmod 755 {} \\; 2>/dev/null; true",
+                CHMOD_TIMEOUT_MS,
+            )
         }
 
         if (procIsNodeStartJs(readPid(File(DIR, "dsh.pid")))) return
 
-        val nodeRel = if (File(DIR, "bin/node").isFile) "./bin/node" else "./node"
         // DSH_VENDOR 必须指到 dsh 包本身（入口是 lib/bin.js）；DSH_ROOT/DSH_STATE 指到运行目录。
+        // DSHAGO_ROOT_STATE：把 root 缓存状态告诉 start.js（深控 cgroup 在非 GRANTED 时自动跳过并写日志，
+        // 不提示用户、不尝试 su）。读缓存不触发任何 su/弹窗。
+        val rootState = RootBootstrap.cachedStateName(ctx)
+        // 一条 su：cd + 选择 node 相对路径 + nohup 后台启动 + 写 pid + 读回 pid
         val cmd = "cd $DIR && " +
+            "N=./bin/node; [ -x \"\$N\" ] || N=./node; " +
             "DSH_VENDOR=$DIR/vendor-current/node_modules/@deepseek-ai/dsh " +
-            "DSH_ROOT=$DIR DSH_STATE=$DIR DSH_HOME=$DIR/.dsh " +
-            "nohup $nodeRel server/start.js --port $DSH_PORT --proxy-port $PROXY_PORT " +
-            ">> $DIR/dsh.log 2>&1 & echo \$! > $DIR/dsh.pid"
-        RootBootstrap.su("mkdir -p $DIR")
-        val ok = RootBootstrap.su(cmd)
-        Log.i(TAG, "[init] root 启动命令下发：ok=$ok")
-        val pid = RootBootstrap.suOut("cat $DIR/dsh.pid 2>/dev/null")
+            "DSH_ROOT=$DIR DSH_STATE=$DIR DSH_HOME=$DIR/.dsh DSHAGO_ROOT_STATE=$rootState " +
+            "nohup \"\$N\" server/start.js --port $DSH_PORT --proxy-port $PROXY_PORT " +
+            ">> $DIR/dsh.log 2>&1 & echo \$! > $DIR/dsh.pid; sleep 1; cat $DIR/dsh.pid 2>/dev/null"
+        val pid = RootBootstrap.runAsRootOut(ctx, cmd, LAUNCH_TIMEOUT_MS)
         if (pid.isBlank()) {
-            RootBootstrap.su("echo 'start failed' >> $DIR/dsh.log")
+            Log.w(TAG, "[init] root 启动命令未返回 pid（start 失败？）")
+            RootBootstrap.su("echo 'start failed (no pid)' >> $DIR/dsh.log")
+        } else {
+            Log.i(TAG, "[init] root 启动命令下发：pid=$pid")
         }
     }
 
@@ -209,6 +268,10 @@ object RootNodeLauncher {
         env["DSH_HOME"] = home.absolutePath
         env["HOME"] = runtimeDir.absolutePath
         env["TMPDIR"] = tmp.absolutePath
+        // 深控自动降级契约：默认按无 root。start.js 在非 GRANTED 时跳过 cgroup attach 并写日志
+        // `[deep] cgroup skipped: root not granted`；LD_PRELOAD/seccomp/rlimit 不依赖 root 照常。
+        // （只读 root 缓存，零 su、零弹窗、不探测。）
+        env["DSHAGO_ROOT_STATE"] = RootBootstrap.cachedStateName(ctx)
         if (cert.isFile) env["SSL_CERT_FILE"] = cert.absolutePath
         pb.redirectErrorStream(true)
         pb.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile))
@@ -320,7 +383,8 @@ object RootNodeLauncher {
         )
         var killed = 0
         for (pat in patterns) {
-            val out = if (hasRoot()) {
+            val out = if (RootBootstrap.hasRootCached(ctx)) {
+                // 读缓存决定走不走 root：不会再为了这一句探测一次 su
                 RootBootstrap.suOut("pgrep -f '$pat' 2>/dev/null")
             } else {
                 runCatching {

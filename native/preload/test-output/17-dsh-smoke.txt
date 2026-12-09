@@ -1,0 +1,7 @@
+# 17-dsh-smoke
+# date: 2026-12-09T19:36:30+00:00
+# cmd: env LD_PRELOAD=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/libdshago_preload.so:/data/user/0/org.cortex.terminal/files/cortex/usr/lib/libcortex-hook.so DSHAGO_READ_DENY=/etc/hostname DSHAGO_VERBOSE=1 DSHAGO_STATS=1 /opt/node26/bin/node /home/sfghhb/work/dsh-ago/vendor-current/node_modules/@deepseek-ai/dsh/lib/bin.js --version
+# ------------------------------------------------------------
+[deep-preload] seccomp path=seccomp(TSYNC) rules=32 errno=0 list=mount,umount2,ptrace,kexec_load,kexec_file_load,init_module,finit_module,delete_module,reboot,swapon,swapoff,pivot_root,setns,chroot,bpf,userfaultfd,perf_event_open,open_by_handle_at,mount_s0.2.3-alpha.4
+[deep-preload] STATS tag=- opens=106 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=seccomp-tsync rules=32
+# exit: 0

@@ -1,0 +1,25 @@
+# 03-allowlist-bash
+# date: 2026-12-09T19:36:30+00:00
+# cmd: env LD_PRELOAD=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/libdshago_preload.so:/data/user/0/org.cortex.terminal/files/cortex/usr/lib/libcortex-hook.so DSHAGO_SECCOMP=none DSHAGO_TAG=ev-allow DSHAGO_READ_ALLOW=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow DSHAGO_WRITE_ALLOW=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow:/dev/tty DSHAGO_AUDIT_ALLOW=1 DSHAGO_AUDIT_FILE=/home/sfghhb/work/dsh-ago/native/preload/test-output/03-audit.log bash -c echo '[1] bash: cat /etc/hostname（越界读）'; cat /etc/hostname; echo "cat rc=$?";                echo '[2] bash: cat /data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/ok.txt（允许读）'; cat /data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/ok.txt; echo "cat rc=$?";                echo '[3] bash: cat /data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/symlink-to-etc-hostname（软链指向 /etc/hostname）';                cat /data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/symlink-to-etc-hostname; echo "cat rc=$?";                echo '[4] bash: echo x > /etc/dshago-probe（越界写）'; echo x > /etc/dshago-probe; echo "write rc=$?";                echo '[5] bash: echo x > /data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/out.txt（允许写）'; echo x > /data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/out.txt; echo "write rc=$?"
+# ------------------------------------------------------------
+[deep-preload] ALLOW write open path=/dev/tty resolved=/dev/tty flags=0x802 pid=24248 comm=ld-linux-aarch6 tag=ev-allow
+[1] bash: cat /etc/hostname（越界读）
+[deep-preload] DENY read open path=/etc/hostname resolved=/etc/hostname flags=0x0 pid=24249 comm=ld-linux-aarch6 tag=ev-allow
+cat: /etc/hostname: Permission denied
+cat rc=1
+[2] bash: cat /data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/ok.txt（允许读）
+[deep-preload] ALLOW read open path=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/ok.txt resolved=/home/.dshago-preload/fixture/allow/ok.txt flags=0x0 pid=24250 comm=ld-linux-aarch6 tag=ev-allow
+ALLOWED-CONTENT
+cat rc=0
+[3] bash: cat /data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/symlink-to-etc-hostname（软链指向 /etc/hostname）
+[deep-preload] DENY read open path=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/symlink-to-etc-hostname resolved=/etc/hostname flags=0x0 pid=24251 comm=ld-linux-aarch6 tag=ev-allow
+cat: /data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/symlink-to-etc-hostname: Permission denied
+cat rc=1
+[4] bash: echo x > /etc/dshago-probe（越界写）
+[deep-preload] DENY write open path=/etc/dshago-probe resolved=/etc/dshago-probe flags=0x241 pid=24248 comm=ld-linux-aarch6 tag=ev-allow
+bash: line 1: /etc/dshago-probe: Permission denied
+write rc=1
+[5] bash: echo x > /data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/out.txt（允许写）
+[deep-preload] ALLOW write open path=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/out.txt resolved=/home/.dshago-preload/fixture/allow/out.txt flags=0x241 pid=24248 comm=ld-linux-aarch6 tag=ev-allow
+write rc=0
+# exit: 0

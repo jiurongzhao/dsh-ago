@@ -1,0 +1,14 @@
+### deny-write
+### cmd: /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/build/ptrace-supervisor --audit /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/deny-write.jsonl --read /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test:/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test:/tmp -- /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat /tmp/dshago-ptrace-should-not-exist.tmp w
+
+[ptrace] start mode=enforce read=4 write=0 exec=0 connect=0 audit=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/deny-write.jsonl
+[ptrace] allow openat pid=51636 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow openat pid=51636 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow openat pid=51636 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow execve pid=51636 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] enforcement on (target exec'd pid=51636)
+[ptrace] allow openat pid=51636 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat access=read rule=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test reason=ok
+[ptrace] deny openat pid=51636 target=/tmp/dshago-ptrace-should-not-exist.tmp access=write rule=none reason=no-write-allowlist
+openat path=/tmp/dshago-ptrace-should-not-exist.tmp mode=w fd=-1 errno=13(Permission denied)
+[ptrace] done exit=13 decisions=6 denies=1 failopens=0 syscall_info=yes
+### exit=13

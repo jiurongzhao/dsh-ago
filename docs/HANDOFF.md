@@ -65,6 +65,8 @@ Android APK（com.dshago）
 | 嵌入式内核 | `dumpsys display` 见 `Display 16`；截图显示 DSH UI | `docs/KERNEL-UPDATE.md` §5 |
 | 控制面开销 | +105ms（噪声级） | `docs/DATA-MEMBRANE.md` |
 | 推理模型四档（新） | 设置页「推理模型」即时/思考/专业/深度研究 → `control/profile.json`；官方 Effort 菜单仍 Off/Low/High/Max（无 Ultra） | `docs/REASONING-MODES.md` |
+| 深控四档（新） | 即时/思考/专业/深度研究 → 膜/PM/cgroup/rlimit/seccomp/ptrace；boot 基线 3.01→4.95s（deep）；无 root 安静降级 | `docs/DEEP-CONTROL.md` |
+| 启动零 su | 冷启动/二次启动 app uid 0 次 su、0 弹窗；root 三态仅用户触发 | `control/root-perm-report.md` |
 | 官方远程连接 | `web-access.json` → `--host/--public-url/--trusted-host` 透传；真机配对：码 `FNE4 92ZM`、来源 IP、批准后自动登录 | `docs/REMOTE-ACCESS.md` |
 | 刀 B 通用 D0 包装 | 1086 个原子 ID（524 绑定 + 562 类方法）；纯包装 +23–52 ns/call；26 例等价；boot 3.0→9.7s（采样 50） | `control/generic-report.md` |
 | 刀 C1 Node PM | 越界读写/spawn/worker/dlopen 全拒；3083 boot 200（+14%，+402ms）；bash 子进程逃逸（边界） | `control/node-pm-report.md` |
@@ -123,6 +125,7 @@ docs/                   全部文档（见下）
 | `PERMISSIONS.md` / `CONTAINER.md` / `CLEANUP.md` | 权限层 / 容器模式 / 单版本清理 |
 | **`REASONING-MODES.md`** | **「推理模型」四档位（控制细腻度轴，与官方推理等级分离；插件式、零改后端）** |
 | **`REMOTE-ACCESS.md`** | **官方远程连接（QR/配对/Token）与本机 `web-access.json` 透传；真机配对实测** |
+| **`DEEP-CONTROL.md`** | **深控落地总览：四档→膜/PM/cgroup/rlimit/seccomp/ptrace、无 root 降级、per-session、实测数字** |
 | **`KNOWN-LIMITS.md`** | 已知边界与代价（**新增第 12 节：输入注入、服务端 cookie、部署形态、FRE、curl 事实**） |
 | `AGENT-TEAM.md` | 子智能体派活经验（成功率/模板/五条经验） |
 

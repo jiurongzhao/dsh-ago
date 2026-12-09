@@ -1,0 +1,14 @@
+# 11-seccomp-custom
+# date: 2026-12-09T19:36:30+00:00
+# cmd: env LD_PRELOAD=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/libdshago_preload.so DSHAGO_VERBOSE=1 DSHAGO_TAG=ev-secopen DSHAGO_SECCOMP=mount,ptrace,openat bash -c echo '[seccomp=mount,ptrace,openat]：内核只能按 syscall 号一刀切';                echo '[1] 进程内 openat（read 内建 + 重定向，不 exec）';                read -r _x < /etc/hostname; echo "read rc=$?";                echo '[2] 连新进程都起不来：新程序的 loader 自己也要 openat';                cat /etc/hostname; echo "cat rc=$?"
+# ------------------------------------------------------------
+[deep-preload] seccomp path=seccomp(TSYNC) rules=3 errno=0 list=mount,ptrace,openat
+bash: warning: setlocale: LC_ALL: cannot change locale (C.UTF-8): No such file or directory
+[seccomp=mount,ptrace,openat]：内核只能按 syscall 号一刀切
+[1] 进程内 openat（read 内建 + 重定向，不 exec）
+bash: line 1: /etc/hostname: Permission denied
+read rc=1
+[2] 连新进程都起不来：新程序的 loader 自己也要 openat
+bash: line 1: /usr/bin/cat: cannot execute: required file not found
+cat rc=127
+# exit: 0

@@ -1,0 +1,24 @@
+# 10-seccomp-denylist
+# date: 2026-12-09T19:36:30+00:00
+# cmd: env LD_PRELOAD=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/libdshago_preload.so DSHAGO_VERBOSE=1 DSHAGO_TAG=ev-sec bash -c echo '[seccomp=builtin] 裸 mount/ptrace 应 -EACCES'; /home/sfghhb/work/dsh-ago/native/preload/build/probe_raw status; /home/sfghhb/work/dsh-ago/native/preload/build/probe_raw mount; /home/sfghhb/work/dsh-ago/native/preload/build/probe_raw ptrace;                echo '[child] bash -> probe_raw mount（filter 继承）'; bash -c '/home/sfghhb/work/dsh-ago/native/preload/build/probe_raw mount'; echo "rc=$?";                echo '[bypass] 裸 openat /etc/hostname（seccomp 只有 syscall 号，openat 未在 denylist）';                /home/sfghhb/work/dsh-ago/native/preload/build/probe_raw openat /etc/hostname; /home/sfghhb/work/dsh-ago/native/preload/build/probe_raw status;                echo '[static] LD_PRELOAD 不生效的静态探针：openat 仍成功、裸 mount 被内核拒（filter 继承）';                /home/sfghhb/work/dsh-ago/native/preload/build/probe_raw.static openat /etc/hostname; /home/sfghhb/work/dsh-ago/native/preload/build/probe_raw.static mount
+# ------------------------------------------------------------
+[deep-preload] seccomp path=seccomp(TSYNC) rules=32 errno=0 list=mount,umount2,ptrace,kexec_load,kexec_file_load,init_module,finit_module,delete_module,reboot,swapon,swapoff,pivot_root,setns,chroot,bpf,userfaultfd,perf_event_open,open_by_handle_at,mount_s[seccomp=builtin] 裸 mount/ptrace 应 -EACCES
+  Seccomp:	2
+  Seccomp_filters:	1
+  NoNewPrivs:	1
+  CapEff:	0000000000000000
+{"probe":"raw-mount","ok":false,"errno":-13,"code":"Permission denied"}
+{"probe":"raw-ptrace","ok":false,"errno":-13,"code":"Permission denied"}
+[child] bash -> probe_raw mount（filter 继承）
+{"probe":"raw-mount","ok":false,"errno":-13,"code":"Permission denied"}
+rc=1
+[bypass] 裸 openat /etc/hostname（seccomp 只有 syscall 号，openat 未在 denylist）
+{"probe":"raw-openat","ok":true,"errno":0,"code":"-","ret":3}
+  Seccomp:	2
+  Seccomp_filters:	1
+  NoNewPrivs:	1
+  CapEff:	0000000000000000
+[static] LD_PRELOAD 不生效的静态探针：openat 仍成功、裸 mount 被内核拒（filter 继承）
+{"probe":"raw-openat","ok":true,"errno":0,"code":"-","ret":3}
+{"probe":"raw-mount","ok":false,"errno":-13,"code":"Permission denied"}
+# exit: 1

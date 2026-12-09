@@ -1,0 +1,15 @@
+# 16-exec-policy
+# date: 2026-12-09T19:36:30+00:00
+# cmd: env LD_PRELOAD=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/libdshago_preload.so:/data/user/0/org.cortex.terminal/files/cortex/usr/lib/libcortex-hook.so DSHAGO_SECCOMP=none DSHAGO_TAG=ev-exec DSHAGO_EXEC_DENY=/usr/bin/cat DSHAGO_AUDIT_ALLOW=1 DSHAGO_STATS=1 DSHAGO_AUDIT_FILE=/home/sfghhb/work/dsh-ago/native/preload/test-output/16-audit.log bash -c echo '[1] /usr/bin/cat 在 DSHAGO_EXEC_DENY'; cat /etc/hosts; echo "cat rc=$?";                echo '[2] 同一 shell 里的其它程序不受影响'; ls /etc/hosts; echo "ls rc=$?"
+# ------------------------------------------------------------
+[1] /usr/bin/cat 在 DSHAGO_EXEC_DENY
+[deep-preload] DENY exec execve path=/usr/bin/cat resolved=/usr/bin/gnucat pid=24342 comm=ld-linux-aarch6 tag=ev-exec
+bash: line 1: /usr/bin/cat: Permission denied
+[deep-preload] STATS tag=ev-exec opens=0 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=1 deny_exec=1 seccomp=disabled rules=0
+cat rc=126
+[2] 同一 shell 里的其它程序不受影响
+[deep-preload] ALLOW exec execve path=/usr/bin/ls resolved=/usr/bin/gnuls pid=24343 comm=ld-linux-aarch6 tag=ev-exec
+/etc/hosts
+ls rc=0
+[deep-preload] STATS tag=ev-exec opens=0 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+# exit: 0

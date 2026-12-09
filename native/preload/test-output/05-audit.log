@@ -1,0 +1,11 @@
+[deep-preload] ALLOW write open path=/dev/tty resolved=/dev/tty flags=0x802 pid=24275 comm=ld-linux-aarch6 tag=ev-deny
+[deep-preload] DENY read open path=/etc/hostname resolved=/etc/hostname flags=0x0 pid=24276 comm=ld-linux-aarch6 tag=ev-deny
+[deep-preload] STATS tag=ev-deny opens=1 deny_read=1 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] ALLOW read open path=/etc/hosts resolved=/etc/hosts flags=0x0 pid=24277 comm=ld-linux-aarch6 tag=ev-deny
+[deep-preload] STATS tag=ev-deny opens=1 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] DENY write open path=/etc/dshago-probe resolved=/etc/dshago-probe flags=0x241 pid=24278 comm=ld-linux-aarch6 tag=ev-deny
+[deep-preload] STATS tag=ev-deny opens=1 deny_read=1 deny_write=1 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] DENY connect connect fd=4 dest=127.0.0.1:45998 pid=24279 comm=ld-linux-aarch6 tag=ev-deny
+[deep-preload] STATS tag=ev-deny opens=0 deny_read=0 deny_write=0 connects=1 deny_connect=1 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] ALLOW connect connect fd=4 dest=127.0.0.1:45999 pid=24275 comm=ld-linux-aarch6 tag=ev-deny
+[deep-preload] STATS tag=ev-deny opens=0 deny_read=0 deny_write=0 connects=1 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0

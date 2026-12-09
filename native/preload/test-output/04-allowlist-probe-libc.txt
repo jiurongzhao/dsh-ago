@@ -1,0 +1,28 @@
+# 04-allowlist-probe-libc
+# date: 2026-12-09T19:36:30+00:00
+# cmd: env LD_PRELOAD=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/libdshago_preload.so:/data/user/0/org.cortex.terminal/files/cortex/usr/lib/libcortex-hook.so DSHAGO_SECCOMP=none DSHAGO_TAG=ev-allow DSHAGO_READ_ALLOW=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow DSHAGO_WRITE_ALLOW=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow:/dev/tty DSHAGO_CONNECT_ALLOW=127.0.0.1:45999 DSHAGO_AUDIT_ALLOW=1 DSHAGO_STATS=1 DSHAGO_AUDIT_FILE=/home/sfghhb/work/dsh-ago/native/preload/test-output/04-audit.log bash -c /home/sfghhb/work/dsh-ago/native/preload/build/probe_libc read /etc/hostname;                /home/sfghhb/work/dsh-ago/native/preload/build/probe_libc read /data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/ok.txt;                /home/sfghhb/work/dsh-ago/native/preload/build/probe_libc fopen /etc/hostname;                /home/sfghhb/work/dsh-ago/native/preload/build/probe_libc stat /etc/hostname;                /home/sfghhb/work/dsh-ago/native/preload/build/probe_libc write /etc/dshago-probe;                /home/sfghhb/work/dsh-ago/native/preload/build/probe_libc write /data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/out.txt;                /home/sfghhb/work/dsh-ago/native/preload/build/probe_libc connect 127.0.0.1 45998;                /home/sfghhb/work/dsh-ago/native/preload/build/probe_libc connect 127.0.0.1 45999
+# ------------------------------------------------------------
+[deep-preload] ALLOW write open path=/dev/tty resolved=/dev/tty flags=0x802 pid=24261 comm=ld-linux-aarch6 tag=ev-allow
+[deep-preload] DENY read open path=/etc/hostname resolved=/etc/hostname flags=0x0 pid=24262 comm=ld-linux-aarch6 tag=ev-allow
+{"op":"read","target":"/etc/hostname","ok":false,"errno":-13,"code":"Permission denied"}
+[deep-preload] STATS tag=ev-allow opens=1 deny_read=1 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] ALLOW read open path=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/ok.txt resolved=/home/.dshago-preload/fixture/allow/ok.txt flags=0x0 pid=24263 comm=ld-linux-aarch6 tag=ev-allow
+[deep-preload] STATS tag=ev-allow opens=1 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+{"op":"read","target":"/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/ok.txt","ok":true,"errno":0,"code":"-","data":"ALLOWED-CONTENT "}
+[deep-preload] STATS tag=ev-allow opens=0 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+{"op":"fopen","target":"/etc/hostname","ok":true,"errno":0,"code":"-","data":"localhost "}
+[deep-preload] STATS tag=ev-allow opens=0 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+{"op":"stat","target":"/etc/hostname","ok":true,"errno":0,"code":"-","size":10}
+[deep-preload] DENY write open path=/etc/dshago-probe resolved=/etc/dshago-probe flags=0x241 pid=24266 comm=ld-linux-aarch6 tag=ev-allow
+{"op":"write","target":"/etc/dshago-probe","ok":false,"errno":-13,"code":"Permission denied"}
+[deep-preload] STATS tag=ev-allow opens=1 deny_read=1 deny_write=1 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] ALLOW write open path=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/out.txt resolved=/home/.dshago-preload/fixture/allow/out.txt flags=0x241 pid=24267 comm=ld-linux-aarch6 tag=ev-allow
+{"op":"write","target":"/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/out.txt","ok":true,"errno":0,"code":"-"}
+[deep-preload] STATS tag=ev-allow opens=1 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] DENY connect connect fd=4 dest=127.0.0.1:45998 pid=24268 comm=ld-linux-aarch6 tag=ev-allow
+{"op":"connect","target":"127.0.0.1:45998","ok":false,"errno":-13,"code":"Permission denied"}
+[deep-preload] STATS tag=ev-allow opens=0 deny_read=0 deny_write=0 connects=1 deny_connect=1 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] ALLOW connect connect fd=4 dest=127.0.0.1:45999 pid=24261 comm=ld-linux-aarch6 tag=ev-allow
+{"op":"connect","target":"127.0.0.1:45999","ok":true,"errno":0,"code":"-"}
+[deep-preload] STATS tag=ev-allow opens=0 deny_read=0 deny_write=0 connects=1 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+# exit: 0

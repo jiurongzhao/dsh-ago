@@ -1,0 +1,236 @@
+{
+  "allow-open": {
+    "lines": 6,
+    "deny": 0,
+    "allow": 6,
+    "bootstrap": 4,
+    "failopen": 0,
+    "pids": [
+      51630
+    ],
+    "syscalls": [
+      "execve",
+      "openat"
+    ],
+    "rules": [
+      "/etc",
+      "/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test",
+      "bootstrap"
+    ]
+  },
+  "child-follow": {
+    "lines": 15,
+    "deny": 3,
+    "allow": 12,
+    "bootstrap": 2,
+    "failopen": 0,
+    "pids": [
+      51643,
+      51644
+    ],
+    "syscalls": [
+      "execve",
+      "openat"
+    ],
+    "rules": [
+      "/data/user/0/org.cortex.terminal/files/cortex/usr/local/lib/aarch64-linux-gnu",
+      "/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test",
+      "/usr/bin",
+      "/usr/lib",
+      "bootstrap"
+    ]
+  },
+  "connect-allow": {
+    "lines": 6,
+    "deny": 0,
+    "allow": 6,
+    "bootstrap": 4,
+    "failopen": 0,
+    "pids": [
+      51662
+    ],
+    "syscalls": [
+      "connect",
+      "execve",
+      "openat"
+    ],
+    "rules": [
+      "bootstrap",
+      "connect:127.0.0.1:45997"
+    ]
+  },
+  "connect-deny": {
+    "lines": 6,
+    "deny": 1,
+    "allow": 5,
+    "bootstrap": 4,
+    "failopen": 0,
+    "pids": [
+      51665
+    ],
+    "syscalls": [
+      "connect",
+      "execve",
+      "openat"
+    ],
+    "rules": [
+      "bootstrap"
+    ]
+  },
+  "deny-open": {
+    "lines": 6,
+    "deny": 1,
+    "allow": 5,
+    "bootstrap": 4,
+    "failopen": 0,
+    "pids": [
+      51627
+    ],
+    "syscalls": [
+      "execve",
+      "openat"
+    ],
+    "rules": [
+      "/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test",
+      "bootstrap"
+    ]
+  },
+  "deny-openat2": {
+    "lines": 6,
+    "deny": 1,
+    "allow": 5,
+    "bootstrap": 4,
+    "failopen": 0,
+    "pids": [
+      51633
+    ],
+    "syscalls": [
+      "execve",
+      "openat",
+      "openat2"
+    ],
+    "rules": [
+      "/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test",
+      "bootstrap"
+    ]
+  },
+  "deny-write": {
+    "lines": 6,
+    "deny": 1,
+    "allow": 5,
+    "bootstrap": 4,
+    "failopen": 0,
+    "pids": [
+      51636
+    ],
+    "syscalls": [
+      "execve",
+      "openat"
+    ],
+    "rules": [
+      "/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test",
+      "bootstrap"
+    ]
+  },
+  "dev-null-allow": {
+    "lines": 6,
+    "deny": 0,
+    "allow": 6,
+    "bootstrap": 4,
+    "failopen": 0,
+    "pids": [
+      51669
+    ],
+    "syscalls": [
+      "execve",
+      "openat"
+    ],
+    "rules": [
+      "/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test",
+      "bootstrap",
+      "builtin-dev-null"
+    ]
+  },
+  "node-supervised": {
+    "lines": 22,
+    "deny": 1,
+    "allow": 21,
+    "bootstrap": 2,
+    "failopen": 0,
+    "pids": [
+      51681
+    ],
+    "syscalls": [
+      "execve",
+      "openat"
+    ],
+    "rules": [
+      "/data/user/0/org.cortex.terminal/files/cortex/usr",
+      "/etc",
+      "/opt",
+      "/proc",
+      "/sys",
+      "/usr",
+      "bootstrap"
+    ]
+  },
+  "static-deny": {
+    "lines": 6,
+    "deny": 1,
+    "allow": 5,
+    "bootstrap": 4,
+    "failopen": 0,
+    "pids": [
+      51692
+    ],
+    "syscalls": [
+      "execve",
+      "openat"
+    ],
+    "rules": [
+      "/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test",
+      "bootstrap"
+    ]
+  },
+  "symlink-escape": {
+    "lines": 6,
+    "deny": 1,
+    "allow": 5,
+    "bootstrap": 4,
+    "failopen": 0,
+    "pids": [
+      51640
+    ],
+    "syscalls": [
+      "execve",
+      "openat"
+    ],
+    "rules": [
+      "/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test",
+      "bootstrap",
+      "symlink-escape"
+    ]
+  },
+  "threads": {
+    "lines": 9,
+    "deny": 4,
+    "allow": 5,
+    "bootstrap": 4,
+    "failopen": 0,
+    "pids": [
+      51647,
+      51648,
+      51649,
+      51650,
+      51651
+    ],
+    "syscalls": [
+      "execve",
+      "openat"
+    ],
+    "rules": [
+      "/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test",
+      "bootstrap"
+    ]
+  }
+}

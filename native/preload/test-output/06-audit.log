@@ -1,0 +1,7 @@
+[deep-preload] DENY read open path=/etc/hostname resolved=/etc/hostname flags=0x0 pid=24282 comm=ld-linux-aarch6 tag=ev-child
+[deep-preload] STATS tag=ev-child opens=1 deny_read=1 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] DENY read open path=/etc/hostname resolved=/etc/hostname flags=0x0 pid=24284 comm=ld-linux-aarch6 tag=ev-child
+[deep-preload] STATS tag=ev-child opens=1 deny_read=1 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] ALLOW read open path=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/ok.txt resolved=/home/.dshago-preload/fixture/allow/ok.txt flags=0x0 pid=24285 comm=ld-linux-aarch6 tag=ev-child
+[deep-preload] STATS tag=ev-child opens=1 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] STATS tag=ev-child opens=0 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0

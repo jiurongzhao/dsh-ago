@@ -1,0 +1,5 @@
+[deep-preload] DENY exec execve path=/usr/bin/cat resolved=/usr/bin/gnucat pid=24342 comm=ld-linux-aarch6 tag=ev-exec
+[deep-preload] STATS tag=ev-exec opens=0 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=1 deny_exec=1 seccomp=disabled rules=0
+[deep-preload] ALLOW exec execve path=/usr/bin/ls resolved=/usr/bin/gnuls pid=24343 comm=ld-linux-aarch6 tag=ev-exec
+[deep-preload] STATS tag=ev-exec opens=0 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] STATS tag=ev-exec opens=0 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0

@@ -1,0 +1,22 @@
+# 05-denylist-mode
+# date: 2026-12-09T19:36:30+00:00
+# cmd: env LD_PRELOAD=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/libdshago_preload.so:/data/user/0/org.cortex.terminal/files/cortex/usr/lib/libcortex-hook.so DSHAGO_SECCOMP=none DSHAGO_TAG=ev-deny DSHAGO_READ_DENY=/etc/hostname DSHAGO_WRITE_DENY=/etc/dshago-probe DSHAGO_CONNECT_DENY=127.0.0.1:45998 DSHAGO_AUDIT_ALLOW=1 DSHAGO_STATS=1 DSHAGO_AUDIT_FILE=/home/sfghhb/work/dsh-ago/native/preload/test-output/05-audit.log bash -c /home/sfghhb/work/dsh-ago/native/preload/build/probe_libc read /etc/hostname; /home/sfghhb/work/dsh-ago/native/preload/build/probe_libc read /etc/hosts;                /home/sfghhb/work/dsh-ago/native/preload/build/probe_libc write /etc/dshago-probe;                /home/sfghhb/work/dsh-ago/native/preload/build/probe_libc connect 127.0.0.1 45998;                echo '[对照] 127.0.0.1:'45999' 不在 deny 列表'; /home/sfghhb/work/dsh-ago/native/preload/build/probe_libc connect 127.0.0.1 45999
+# ------------------------------------------------------------
+[deep-preload] ALLOW write open path=/dev/tty resolved=/dev/tty flags=0x802 pid=24275 comm=ld-linux-aarch6 tag=ev-deny
+[deep-preload] DENY read open path=/etc/hostname resolved=/etc/hostname flags=0x0 pid=24276 comm=ld-linux-aarch6 tag=ev-deny
+{"op":"read","target":"/etc/hostname","ok":false,"errno":-13,"code":"Permission denied"}
+[deep-preload] STATS tag=ev-deny opens=1 deny_read=1 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] ALLOW read open path=/etc/hosts resolved=/etc/hosts flags=0x0 pid=24277 comm=ld-linux-aarch6 tag=ev-deny
+[deep-preload] STATS tag=ev-deny opens=1 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+{"op":"read","target":"/etc/hosts","ok":true,"errno":0,"code":"-","data":"127.0.0.1 localhost localhost.localdomain ::1 localhost ip6-loc"}
+[deep-preload] DENY write open path=/etc/dshago-probe resolved=/etc/dshago-probe flags=0x241 pid=24278 comm=ld-linux-aarch6 tag=ev-deny
+{"op":"write","target":"/etc/dshago-probe","ok":false,"errno":-13,"code":"Permission denied"}
+[deep-preload] STATS tag=ev-deny opens=1 deny_read=1 deny_write=1 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] DENY connect connect fd=4 dest=127.0.0.1:45998 pid=24279 comm=ld-linux-aarch6 tag=ev-deny
+{"op":"connect","target":"127.0.0.1:45998","ok":false,"errno":-13,"code":"Permission denied"}
+[deep-preload] STATS tag=ev-deny opens=0 deny_read=0 deny_write=0 connects=1 deny_connect=1 execs=0 deny_exec=0 seccomp=disabled rules=0
+[对照] 127.0.0.1:45999 不在 deny 列表
+[deep-preload] ALLOW connect connect fd=4 dest=127.0.0.1:45999 pid=24275 comm=ld-linux-aarch6 tag=ev-deny
+{"op":"connect","target":"127.0.0.1:45999","ok":true,"errno":0,"code":"-"}
+[deep-preload] STATS tag=ev-deny opens=0 deny_read=0 deny_write=0 connects=1 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+# exit: 0

@@ -1,0 +1,15 @@
+[deep-preload] ALLOW write open path=/dev/tty resolved=/dev/tty flags=0x802 pid=24261 comm=ld-linux-aarch6 tag=ev-allow
+[deep-preload] DENY read open path=/etc/hostname resolved=/etc/hostname flags=0x0 pid=24262 comm=ld-linux-aarch6 tag=ev-allow
+[deep-preload] STATS tag=ev-allow opens=1 deny_read=1 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] ALLOW read open path=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/ok.txt resolved=/home/.dshago-preload/fixture/allow/ok.txt flags=0x0 pid=24263 comm=ld-linux-aarch6 tag=ev-allow
+[deep-preload] STATS tag=ev-allow opens=1 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] STATS tag=ev-allow opens=0 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] STATS tag=ev-allow opens=0 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] DENY write open path=/etc/dshago-probe resolved=/etc/dshago-probe flags=0x241 pid=24266 comm=ld-linux-aarch6 tag=ev-allow
+[deep-preload] STATS tag=ev-allow opens=1 deny_read=1 deny_write=1 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] ALLOW write open path=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/out.txt resolved=/home/.dshago-preload/fixture/allow/out.txt flags=0x241 pid=24267 comm=ld-linux-aarch6 tag=ev-allow
+[deep-preload] STATS tag=ev-allow opens=1 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] DENY connect connect fd=4 dest=127.0.0.1:45998 pid=24268 comm=ld-linux-aarch6 tag=ev-allow
+[deep-preload] STATS tag=ev-allow opens=0 deny_read=0 deny_write=0 connects=1 deny_connect=1 execs=0 deny_exec=0 seccomp=disabled rules=0
+[deep-preload] ALLOW connect connect fd=4 dest=127.0.0.1:45999 pid=24261 comm=ld-linux-aarch6 tag=ev-allow
+[deep-preload] STATS tag=ev-allow opens=0 deny_read=0 deny_write=0 connects=1 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0

@@ -1,0 +1,12 @@
+[deep-preload] seccomp path=seccomp(TSYNC) rules=32 errno=0 list=mount,umount2,ptrace,kexec_load,kexec_file_load,init_module,finit_module,delete_module,reboot,swapon,swapoff,pivot_root,setns,chroot,bpf,userfaultfd,perf_event_open,open_by_handle_at,mount_s[deep-preload] DENY read open64 path=/etc/hostname resolved=/etc/hostname flags=0x80000 pid=24287 comm=node-MainThread tag=ev-node
+[deep-preload] DENY write open64 path=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/deny/x.txt resolved=/home/.dshago-preload/fixture/deny/x.txt flags=0x80241 pid=24287 comm=node-MainThread tag=ev-node
+[deep-preload] DENY read open path=/etc/hostname resolved=/etc/hostname flags=0x0 pid=24294 comm=ld-linux-aarch6 tag=ev-node
+[deep-preload] STATS tag=ev-node opens=1 deny_read=1 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=inherited-skip rules=0
+[deep-preload] STATS tag=ev-node opens=1 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=inherited-skip rules=0
+[deep-preload] DENY read open path=/etc/hostname resolved=/etc/hostname flags=0x0 pid=24297 comm=ld-linux-aarch6 tag=ev-node
+[deep-preload] STATS tag=ev-node opens=1 deny_read=1 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=inherited-skip rules=0
+[deep-preload] STATS tag=ev-node opens=1 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=inherited-skip rules=0
+[deep-preload] STATS tag=ev-node opens=0 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=inherited-skip rules=0
+[deep-preload] STATS tag=ev-node opens=0 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=inherited-skip rules=0
+[deep-preload] STATS tag=ev-node opens=0 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=inherited-skip rules=0
+[deep-preload] STATS tag=ev-node opens=24 deny_read=2 deny_write=1 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=seccomp-tsync rules=32

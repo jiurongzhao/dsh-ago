@@ -25,7 +25,7 @@ import java.net.URL
  * 流程：
  *   1. 后台线程跑 [FirstRunInitializer.run]，进度回调实时刷新本页文案；
  *   2. 轮询 http://127.0.0.1:8080/（最多 60s）→ 就绪后启动 [MainActivity]（WebView）并 finish；
- *   3. 超时 / 无 root 时显示可操作兜底：复制启动命令 / 重试 / 打开容器终端。
+ *   3. 超时 / 未就绪时显示可操作兜底：复制启动命令 / 重试 / 打开容器终端 / 按需授权入口。
  *
  * 无 androidx：纯 android.app.Activity + 程序化布局，避免引入额外依赖与 R 资源。
  */
@@ -41,9 +41,9 @@ class InitActivity : Activity() {
         val t0 = SystemClock.elapsedRealtime()
 
         // 只做最高权限初始化（异步，不阻塞 UI）。
-        // 刻意不在这里调 PermissionGate：无 root 时它会跳转系统设置页，把纯进度页挡住；
-        // 权限申请统一交给就绪后的 MainActivity（RootBootstrap.init 已含存储读写的 root 静默授予）。
-        RootBootstrap.init(this)
+        // 2026-12-10 修正：**启动页不再调用 su、不再预申请任何权限**（避免开机连弹 Magisk 框）。
+        // 只标记「新流程开始」（清 attempted），root/权限改为功能真正需要时按需触发。
+        PermissionGate.onFlowStart(this)
 
         // 本机更新控制服务（127.0.0.1 + token，供设置页插件检查/更新运行环境与内核）。
         // 幂等，内部自己 catch，失败只记日志，绝不能影响启动流程。
@@ -120,7 +120,7 @@ class InitActivity : Activity() {
         ))
         progressView = bar
 
-        // 兜底按钮区：默认隐藏，超时/无 root 时显示
+        // 兜底按钮区：默认隐藏，超时/未就绪时显示（不含任何 root 入口）
         val fallback = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -131,6 +131,11 @@ class InitActivity : Activity() {
 
         fallback.addView(makeButton("复制启动命令") { copyBootstrapCommand() })
         fallback.addView(makeButton("打开容器终端") { openContainerTerminal() })
+        // 按需授权入口（**只有点这些按钮才会申请/弹框**；启动与后台永远 0 请求）
+        // 注：本页**没有任何 root 相关入口/文案**——默认完全按无 root，App 不主动提、不引导、不检查。
+        fallback.addView(makeButton("开启悬浮终端") { enableFloatingTerminal() })
+        fallback.addView(makeButton("启用无障碍服务") { enableAccessibility() })
+        fallback.addView(makeButton("忽略电池优化（保活）") { requestBatteryWhitelist() })
         fallback.addView(makeButton("重试") { retry() })
 
         root.addView(fallback, LinearLayout.LayoutParams(
@@ -242,6 +247,50 @@ class InitActivity : Activity() {
         progressView?.progress = 0
         stepView?.text = "正在重试…"
         startInit()
+    }
+
+    /**
+     * 用户点「开启悬浮终端」→ 缺悬浮窗权限才申请一次；33+ 前台通知需要 POST_NOTIFICATIONS 也顺带申请一次。
+     * 首次点击通常只完成「弹一次/跳设置页」，授权后再点一次即真正开启。
+     */
+    private fun enableFloatingTerminal() {
+        if (!PermissionGate.require(this, PermissionGate.Need.OVERLAY)) {
+            stepView?.text = "已提示/跳转「显示在其他应用上层」，授权后再点一次即可开启"
+            return
+        }
+        // API 33+：悬浮终端是前台服务，通知权限只影响「通知是否可见」，缺了也照样能开
+        PermissionGate.require(this, PermissionGate.Need.NOTIFICATIONS)
+        FloatingTerminalService.start(this)
+        toast("悬浮终端已开启（可拖动小按钮）")
+    }
+
+    /** 用户点「启用无障碍服务」→ GRANTED 时静默 settings put；否则跳无障碍设置页 + Toast。 */
+    private fun enableAccessibility() {
+        val ok = PermissionGate.require(this, PermissionGate.Need.ACCESSIBILITY)
+        stepView?.text = if (ok) "无障碍服务已启用" else "已跳转「无障碍」设置页，请手动开启 DSH AGO"
+        if (ok) toast("无障碍服务已启用")
+    }
+
+    /** 用户点「忽略电池优化」→ GRANTED 时静默 deviceidle whitelist；否则跳设置页 + Toast。 */
+    private fun requestBatteryWhitelist() {
+        val ok = PermissionGate.require(this, PermissionGate.Need.BATTERY)
+        stepView?.text = if (ok) "已加入电池优化白名单" else "已跳转设置页，请允许「忽略电池优化」"
+        if (ok) toast("已加入电池优化白名单（后台不易被清理）")
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        PermissionGate.onRequestResult(this, requestCode)
+    }
+
+    /** 回到前台：只清流程标记（不申请、不跳设置页、不调用 su）。 */
+    override fun onResume() {
+        super.onResume()
+        PermissionGate.onFlowStart(this)
     }
 
     private fun toast(msg: String) {

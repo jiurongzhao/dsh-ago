@@ -1,0 +1,14 @@
+### dev-null-allow
+### cmd: /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/build/ptrace-supervisor --audit /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/dev-null-allow.jsonl --read /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test:/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test -- /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat /dev/null w
+
+[ptrace] start mode=enforce read=3 write=0 exec=0 connect=0 audit=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/dev-null-allow.jsonl
+[ptrace] allow openat pid=51669 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow openat pid=51669 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow openat pid=51669 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow execve pid=51669 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] enforcement on (target exec'd pid=51669)
+[ptrace] allow openat pid=51669 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat access=read rule=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test reason=ok
+[ptrace] allow openat pid=51669 target=/dev/null access=write rule=builtin-dev-null reason=builtin-dev-null
+openat path=/dev/null mode=w fd=4 errno=0(Success)
+[ptrace] done exit=0 decisions=6 denies=0 failopens=0 syscall_info=yes
+### exit=0

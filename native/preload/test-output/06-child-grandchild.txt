@@ -1,0 +1,18 @@
+# 06-child-grandchild
+# date: 2026-12-09T19:36:30+00:00
+# cmd: env LD_PRELOAD=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/libdshago_preload.so:/data/user/0/org.cortex.terminal/files/cortex/usr/lib/libcortex-hook.so DSHAGO_SECCOMP=none DSHAGO_TAG=ev-child DSHAGO_READ_ALLOW=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow DSHAGO_AUDIT_ALLOW=1 DSHAGO_STATS=1 DSHAGO_AUDIT_FILE=/home/sfghhb/work/dsh-ago/native/preload/test-output/06-audit.log bash -c echo '[child] bash -> cat /etc/hostname'; cat /etc/hostname; echo "rc=$?";                echo '[grandchild] bash -> bash -> sh -> cat /etc/hostname'; bash -c 'sh -c "cat /etc/hostname"'; echo "rc=$?";                echo '[grandchild] bash -> bash -> cat 允许路径'; bash -c "cat /data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/ok.txt"; echo "rc=$?"
+# ------------------------------------------------------------
+[child] bash -> cat /etc/hostname
+[deep-preload] DENY read open path=/etc/hostname resolved=/etc/hostname flags=0x0 pid=24282 comm=ld-linux-aarch6 tag=ev-child
+cat: /etc/hostname: Permission denied
+rc=1
+[grandchild] bash -> bash -> sh -> cat /etc/hostname
+[deep-preload] DENY read open path=/etc/hostname resolved=/etc/hostname flags=0x0 pid=24284 comm=ld-linux-aarch6 tag=ev-child
+cat: /etc/hostname: Permission denied
+rc=1
+[grandchild] bash -> bash -> cat 允许路径
+[deep-preload] ALLOW read open path=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/ok.txt resolved=/home/.dshago-preload/fixture/allow/ok.txt flags=0x0 pid=24285 comm=ld-linux-aarch6 tag=ev-child
+ALLOWED-CONTENT
+rc=0
+[deep-preload] STATS tag=ev-child opens=0 deny_read=0 deny_write=0 connects=0 deny_connect=0 execs=0 deny_exec=0 seccomp=disabled rules=0
+# exit: 0

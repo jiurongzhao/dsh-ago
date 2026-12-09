@@ -12,6 +12,19 @@
 #   attach PID [--tree]                    把 PID（默认含其全部后代）移入各组
 #   clean                                  把残留任务移回控制器根并删除组目录
 #
+# 无 root 模式:
+#   --rlimit-only attach PID [--tree]      只对 PID 树 prlimit（nofile/nproc/as），
+#                                           不建 cgroup、不探测控制器、不要求 root。
+#                                           降限（≤ 现有值）对自己的同 uid 进程/子进程无需特权，
+#                                           所以 deep 档在无 root 时仍能生效；跨 uid 才需降级通道。
+#                                           `--rlimit-only PID`（省略 attach）等价。
+#                                           注意：本脚本自身是 bash 脚本且依赖 `prlimit`。
+#                                           Android 真机两者都没有（只有 /system/bin/sh 的 mksh，
+#                                           没有 prlimit 二进制）→ 那条路上 server/start.js 不调本脚本，
+#                                           改用 `sh -c 'ulimit …; exec "$0" "$@"'` 在 dsh 子进程 exec 前设限
+#                                           （见 server/start.js 的 planRlimitExecution/buildShRlimitWrapper
+#                                            与 control/deep-gaps-report.md §2.6）。
+#
 # 全局: -g/--name NAME  组名（默认 $DSH_CGROUP_NAME 或 dsh-cgroup）
 #
 # 权限: 本环境 uid0 也可能没有 CAP_SYS_ADMIN(CapEff=0)，直接写 cgroupfs 会 EPERM。
@@ -24,7 +37,7 @@ set -uo pipefail
 
 NAME=${DSH_CGROUP_NAME:-dsh-cgroup}
 PIDS_MAX=""; MEM_MAX=""; MEMSW_MAX=""; CPU_PCT=""; NOFILE=""; NPROC=""; AS_LIMIT=""
-KEEP=0; TREE_ONLY_LEADER=0; ATTACH_TREE=1
+KEEP=0; TREE_ONLY_LEADER=0; ATTACH_TREE=1; RLIMIT_ONLY=0
 SUB=""; CMD=()
 PRIV_MODE=""
 PRIV_OPS=0
@@ -318,6 +331,32 @@ cmd_clean() {
   printf '  removed=%s\n' "$removed"
 }
 
+# ---------------------------------------------------------------- rlimit-only（无 root / 无 cgroup）
+# 只做一件事：对目标 pid 树逐进程 prlimit。不建组、不读写 cgroupfs、不做特权探测
+# （因此不需要 root，也不会触发 tsu/sudo/su）。降限对自己或自己的子进程（同 uid）合法。
+cmd_rlimit_only() {
+  local pid=$1 pids p ok=0 bad=0 rc=0 f
+  [ -n "$pid" ] || die "rlimit-only: 需要目标 PID（用法: deep-cgroup.sh --rlimit-only attach PID [--tree]）"
+  [ -d "/proc/$pid" ] || die "rlimit-only: PID $pid 不存在"
+  [ ${#PRLIMIT_ARGS[@]} -gt 0 ] || die "rlimit-only: 未给 rlimit 选项（--nofile/--nproc/--as 至少一个）"
+  if [ "$ATTACH_TREE" = 1 ]; then pids=$(proc_tree "$pid"); else pids=$pid; fi
+  printf '[rlimit-only] pid=%s uid=%s tree_size=%s\n' "$pid" "$(id -u)" "$(printf '%s\n' "$pids" | grep -c .)" >&2
+  for p in $pids; do
+    [ -d "/proc/$p" ] || continue
+    if apply_prlimit_pid "$p"; then ok=$((ok+1)); else bad=$((bad+1)); log "warn: prlimit --pid $p 失败"; fi
+  done
+  # 取证：直接读每个 pid 的 /proc/<pid>/limits（内核侧真值，不依赖 prlimit 自报）
+  for p in $pids; do
+    [ -r "/proc/$p/limits" ] || continue
+    while IFS= read -r f; do printf '[rlimit-only] pid=%s %s\n' "$p" "$f" >&2
+    done < <(grep -E 'Max open files|Max processes|Max address space' "/proc/$p/limits")
+  done
+  printf '[rlimit-only] applied %s（ok=%s fail=%s，cgroup=none root=not-required）\n' \
+    "${PRLIMIT_ARGS[*]}" "$ok" "$bad" >&2
+  [ "$ok" -gt 0 ] || rc=1
+  return $rc
+}
+
 # ---------------------------------------------------------------- 参数解析
 while [ $# -gt 0 ]; do
   case $1 in
@@ -333,6 +372,7 @@ while [ $# -gt 0 ]; do
     --keep)    KEEP=1; shift ;;
     --tree)    ATTACH_TREE=1; shift ;;
     --no-tree) ATTACH_TREE=0; shift ;;
+    --rlimit-only) RLIMIT_ONLY=1; shift ;;
     --)        shift; CMD=("$@"); break ;;
     -h|--help) usage 0 ;;
     create|limits|run|attach|print|clean)
@@ -342,7 +382,18 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# rlimit-only 允许 `--rlimit-only PID` 这种省略 attach 的写法（PID 直接进 CMD）
+if [ "$RLIMIT_ONLY" = 1 ] && [ -z "$SUB" ] && [ ${#CMD[@]} -gt 0 ]; then SUB=attach; fi
 [ -n "$SUB" ] || usage 1
+
+if [ "$RLIMIT_ONLY" = 1 ]; then
+  build_prlimit_args
+  case $SUB in
+    attach) cmd_rlimit_only "${CMD[0]:-}"; exit $? ;;
+    *)      die "--rlimit-only 只能配 attach（或直接给 PID），不能配 $SUB（该模式不建 cgroup）" ;;
+  esac
+fi
+
 find_controllers
 select_priv
 build_prlimit_args

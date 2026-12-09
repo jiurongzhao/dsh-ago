@@ -1,0 +1,25 @@
+[1;36m== 0. 工具链检查[0m
+  gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+  target: aarch64 ldd (Ubuntu GLIBC 2.43-2ubuntu2.7) 2.43
+[1;36m== 1. 编译 /home/sfghhb/work/dsh-ago/native/preload/build/libdshago_preload.so[0m
+  产物: /home/sfghhb/work/dsh-ago/native/preload/build/libdshago_preload.so (72336 字节)
+[1;36m== 2. 产物校验[0m
+  /home/sfghhb/work/dsh-ago/native/preload/build/libdshago_preload.so: ELF 64-bit LSB shared object, ARM aarch64, version 1 (SYSV), dynamically linked, BuildID[sha1]=af63d1a38bf2d5ad7b80edbb8456c4921cdfb629, not stripped
+  --- 拦截点导出符号（default 可见性）---
+  OK   open
+  OK   open64
+  OK   openat
+  OK   openat64
+  OK   creat
+  OK   connect
+  OK   execve
+  --- NEEDED ---
+   0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]
+   0x0000000000000001 (NEEDED)             Shared library: [ld-linux-aarch64.so.1]
+  --- NEEDED 结束 ---
+[1;36m== 3. 编译测试探针[0m
+  build/probe_libc             71576 字节
+  build/probe_raw              71144 字节
+  build/probe_bench            70976 字节
+  build/probe_raw.static       712680 字节 (ELF 64-bit LSB executable, ARM aarch64)
+完成。

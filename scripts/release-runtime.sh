@@ -8,6 +8,11 @@
 #      app/src/main/assets/runtime.tar.gz 同构）
 #      也必须带上 plugin/ 下**所有** @dshago 插件（含 cordis.patch.yml 的目录）与
 #      node_modules/@dshago/ 包名副本，否则 App 内更新后设置页的更新入口/推理模型选择器会消失。
+#     深控产物同样必须齐：control/seccomp-shim.mjs（deep 档第二个 --import）、
+#     native/seccomp-shim/build/android-arm64/seccomp_shim.node（它按约定路径加载的 addon），
+#     以及 native/ptrace-supervisor/build/android-arm64/ptrace-supervisor（deep 档路径级
+#     supervisor，start.js 用 --selftest 判定可用性），否则 App 内更新后 deep 档会静默退化成
+#     [deep] seccomp=skip / [deep] ptrace=skip。
 #   2. 真实计算 size 与 sha256（sha256sum）
 #   3. 生成/更新 runtime/manifest.json（App 侧 RuntimeUpdater.check() 拉取的那份清单），
 #      写完立刻用 tar.gz 实际值反查一遍，不一致直接非零退出
@@ -227,8 +232,23 @@ fi
 
 BOOT_SRC="$REPO/scripts/container-bootstrap.sh"
 RUNNER_SRC="$REPO/scripts/container-run.sh"
+CGROUP_SRC="$REPO/scripts/deep-cgroup.sh"
 [ -f "$BOOT_SRC" ]   || warn "缺 $BOOT_SRC（本次跳过该兜底脚本）"
 [ -f "$RUNNER_SRC" ] || warn "缺 $RUNNER_SRC（本次跳过该兜底脚本）"
+# 控制膜：更新通道与 APK 内置 runtime 必须同构，缺了会导致 App 内更新后档位静默失效。
+CONTROL_SRC="$REPO/control"
+for required in hook.mjs policy.json atoms.json pm-shim.mjs seccomp-shim.mjs; do
+  [ -f "$CONTROL_SRC/$required" ] || die "缺 $CONTROL_SRC/$required（控制膜必需）"
+done
+[ -f "$CGROUP_SRC" ] || die "缺 $CGROUP_SRC（deep-research 档 cgroup attach 需要）"
+# deep 档 seccomp addon：路径与 control/seccomp-shim.mjs 的加载约定严格一致
+SECCOMP_ADDON_SRC="$REPO/native/seccomp-shim/build/android-arm64/seccomp_shim.node"
+SECCOMP_ADDON_DEST="native/seccomp-shim/build/android-arm64/seccomp_shim.node"
+# deep 档 ptrace supervisor：start.js 按同一约定路径解析 + `--selftest` 判定可用性
+PTRACE_BIN_SRC="$REPO/native/ptrace-supervisor/build/android-arm64/ptrace-supervisor"
+PTRACE_BIN_DEST="native/ptrace-supervisor/build/android-arm64/ptrace-supervisor"
+[ -f "$SECCOMP_ADDON_SRC" ] || die "缺 $SECCOMP_ADDON_SRC（deep 档 seccomp denylist 需要；先跑 native/seccomp-shim/build-android-arm64.sh）"
+[ -f "$PTRACE_BIN_SRC" ] || die "缺 $PTRACE_BIN_SRC（deep 档 ptrace supervisor 需要；先跑 native/ptrace-supervisor/build-android-arm64.sh）"
 
 URL="$(resolve_url)"
 
@@ -277,13 +297,35 @@ build_stage() {
   if [ -f "$BOOT_SRC" ]; then cp -a "$BOOT_SRC" "$STAGE/container-bootstrap.sh"; fi
   mkdir -p "$STAGE/scripts"
   if [ -f "$RUNNER_SRC" ]; then cp -a "$RUNNER_SRC" "$STAGE/scripts/container-run.sh"; fi
+  cp -a "$CGROUP_SRC" "$STAGE/scripts/deep-cgroup.sh"
+  # deep 档 seccomp addon：路径必须与 control/seccomp-shim.mjs 里 addonCandidates() 的
+  # `native/seccomp-shim/build/android-arm64/seccomp_shim.node` 一致（不一致 = 装不上，静默降级）。
+  info "==> 复制 seccomp addon（$SECCOMP_ADDON_DEST）"
+  mkdir -p "$STAGE/$(dirname "$SECCOMP_ADDON_DEST")"
+  cp -a "$SECCOMP_ADDON_SRC" "$STAGE/$SECCOMP_ADDON_DEST"
+  # deep 档 ptrace supervisor（bionic/arm64 可执行文件）：与 start.js 的 resolvePtraceCandidates()
+  # 约定路径一致；可执行位必须留着（丢位 = 自检起不来 = 静默降级 [deep] ptrace=skip）。
+  info "==> 复制 ptrace supervisor（$PTRACE_BIN_DEST）"
+  mkdir -p "$STAGE/$(dirname "$PTRACE_BIN_DEST")"
+  cp -a "$PTRACE_BIN_SRC" "$STAGE/$PTRACE_BIN_DEST"
+  chmod 755 "$STAGE/$PTRACE_BIN_DEST"
+  # 控制膜进 runtime 根 control/（与 pack-runtime.sh 同构）：start.js 按 control/profile.json
+  # 的 tier 给 dsh 子进程设 NODE_OPTIONS=--import <root>/control/hook.mjs。
+  # profile.json 是运行时可写状态，不打进包（缺省档 thinking，首次写档位时自建）。
+  info "==> 复制 control/（控制膜 hook.mjs / policy.json / atoms.json / pm-shim.mjs / seccomp-shim.mjs）"
+  mkdir -p "$STAGE/control"
+  local membrane_entry
+  for membrane_entry in hook.mjs policy.json atoms.json pm-shim.mjs seccomp-shim.mjs; do
+    cp -a "$CONTROL_SRC/$membrane_entry" "$STAGE/control/$membrane_entry"
+  done
   chmod 755 "$STAGE/node" 2>/dev/null || true
   find "$STAGE" -name '*.node' -exec chmod 755 {} \; 2>/dev/null || true
 }
 
 pack_tarball() {
   local out="$1"
-  local entries=(server vendor-current plugin node_modules)
+  local entries=(server vendor-current control plugin node_modules)
+  [ -e "$STAGE/native" ] && entries+=(native)
   [ -e "$STAGE/node" ] && entries=(node "${entries[@]}")
   [ -e "$STAGE/container-bootstrap.sh" ] && entries+=(container-bootstrap.sh)
   entries+=(scripts)
@@ -363,8 +405,16 @@ write_manifest() { # write_manifest <url>
     "server/start.js",
     "server/node_modules",
     "vendor-current/node_modules/@deepseek-ai/dsh/lib/bin.js",
-${PLUGIN_CONTENTS}    "container-bootstrap.sh",
-    "scripts/container-run.sh"
+${PLUGIN_CONTENTS}    "control/hook.mjs",
+    "control/policy.json",
+    "control/atoms.json",
+    "control/pm-shim.mjs",
+    "control/seccomp-shim.mjs",
+    "native/seccomp-shim/build/android-arm64/seccomp_shim.node",
+    "native/ptrace-supervisor/build/android-arm64/ptrace-supervisor",
+    "container-bootstrap.sh",
+    "scripts/container-run.sh",
+    "scripts/deep-cgroup.sh"
   ],
   "generatedAt": "$GENERATED_AT",
   "distributed": false,

@@ -1,0 +1,6 @@
+[deep-preload] ALLOW write open path=/dev/tty resolved=/dev/tty flags=0x802 pid=24248 comm=ld-linux-aarch6 tag=ev-allow
+[deep-preload] DENY read open path=/etc/hostname resolved=/etc/hostname flags=0x0 pid=24249 comm=ld-linux-aarch6 tag=ev-allow
+[deep-preload] ALLOW read open path=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/ok.txt resolved=/home/.dshago-preload/fixture/allow/ok.txt flags=0x0 pid=24250 comm=ld-linux-aarch6 tag=ev-allow
+[deep-preload] DENY read open path=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/symlink-to-etc-hostname resolved=/etc/hostname flags=0x0 pid=24251 comm=ld-linux-aarch6 tag=ev-allow
+[deep-preload] DENY write open path=/etc/dshago-probe resolved=/etc/dshago-probe flags=0x241 pid=24248 comm=ld-linux-aarch6 tag=ev-allow
+[deep-preload] ALLOW write open path=/data/user/0/org.cortex.terminal/files/cortex/home/.dshago-preload/fixture/allow/out.txt resolved=/home/.dshago-preload/fixture/allow/out.txt flags=0x241 pid=24248 comm=ld-linux-aarch6 tag=ev-allow
