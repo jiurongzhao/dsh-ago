@@ -51,6 +51,11 @@ let shuttingDown = false;
 // ---------------------------------------------------------------- 启动时更新检查
 // 异步查一次 npm registry 是否有新版本；不阻塞启动、不自动安装，失败静默。
 // 结果写 ${DSH_STATE:-/data/local/tmp/dsh-ago}/update-check.json。
+// 三个更新组件的状态统一从这个文件出口（缺一不可）：
+//   dsh    —— current=<vendor>/package.json.version，latest=registry dist-tags.latest
+//   node   —— current=process.version，required=<vendor>/package.json.engines.node
+//   kernel —— installed=`tsu -c "dumpsys webviewupdate"`，latest=kernel/manifest.json.version
+// 任何一项读不到都降级成 null/false，绝不让启动检查抛错或阻塞启动。
 function parseVersion(version) {
   const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(String(version));
   if (!m) return null;
@@ -77,43 +82,224 @@ function compareVersion(a, b) {
   }
   return 0;
 }
-function checkUpdates() {
-  if (process.env.DSH_UPDATE_CHECK === 'off') return;
-  const stateDir = process.env.DSH_STATE || DSH_ROOT;
-  const registry = 'https://registry.npmjs.org/@deepseek-ai%2Fdsh';
-  const current = (() => {
+
+// ------------------------- checkUpdates 的紧邻辅助函数（node / kernel 两项） -------------------------
+
+// 只在本区块用到的引用，放在这里而不是文件顶部，避免动到启动流程的既有代码。
+const { execFile } = require('child_process');
+
+/** 读 JSON 文件；不存在 / 无权限 / 坏 JSON 一律返回 null（启动检查必须容错）。 */
+function readJsonQuiet(file) {
+  if (!file) return null;
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (error) { return null; }
+}
+
+/** 把 `24`、`24.22`、`24.22.3`、`24.x` 解析成 {major,minor,patch}，缺位/wildcard 记 null。 */
+function parsePartialVersion(text) {
+  const m = /^(\d+)(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?/.exec(String(text).trim());
+  if (!m) return null;
+  const part = (raw) => (raw === undefined || raw === 'x' || raw === 'X' || raw === '*') ? null : Number(raw);
+  return { major: Number(m[1]), minor: part(m[2]), patch: part(m[3]) };
+}
+
+function cmpTuple(a, b) {
+  for (const key of ['major', 'minor', 'patch']) {
+    if (a[key] !== b[key]) return a[key] < b[key] ? -1 : 1;
+  }
+  return 0;
+}
+
+/** 单个比较符：`^1.2.3` `~1.2` `>=1.2.3` `>1` `<=2` `<3` `=1.2.3` / 裸版本 / `*`。 */
+function satisfiesComparator(target, raw) {
+  const m = /^(>=|<=|>|<|=|\^|~)?\s*(.+)$/.exec(raw);
+  if (!m) return true;
+  const op = m[1] || '=';
+  const p = parsePartialVersion(m[2]);
+  if (!p) return true; // 看不懂的范围不判「不满足」，避免误报需更新
+  const lo = { major: p.major, minor: p.minor ?? 0, patch: p.patch ?? 0 };
+  const cmp = cmpTuple(target, lo);
+  if (op === '>=') return cmp >= 0;
+  if (op === '>') return cmp > 0;
+  if (op === '<=') return cmp <= 0;
+  if (op === '<') return cmp < 0;
+  if (op === '^') {
+    const hi = p.minor === null ? { major: p.major + 1, minor: 0, patch: 0 }
+      : p.major > 0 ? { major: p.major + 1, minor: 0, patch: 0 }
+        : p.minor > 0 ? { major: 0, minor: p.minor + 1, patch: 0 }
+          : { major: 0, minor: 0, patch: (p.patch ?? 0) + 1 };
+    return cmp >= 0 && cmpTuple(target, hi) < 0;
+  }
+  if (op === '~') {
+    const hi = p.minor === null ? { major: p.major + 1, minor: 0, patch: 0 }
+      : { major: p.major, minor: p.minor + 1, patch: 0 };
+    return cmp >= 0 && cmpTuple(target, hi) < 0;
+  }
+  // '=' 或裸版本：写了几段就比几段
+  if (p.minor === null) return target.major === p.major;
+  if (p.patch === null) return target.major === p.major && target.minor === p.minor;
+  return cmp === 0;
+}
+
+/** 极简 semver 范围判断：支持 `a || b`、空格「与」；只覆盖 dsh 的 engines 实际写法。 */
+function satisfiesRange(version, range) {
+  const parsed = parsePartialVersion(String(version).replace(/^v/, ''));
+  if (!parsed) return false;
+  const target = { major: parsed.major, minor: parsed.minor ?? 0, patch: parsed.patch ?? 0 };
+  return String(range).split('||').some((branch) => {
+    const text = branch.trim();
+    if (!text || text === '*' || text === 'x' || text === 'X') return true;
+    return text.split(/\s+/).filter(Boolean).every((raw) => satisfiesComparator(target, raw));
+  });
+}
+
+/** node 组件：当前进程的 node 版本 vs vendor 里 dsh 声明的 engines.node。 */
+function checkNodeRuntime(vendorPkg) {
+  const current = process.version;
+  const required = vendorPkg && vendorPkg.engines && vendorPkg.engines.node
+    ? String(vendorPkg.engines.node)
+    : null;
+  const needsUpdate = Boolean(required && !satisfiesRange(current, required));
+  return { current, required, needsUpdate };
+}
+
+/** kernel/manifest.json 查找顺序：DSH_KERNEL_MANIFEST → DSH_ROOT/kernel → 仓库内 kernel/。 */
+function kernelManifestFile() {
+  const candidates = [
+    process.env.DSH_KERNEL_MANIFEST,
+    path.join(DSH_ROOT, 'kernel', 'manifest.json'),
+    path.join(__dirname, '..', 'kernel', 'manifest.json'),
+  ];
+  for (const file of candidates) if (file && fs.existsSync(file)) return file;
+  return null;
+}
+
+/** dumpsys webviewupdate 里的「包名 → versionName」（只认已装的 Valid package 行）。 */
+function parseWebViewPackages(text) {
+  const packages = new Map();
+  const re = /^\s*Valid package (\S+) \(versionName:\s*([^,)\s]+)/gm;
+  let m;
+  while ((m = re.exec(text)) !== null) packages.set(m[1], m[2]);
+  return packages;
+}
+
+/** dumpsys 里的「Current WebView package (name, version): (pkg, ver)」。 */
+function parseCurrentWebView(text) {
+  const m = /Current WebView package \(name, version\):\s*\(([^,]+),\s*([^)]+)\)/.exec(text);
+  if (!m) return null;
+  return { name: m[1].trim(), version: m[2].trim() };
+}
+
+/** 跑命令收 stdout；失败 / 超时 / 命令不存在都返回 null，绝不抛。 */
+function execCapture(file, args, timeoutMs) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => { if (!settled) { settled = true; resolve(value); } };
     try {
-      const pkg = JSON.parse(fs.readFileSync(path.join(DSH_VENDOR, 'package.json'), 'utf8'));
-      return pkg.version || '';
-    } catch (error) { return ''; }
-  })();
+      const child = execFile(file, args, { timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 1 << 20 },
+        (error, stdout) => finish(error ? null : String(stdout)));
+      child.on('error', () => finish(null));
+    } catch (error) { finish(null); }
+  });
+}
+
+/** kernel 组件：本机已装版本（manifest 里的包名优先）vs manifest 里的最新版本。 */
+async function checkKernelStatus() {
+  const manifest = readJsonQuiet(kernelManifestFile());
+  const latest = manifest && manifest.version ? String(manifest.version) : null;
+  const wanted = manifest && manifest.package ? String(manifest.package) : null;
+  const dump = await execCapture('tsu', ['-c', 'dumpsys webviewupdate'], 5000);
+  let installed = null;
+  if (dump) {
+    const packages = parseWebViewPackages(dump);
+    if (wanted && packages.has(wanted)) installed = packages.get(wanted);
+    else {
+      const currentWebView = parseCurrentWebView(dump);
+      if (currentWebView) installed = currentWebView.version;
+      else if (packages.size === 1) installed = packages.values().next().value;
+    }
+  }
+  const needsUpdate = Boolean(installed && latest && compareVersion(installed, latest) < 0);
+  return { installed, latest, needsUpdate };
+}
+
+async function checkUpdates() {
+  if (process.env.DSH_UPDATE_CHECK === 'off') return null;
+  const stateDir = process.env.DSH_STATE || DSH_ROOT;
+  // DSH_REGISTRY 只为自检/离线镜像留口子，默认仍是官方 registry。
+  const registry = process.env.DSH_REGISTRY || 'https://registry.npmjs.org/@deepseek-ai%2Fdsh';
+  const vendorPkg = readJsonQuiet(path.join(DSH_VENDOR, 'package.json'));
+  const current = (vendorPkg && vendorPkg.version) || '';
+  const node = checkNodeRuntime(vendorPkg);
+  // 内核状态与 registry 并行取，互不阻塞；任一失败都不影响另一个。
+  const kernelStatus = checkKernelStatus();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
-  fetch(registry, { signal: controller.signal })
-    .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
-    .then((doc) => {
-      clearTimeout(timer);
-      const tags = doc['dist-tags'] || {};
-      const versions = Object.keys(doc.versions || {});
-      let max = versions[0] || '';
-      for (const v of versions) if (!max || compareVersion(v, max) > 0) max = v;
-      const needsUpdate = Boolean(current && compareVersion(current, max) < 0);
-      const result = {
-        current: current || null,
-        latest: tags.latest || '',
-        alpha: tags.alpha || '',
-        maxVersion: max,
-        needsUpdate,
-        checkedAt: new Date().toISOString(),
-      };
-      try {
-        fs.mkdirSync(stateDir, { recursive: true });
-        fs.writeFileSync(path.join(stateDir, 'update-check.json'), JSON.stringify(result, null, 2));
-      } catch (error) { /* 写文件失败静默 */ }
-      const suffix = needsUpdate ? `（可更新到 ${max}）` : '';
-      console.log(`[update-check] 当前 ${current || '未知'} / 最新 ${max || '未知'}${suffix}`);
-    })
-    .catch(() => { clearTimeout(timer); /* 超时或网络失败：静默 */ });
+  let doc = null;
+  let error = null;
+  try {
+    const res = await fetch(registry, { signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    doc = await res.json();
+  } catch (fetchError) {
+    error = fetchError && fetchError.name === 'AbortError'
+      ? 'registry 超时（5s）'
+      : `registry 不可用：${fetchError && fetchError.message ? fetchError.message : String(fetchError)}`;
+  } finally {
+    clearTimeout(timer);
+  }
+  const kernel = await kernelStatus;
+  let result;
+  if (doc) {
+    const tags = doc['dist-tags'] || {};
+    const versions = Object.keys(doc.versions || {});
+    let max = versions[0] || '';
+    for (const v of versions) if (!max || compareVersion(v, max) > 0) max = v;
+    result = {
+      current: current || null,
+      latest: tags.latest || '',
+      alpha: tags.alpha || '',
+      maxVersion: max,
+      needsUpdate: Boolean(current && compareVersion(current, max) < 0),
+      node,
+      kernel,
+      error: null,
+      checkedAt: new Date().toISOString(),
+    };
+  } else {
+    // registry 挂掉也照样写文件：三个组件的出口统一，读文件的人不必区分「文件不存在」。
+    result = {
+      current: current || null,
+      latest: null,
+      alpha: null,
+      maxVersion: null,
+      needsUpdate: false,
+      node,
+      kernel,
+      error,
+      checkedAt: new Date().toISOString(),
+    };
+  }
+  try {
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'update-check.json'), JSON.stringify(result, null, 2));
+  } catch (writeError) { /* 写文件失败静默 */ }
+  if (error) {
+    console.warn(`[update-check] ${error}；已写入降级状态`);
+  } else {
+    const suffix = result.needsUpdate ? `（可更新到 ${result.maxVersion}）` : '';
+    console.log(`[update-check] 当前 ${current || '未知'} / 最新 ${result.maxVersion || '未知'}${suffix}`);
+  }
+  console.log(`[update-check] node ${node.current}（要求 ${node.required || '未声明'}${node.needsUpdate ? '，需升级' : ''}）`
+    + ` / kernel ${kernel.installed || '未知'} → ${kernel.latest || '未知'}${kernel.needsUpdate ? '（可更新）' : ''}`);
+  return result;
+}
+
+// 自检模式（server/test/update-check.test.mjs 用；也可 `node server/start.js --update-check-only`）：
+// 只跑一次更新检查、写完 update-check.json 就退出，不启动 dsh 子进程 / 反代 / PTY，也不占端口。
+// 顶层 return 在 CommonJS 模块里合法（Node 把模块代码包在函数里执行）。
+if (process.argv.includes('--update-check-only') || process.env.DSH_UPDATE_CHECK_ONLY === '1') {
+  checkUpdates().then(() => process.exit(0), () => process.exit(0));
+  return;
 }
 void checkUpdates();
 

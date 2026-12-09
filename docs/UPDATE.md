@@ -128,3 +128,110 @@ bash scripts/update-vendor.sh --to 0.2.3-alpha.4 --dry-run --limit 5
   smoke 使用独立端口也不依赖 vendor-current 的实际内容）。
 - 独立版本线包的“最大版本”解析是基于「当前 registry 状态」的启发式；若
   基础包在未来发布了比 dsh 依赖更新的版本，应改为从 dsh 的依赖声明解析精确版本。
+
+---
+
+## update-check.json 字段说明（补齐 node / kernel，2026-12-09）
+
+> 本节由「启动检查补齐 node/kernel 字段」这条线追加，只描述 `server/start.js` 的
+> `checkUpdates()` 写出的状态文件；上面 vendor 更新流程的章节不受影响。
+
+启动检查现在统一从**同一个文件**输出三个更新组件的状态：dsh 本体（vendor）、
+node 运行时、Chromium 内核。任何一个组件读不到都降级成 `null` / `false`，
+**绝不抛错、绝不阻塞启动**；registry 失败时也会写一份降级文件（读文件的人不必
+再区分「文件不存在」和「最新版是空」）。
+
+### 真实样例（本机 2026-12-09 实测，非构造）
+
+```json
+{
+  "current": "0.2.3-alpha.3",
+  "latest": "0.2.2-rc.5",
+  "alpha": "0.2.3-alpha.4",
+  "maxVersion": "0.2.3-alpha.4",
+  "needsUpdate": true,
+  "node": {
+    "current": "v24.11.1",
+    "required": "^24.22.3 || >=26.13.1",
+    "needsUpdate": true
+  },
+  "kernel": {
+    "installed": "125.0.6422.165",
+    "latest": "153.0.8010.37",
+    "needsUpdate": true
+  },
+  "error": null,
+  "checkedAt": "2026-12-09T08:44:46.251Z"
+}
+```
+
+复现命令（只跑一次检查就退出，不启动反代/PTY）：
+
+```bash
+DSH_ROOT=/home/sfghhb/work/dsh-ago DSH_STATE=/tmp/updcheck-real \
+  node server/start.js --update-check-only && cat /tmp/updcheck-real/update-check.json
+```
+
+### 字段口径
+
+| 字段 | 来源 | 降级值 |
+|---|---|---|
+| `current` | `<vendor>/package.json`.version（vendor-current 优先，回退 `vendor/`） | `null` |
+| `latest` / `alpha` | registry `dist-tags.latest` / `dist-tags.alpha` | `null`（原本是 `""`） |
+| `maxVersion` | registry `versions` 里的最大语义化版本（**真正的“最新发布”**，见上文口径说明） | `null` |
+| `needsUpdate` | `compareVersion(current, maxVersion) < 0` | `false` |
+| `node.current` | 当前进程的 `process.version`（就是跑 start.js 的那个 node） | 恒有值 |
+| `node.required` | `<vendor>/package.json`.engines.node，如 `^24.22.3 \|\| >=26.13.1` | `null`（vendor 无 package.json） |
+| `node.needsUpdate` | `!satisfiesRange(node.current, node.required)`；范围解析支持 `a \|\| b`、空格「与」、「`^ ~ >= > <= < =`」、`x/*` 通配 | `false` |
+| `kernel.installed` | `tsu -c "dumpsys webviewupdate"`：manifest 里的包名（`org.cromite.cromite`）**已装则优先取它**，否则取 Current WebView 包 | `null`（无 root / 命令失败 / 超时 5s） |
+| `kernel.latest` | `kernel/manifest.json`.version（查找顺序：`DSH_KERNEL_MANIFEST` → `$DSH_ROOT/kernel/manifest.json` → 仓库内 `kernel/manifest.json`） | `null` |
+| `kernel.needsUpdate` | `compareVersion(installed, latest) < 0` | `false` |
+| `error` | `null` = registry 正常；否则是中文原因（如 `registry 超时（5s）`、`registry 不可用：HTTP 404`） | 字符串 |
+| `checkedAt` | 写入时刻 ISO8601 | 恒有值 |
+
+### registry 失败时的降级样例（5s 超时实测）
+
+```json
+{
+  "current": "0.2.3-alpha.3",
+  "latest": null,
+  "alpha": null,
+  "maxVersion": null,
+  "needsUpdate": false,
+  "node": { "current": "v24.11.1", "required": "^24.22.3 || >=26.13.1", "needsUpdate": true },
+  "kernel": { "installed": "125.0.6422.165", "latest": "153.0.8010.37", "needsUpdate": true },
+  "error": "registry 超时（5s）",
+  "checkedAt": "2026-12-09T08:46:24.330Z"
+}
+```
+
+控制台日志（正常两行 / 降级两行）：
+
+```text
+[update-check] 当前 0.2.3-alpha.3 / 最新 0.2.3-alpha.4（可更新到 0.2.3-alpha.4）
+[update-check] node v24.11.1（要求 ^24.22.3 || >=26.13.1，需升级） / kernel 125.0.6422.165 → 153.0.8010.37（可更新）
+[update-check] registry 超时（5s）；已写入降级状态      # registry 挂掉时第一行换成这行
+```
+
+### 自检
+
+```bash
+# 单测/自检：假 registry + 假 vendor + 假 tsu + 假 manifest 驱动真实 checkUpdates()
+node server/test/update-check.test.mjs        # 47/47 通过，退出码 0（约 6s，含一次 5s 超时场景）
+
+# 回归：现有 server 链路冒烟
+node server/test/smoke.mjs                    # 8/8 通过
+```
+
+`server/test/update-check.test.mjs` 只用 node 内置模块，覆盖：正常三字段齐全、
+registry 超时降级、vendor 缺失（`node.required=null`），另加 manifest 包名优先、
+engines 不满足、tsu 失败、`DSH_UPDATE_CHECK=off` 四个附加场景。
+
+### 测试用的环境变量（仅为自检/离线镜像留口子，默认行为不变）
+
+| 变量 | 作用 |
+|---|---|
+| `DSH_UPDATE_CHECK_ONLY=1`（或 `--update-check-only`） | 只跑一次更新检查、写完 `update-check.json` 就退出，不启动 dsh 子进程/反代/PTY、不占端口 |
+| `DSH_REGISTRY` | 覆盖 registry 地址（默认官方 `https://registry.npmjs.org/@deepseek-ai%2Fdsh`） |
+| `DSH_KERNEL_MANIFEST` | 覆盖 `kernel/manifest.json` 路径 |
+| `DSH_STATE` | 状态文件目录（默认 `$DSH_ROOT`，本机即 `/data/local/tmp/dsh-ago`） |
