@@ -34,6 +34,10 @@ class MainActivity : Activity() {
         RootNodeLauncher.ensure(this)
         ChromiumProvisioner.ensure(this)
 
+        // 权限层：root 静默授权 / 无 root 跳设置页 + 运行时权限
+        PermissionGate.init(this)
+        PermissionGate.requestRuntimePermissions(this)
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             setupActivityView()
         } else {

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DSH AGO</string>
+    <string name="accessibility_service_label">DSH AGO 无障碍服务</string>
+    <string name="accessibility_service_description">用于在需要时自动确认 DSH AGO 相关弹窗；默认不执行任何危险动作，可随时在系统设置中关闭。</string>
+    <string name="floating_channel_name">悬浮终端</string>
+    <string name="floating_channel_desc">悬浮按钮常驻通知（用于前台服务）</string>
+    <string name="floating_button_text">终端</string>
+</resources>

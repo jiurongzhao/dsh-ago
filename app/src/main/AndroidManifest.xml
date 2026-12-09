@@ -2,17 +2,45 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.dshago">
 
+    <!-- 网络（全版本） -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- 存储读：API <30 / 30–32 / 33 / 34+ 均用 READ_EXTERNAL_STORAGE -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <!-- 存储写：同上，全版本声明（API 29 起对公共目录基本失效，旧模型仍用） -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <!-- 全文件访问：API 30+ 才有 MANAGE_EXTERNAL_STORAGE；<30 声明被系统忽略，走旧存储模型 -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+
+    <!-- 通知：API 33+ 才需要运行时申请；<33 声明被忽略，默认已授予 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- 悬浮窗（SYSTEM_ALERT_WINDOW，全版本） -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <!-- 前台服务（全版本） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- 前台服务类型 dataSync 权限：API 34+ 必需；<34 声明被系统忽略（无害） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+
+    <!-- 忽略电池优化（后台不受限，全版本） -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- 探测 Chromium/Shizuku 等包（API 30+ 生效；<30 声明被忽略） -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
+    <!-- 无障碍服务绑定（全版本） -->
+    <uses-permission android:name="android.permission.BIND_ACCESSIBILITY_SERVICE" />
+
+    <!-- 开机自启（全版本） -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:allowBackup="false"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
-        android:label="DSH AGO">
+        android:label="@string/app_name">
 
         <!-- 主容器：ActivityView 嵌入 Chromium，降级 WebView -->
         <activity
@@ -25,5 +53,37 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 无障碍服务：仅声明能力，默认不执行任何危险动作 -->
+        <service
+            android:name=".DshAccessibilityService"
+            android:exported="false"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:label="@string/accessibility_service_label">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!-- 可选悬浮窗（前台服务）。foregroundServiceType 属性自 API 29 起存在，
+             dataSync 值自 API 29 起存在；低版本声明无害。 -->
+        <service
+            android:name=".FloatingTerminalService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- 开机自启：BOOT_COMPLETED → 重新初始化权限 + 启动 Node 守护进程 -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true"
+            android:enabled="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

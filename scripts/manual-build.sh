@@ -12,8 +12,9 @@
 #   - 绝对不要用 Gradle（Cortex 钩子破坏 glibc remove()，File.delete() 恒 false）
 #
 # 流程：
-#   aapt2 link(生成 base.apk + resources.arsc + R.java)
-#     -> javac R.java -> kotlinc 编译 6 个 Kotlin 文件
+#   aapt2 compile（把 res/ 编译成 .flat 资源包）
+#     -> aapt2 link（生成 base.apk + resources.arsc + R.java，-R 带上资源包）
+#     -> javac R.java -> kotlinc 编译全部 Kotlin 文件（classpath 带上已生成的 R.class）
 #     -> d8 转 classes.dex
 #     -> python zipfile 把 classes.dex 塞进 base.apk
 #     -> keytool 生成 keystore -> apksigner 签名 -> apksigner verify
@@ -34,6 +35,7 @@ APP_DIR="$REPO/app"
 MANIFEST="$APP_DIR/src/main/AndroidManifest.xml"
 SRC_DIR="$APP_DIR/src/main/java/com/dshago"
 ASSETS_DIR="$APP_DIR/src/main/assets"
+RES_DIR="$APP_DIR/src/main/res"
 
 ANDROID_JAR="$SDK/platforms/android-34/android.jar"
 BT="$SDK/build-tools/34.0.0"
@@ -45,12 +47,25 @@ echo "==> 清理并创建构建目录: $BUILD_DIR"
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR/gen" "$BUILD_DIR/classes" "$BUILD_DIR/dex"
 
-# 1. aapt2 link：生成 base.apk（编译后的 AndroidManifest + resources.arsc）和 R.java
-echo "==> [1/7] aapt2 link"
+# 1. aapt2 compile：把 res/（values/strings.xml、xml/accessibility_service_config.xml 等）
+#    编译成 .flat 资源包，供 link 使用。无 res 则跳过（保持兼容）。
+echo "==> [1/8] aapt2 compile res"
+RES_FLAT=""
+if [ -d "$RES_DIR" ] && [ -n "$(ls -A "$RES_DIR" 2>/dev/null)" ]; then
+  LD_LIBRARY_PATH="$AAPT2_LD" "$AAPT2" compile --dir "$RES_DIR" -o "$BUILD_DIR/res.zip"
+  # 注意：主资源用「位置参数」传给 link（-R 是 overlay 语义，会报 override 错误）
+  RES_FLAT="$BUILD_DIR/res.zip"
+else
+  echo "（无 res/ 资源，跳过 compile）"
+fi
+
+# 2. aapt2 link：生成 base.apk（编译后的 AndroidManifest + resources.arsc）和 R.java
+echo "==> [2/8] aapt2 link"
 LD_LIBRARY_PATH="$AAPT2_LD" "$AAPT2" link \
   -o "$BUILD_DIR/base.apk" \
   -I "$ANDROID_JAR" \
   --manifest "$MANIFEST" \
+  $RES_FLAT \
   -A "$ASSETS_DIR" \
   --java "$BUILD_DIR/gen" \
   --min-sdk-version 29 \
@@ -58,19 +73,21 @@ LD_LIBRARY_PATH="$AAPT2_LD" "$AAPT2" link \
   --version-code 1 \
   --version-name 0.1.0
 
-# 2. javac 编译 aapt2 生成的 R.java（本工程无自定义资源，R 为空类）
-echo "==> [2/7] javac R.java"
+# 3. javac 编译 aapt2 生成的 R.java（R 含 R.string.* / R.xml.* 等资源 id）
+echo "==> [3/8] javac R.java"
 javac -d "$BUILD_DIR/classes" "$BUILD_DIR/gen/com/dshago/R.java"
 
-# 3. kotlinc 编译 6 个 Kotlin 文件（无 androidx，仅依赖 android.jar）
-echo "==> [3/7] kotlinc"
-"$KOTLINC" -classpath "$ANDROID_JAR" -d "$BUILD_DIR/classes" "$SRC_DIR"/*.kt
+# 4. kotlinc 编译全部 Kotlin 文件（无 androidx，仅依赖 android.jar + 已生成的 R.class）
+#    注意：classpath 必须带上 $BUILD_DIR/classes，否则引用了 R.string.* 的 Kotlin 会
+#    unresolved reference: R。
+echo "==> [4/8] kotlinc"
+"$KOTLINC" -classpath "$ANDROID_JAR:$BUILD_DIR/classes" -d "$BUILD_DIR/classes" "$SRC_DIR"/*.kt
 
-# 4. d8 把所有 .class 转成 classes.dex
+# 5. d8 把所有 .class 转成 classes.dex
 #    注意：d8 不接受目录，也不接受空格拼接成的单个参数，必须逐个 .class 文件传入。
 #    必须把 kotlin-stdlib 也一起 dex 进去，否则运行时抛
 #    NoClassDefFoundError: kotlin.jvm.internal.Intrinsics。
-echo "==> [4/7] d8 -> classes.dex"
+echo "==> [5/8] d8 -> classes.dex"
 CLASS_FILES=()
 while IFS= read -r -d '' f; do
   CLASS_FILES+=("$f")
@@ -81,8 +98,8 @@ done < <(find "$BUILD_DIR/classes" -name '*.class' -print0)
   "$KOTLIN_LIB/kotlin-stdlib-jdk7.jar" \
   "$KOTLIN_LIB/kotlin-stdlib-jdk8.jar"
 
-# 5. 用 python zipfile 把 classes.dex 塞进 base.apk（本机无 zip 命令）
-echo "==> [5/7] 组包：classes.dex -> base.apk"
+# 6. 用 python zipfile 把 classes.dex 塞进 base.apk（本机无 zip 命令）
+echo "==> [6/8] 组包：classes.dex -> base.apk"
 cp "$BUILD_DIR/base.apk" "$BUILD_DIR/unsigned.apk"
 python3 - "$BUILD_DIR/unsigned.apk" "$BUILD_DIR/dex/classes.dex" <<'PY'
 import sys, zipfile
@@ -92,8 +109,8 @@ with zipfile.ZipFile(apk, 'a', compression=zipfile.ZIP_DEFLATED) as z:
 print('added classes.dex ->', apk)
 PY
 
-# 6. keytool 生成签名用的 keystore（已存在则复用，保证可覆盖安装）
-echo "==> [6/7] keytool 生成 keystore"
+# 7. keytool 生成签名用的 keystore（已存在则复用，保证可覆盖安装）
+echo "==> [7/8] keytool 生成 keystore"
 if [ ! -f "$KEYSTORE" ]; then
   keytool -genkeypair -v \
     -keystore "$KEYSTORE" \
@@ -105,8 +122,8 @@ else
   echo "复用已存在的 keystore: $KEYSTORE"
 fi
 
-# 7. apksigner 签名 + 校验
-echo "==> [7/7] apksigner 签名 + verify"
+# 8. apksigner 签名 + 校验
+echo "==> [8/8] apksigner 签名 + verify"
 "$BT/apksigner" sign \
   --ks "$KEYSTORE" \
   --ks-key-alias "$KS_ALIAS" \

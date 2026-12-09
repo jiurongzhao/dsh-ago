@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  无障碍服务配置：仅声明「可读取窗口内容 + 上报 view id」的能力，
+  供上层在需要时自动确认弹窗。默认 onAccessibilityEvent 为空实现，
+  不自动点击、不自动授权，安全。
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/accessibility_service_description"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault|flagReportViewIds"
+    android:notificationTimeout="100"
+    android:canRetrieveWindowContent="true" />
