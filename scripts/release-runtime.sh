@@ -6,6 +6,8 @@
 #   1. 把当前仓库的 runtime（node + server/ + vendor-current/ + 兜底脚本）打成单个
 #      runtime-<ver>.tar.gz（tar 保留路径/权限/软链/点文件，与首启解压用的
 #      app/src/main/assets/runtime.tar.gz 同构）
+#      也必须带上 plugin/dshago-updates/（官方设置页更新入口）与 node_modules/@dshago/ 包名副本，
+#      否则 App 内更新后设置页的更新入口会消失。
 #   2. 真实计算 size 与 sha256（sha256sum）
 #   3. 生成/更新 runtime/manifest.json（App 侧 RuntimeUpdater.check() 拉取的那份清单），
 #      写完立刻用 tar.gz 实际值反查一遍，不一致直接非零退出
@@ -204,6 +206,8 @@ SERVER_SRC="$REPO/server"
 [ -f "$SERVER_SRC/start.js" ]  || die "缺 $SERVER_SRC/start.js"
 VENDOR_SRC="$(readlink -f "$REPO/vendor-current")"
 [ -d "$VENDOR_SRC" ]           || die "vendor-current 解析失败：$VENDOR_SRC"
+PLUGIN_SRC="$REPO/plugin/dshago-updates"
+[ -d "$PLUGIN_SRC" ]           || die "缺 $PLUGIN_SRC（官方设置页更新入口插件）"
 KEYFILE="$VENDOR_SRC/node_modules/@deepseek-ai/dsh/lib/bin.js"
 [ -f "$KEYFILE" ]              || die "vendor 内缺关键文件：$KEYFILE（App 侧会用同一条路径做切换前校验）"
 
@@ -254,6 +258,11 @@ build_stage() {
   done
   # 顶层 vendor-current 在仓库里是软链，这里解析后 cp -a（内部 .bin 软链原样保留）
   cp -a "$VENDOR_SRC" "$STAGE/vendor-current"
+  # 官方设置页「版本与更新」入口：plugin/ 供 start.js 的 --patch 使用；
+  # node_modules/@dshago/ 让 patch 里的包名在 profile 祖先链上解析得到。
+  mkdir -p "$STAGE/plugin" "$STAGE/node_modules/@dshago"
+  cp -a "$PLUGIN_SRC" "$STAGE/plugin/dshago-updates"
+  cp -a "$PLUGIN_SRC" "$STAGE/node_modules/@dshago/dshago-updates"
   if [ -f "$BOOT_SRC" ]; then cp -a "$BOOT_SRC" "$STAGE/container-bootstrap.sh"; fi
   mkdir -p "$STAGE/scripts"
   if [ -f "$RUNNER_SRC" ]; then cp -a "$RUNNER_SRC" "$STAGE/scripts/container-run.sh"; fi
@@ -263,7 +272,7 @@ build_stage() {
 
 pack_tarball() {
   local out="$1"
-  local entries=(server vendor-current)
+  local entries=(server vendor-current plugin node_modules)
   [ -e "$STAGE/node" ] && entries=(node "${entries[@]}")
   [ -e "$STAGE/container-bootstrap.sh" ] && entries+=(container-bootstrap.sh)
   entries+=(scripts)
@@ -335,6 +344,8 @@ write_manifest() { # write_manifest <url>
     "server/start.js",
     "server/node_modules",
     "vendor-current/node_modules/@deepseek-ai/dsh/lib/bin.js",
+    "plugin/dshago-updates/cordis.patch.yml",
+    "node_modules/@dshago/dshago-updates/index.js",
     "container-bootstrap.sh",
     "scripts/container-run.sh"
   ],

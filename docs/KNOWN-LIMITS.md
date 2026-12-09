@@ -429,3 +429,14 @@ App 内的内核更新入口（`KernelActivity`，2026-12-09 新增）另外还�
   脚本里下载到容器路径一律用 shell 重定向 `>`。
 - `raw.githubusercontent.com` 在本机不可达（curl 退出码 1）；GitHub release 直连超时。
   可靠镜像实测：`ghfast.top` ≈0.85–1.4 MB/s；`gh-proxy.com` ≈90 KB/s；`gh-proxy.net` 返回 195B 错误页。
+
+### 12.8 官方设置页更新入口的信任边界（2026-12-10）
+
+- 插件通过 `GET /__dshago/bridge.json`（8080 反代）拿到 `{port, token}`，再带 `X-DSHAGO-TOKEN` 调 App 内控制服务
+  `127.0.0.1:<port>/{status,check,apply}`。**任何能访问 8080 的本机进程也能拿到这个 token**，从而触发
+  「检查/更新运行环境与内核」并让 node 重启——与第 12.2 节「8080 就是已认证通道」是同一信任级，没有额外变弱，
+  但也没有额外的 App 私有凭证保护。
+- `--dshago` 控制服务只绑 127.0.0.1、token 每次 App 进程启动轮换、校验用常量时间比较；
+  bridge 文件权限 600，但仍对同 uid 的组件可读。
+- 插件是 runtime 的一部分：runtime 更新必须把 `plugin/dshago-updates/` 一起带上（pack/release-runtime 已处理）；
+  如果用手写 tar 更新而漏掉插件，更新后设置页入口会消失（页面本身仍可用）。

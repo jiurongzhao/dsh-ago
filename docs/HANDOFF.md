@@ -58,6 +58,7 @@ Android APK（com.dshago）
 | **内核 `--apply`（首次跑通）** | 323,809,949 B / 292MB 段 **218.5s（1.37 MB/s）** / sha256 通过 / `pm install Success` / 153.0.8010.37 | `docs/KERNEL-UPDATE.md` 实测记录 |
 | **App 内更新 e2e** | apply **25,900 ms**（331MB 本地源）/ 成功切换 alpha.5 / 8080=200 | `docs/RUNTIME-UPDATE.md` 真机记录 |
 | **App 内内核更新（点击）** | 检查 6ms；force 重装 **5,711 ms**（308.8MB 本地源）；坏 sha **3,277 ms** 拒绝、版本不变 | `docs/KERNEL-UPDATE.md` §7 |
+| **官方设置页更新入口** | 官方「设置→版本与更新」里一行「DSH AGO（Android）」：检查→更新→已是最新全链路；首启 6015ms（含插件）；update 316MB 本地源 | `docs/RUNTIME-UPDATE.md` §10 |
 | 更新失败路径 | sha256 不一致 **2.1s** 拒绝；runtime 不切换、服务不断 | 同上 |
 | 反代（无 cookie） | **200 / 0 重定向**；WS `/api/remote.mux` → **101** | `docs/RUNTIME-UPDATE.md`、`KNOWN-LIMITS` 12.2 |
 | 嵌入式内核 | `dumpsys display` 见 `Display 16`；截图显示 DSH UI | `docs/KERNEL-UPDATE.md` §5 |
@@ -134,6 +135,17 @@ docs/                   全部文档（见下）
 > **更新触发规则（用户定调）**：App 只在用户点一下（快捷方式/更新页「开始更新」）时才下载安装；
 > 没有任何后台/定时自动更新。官方上游发版后，维护者手动跑 `scripts/follow-upstream.sh --apply`
 > 重建 Android 兼容 runtime 并刷新清单，用户再点一次完成升级。
+
+### 5.1 官方设置页「版本与更新」入口（插件随 runtime 交付）
+
+- 插件源码 `plugin/dshago-updates/`（`package.json` 的 `dsh.bundle.patch` + `dsh.client`，`client.js` 注册进官方
+  `settings.general.group.updates.item`，id=`dshago-android`）。
+- 打包：`scripts/pack-runtime.sh`（APK 内置 assets）与 `scripts/release-runtime.sh`（App 内更新）都把插件放进 runtime 的
+  `plugin/dshago-updates/`，并在 runtime 根 `node_modules/@dshago/dshago-updates/` 放一份包名副本 —— runtime 以
+  `DSH_HOME=<root>/.dsh` 启动，profile 目录（`<root>/.dsh/profiles/web`）的祖先链包含 `<root>`，patch 里的包名才解析得到。
+- 加载：`server/start.js` 发现 `<DSH_ROOT>/plugin/dshago-updates/cordis.patch.yml` 存在时，spawn `dsh` 时在 profile 名
+  之前追加 `--patch <绝对路径>`（`--patch` 是启动器 flag；写成 `web --port ... --patch` 会被 web 应用当成未知选项）。
+- 验证：首页 `__DSH_BOOT__` 的 entries 含 `@dshago/dshago-updates`，`/plugins/??@dshago/dshago-updates/client.js&rev=...` 返回 200。
 
 ---
 

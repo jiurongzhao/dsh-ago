@@ -332,9 +332,19 @@ if (process.argv.includes('--update-check-only') || process.env.DSH_UPDATE_CHECK
 void checkUpdates();
 
 // 启动 DSH Web 服务，仅监听本机回环地址。
+// 官方设置页「版本与更新」入口插件随 runtime 交付：存在 plugin/dshago-updates/cordis.patch.yml
+// 时用启动器的 --patch 叠加它。--patch 必须放在 profile 名之前 —— 启动器把首个未知参数之后的
+// token 原样交给 web 应用，`web --port ... --patch` 会被 web 当成未知选项报错。
+const PLUGIN_PATCH = path.join(DSH_ROOT, 'plugin', 'dshago-updates', 'cordis.patch.yml');
+const dshArgs = [path.join(DSH_VENDOR, 'lib', 'bin.js'), '--profile', 'web'];
+if (fs.existsSync(PLUGIN_PATCH)) {
+  dshArgs.push('--patch', PLUGIN_PATCH);
+  console.log(`[start] 更新入口插件已启用（--patch ${PLUGIN_PATCH}）`);
+}
+dshArgs.push('--port', String(DSH_PORT), '--host', '127.0.0.1', '--no-open');
 dshChild = spawn(
   process.execPath,
-  [path.join(DSH_VENDOR, 'lib', 'bin.js'), 'web', '--port', String(DSH_PORT), '--host', '127.0.0.1', '--no-open'],
+  dshArgs,
   { cwd: DSH_VENDOR, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] },
 );
 
@@ -606,6 +616,64 @@ proxy.on('error', (error, req, res) => {
   }
 });
 
+// ------------------------------------------------- App 更新控制服务 bridge（只读）
+// App 进程内另有一个「更新控制服务」（127.0.0.1 + token 鉴权，见 UpdateControlServer.kt），
+// 它把 {port, token} 写到 ${DSH_STATE:-/data/local/tmp/dsh-ago}/dshago-bridge.json。
+// 设置页插件需要它才能调 App 内的检查/更新接口，但页面只能访问本反代的 8080，
+// 所以这里加一个只读反代路由：文件存在且合法 → 200 原样返回；否则 503（页面显示「未就绪」）。
+// 注意：token 只在响应体里给页面，绝不打印到日志。
+const BRIDGE_FILE_NAME = 'dshago-bridge.json';
+const BRIDGE_ROUTE = '/__dshago/bridge.json';
+
+/** 读 App 写的 bridge 文件并校验；合法返回 {port, token}，否则 null。 */
+function readBridgeFile() {
+  const stateDir = process.env.DSH_STATE || DSH_ROOT;
+  let doc = null;
+  try {
+    doc = JSON.parse(fs.readFileSync(path.join(stateDir, BRIDGE_FILE_NAME), 'utf8'));
+  } catch (error) {
+    return null;
+  }
+  if (!doc || typeof doc !== 'object') return null;
+  const port = doc.port;
+  const token = doc.token;
+  const portOk = Number.isInteger(port) && port > 0 && port < 65536;
+  const tokenOk = typeof token === 'string' && /^[0-9a-f]{16,128}$/i.test(token);
+  if (!portOk || !tokenOk) return null;
+  return { port, token };
+}
+
+/** GET /__dshago/bridge.json：200 {port,token} / 503 {ok:false,error}；都带 no-store。 */
+function serveBridgeJson(req, res) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Allow: 'GET, HEAD',
+    });
+    res.end(JSON.stringify({ ok: false, error: 'method not allowed' }));
+    return;
+  }
+  const bridge = readBridgeFile();
+  if (!bridge) {
+    const body = JSON.stringify({ ok: false, error: 'control server not ready' });
+    res.writeHead(503, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': Buffer.byteLength(body),
+      'Cache-Control': 'no-store',
+    });
+    res.end(body);
+    return;
+  }
+  const body = JSON.stringify(bridge);
+  res.writeHead(200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
 proxyServer = http.createServer((req, res) => {
   let url;
   try {
@@ -613,6 +681,12 @@ proxyServer = http.createServer((req, res) => {
   } catch (error) {
     res.writeHead(400);
     res.end('Bad Request');
+    return;
+  }
+  // App 更新控制服务的 bridge 信息：必须在等待 dsh token 之前返回 —— 页面可能在 dsh 子进程
+  // 还没起来时就要展示更新入口，这条路由不依赖上游、也不碰 cookie 逻辑。
+  if (url.pathname === BRIDGE_ROUTE) {
+    serveBridgeJson(req, res);
     return;
   }
   // cleanUrl：不含 token 的原始路径，供内部重试使用。

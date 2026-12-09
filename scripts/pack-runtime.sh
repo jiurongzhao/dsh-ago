@@ -22,6 +22,9 @@
 #   server/                 ← start.js、package.json、node_modules（含 http-proxy/node-pty/ws）
 #                             （panel.js 与 static/ 已于 2026-12-09 删除：终端改用 dsh 官方内置插件）
 #   vendor-current/         ← node_modules + deepseek-ai + package.json + package-lock.json + tree.json
+#   plugin/dshago-updates/  ← 官方设置页「版本与更新」入口插件（client 插件，见 docs/HANDOFF.md §5.1）
+#   node_modules/@dshago/dshago-updates/ ← 同一插件的包名副本：runtime 以 DSH_HOME=<root>/.dsh 启动，
+#                             profile 目录的祖先链包含 <root>/node_modules，patch 里的包名才解析得到
 #   container-bootstrap.sh  ← 无 root 容器兜底脚本（复制自 scripts/container-bootstrap.sh）
 #   scripts/container-run.sh← 兜底脚本依赖
 #
@@ -146,6 +149,9 @@ SERVER_SRC="$REPO/server"
 VENDOR_SRC="$(resolve "$REPO/vendor-current")"
 BOOT_SRC="$REPO/scripts/container-bootstrap.sh"
 RUNNER_SRC="$REPO/scripts/container-run.sh"
+PLUGIN_SRC="$REPO/plugin/dshago-updates"
+
+[ -d "$PLUGIN_SRC" ] || { echo "错误：缺 $PLUGIN_SRC（官方设置页更新入口插件）" >&2; exit 1; }
 
 NODE_BYTES=$(dir_bytes "$NODE_SRC")
 if [ "$BIONIC_LAYOUT" = 1 ]; then
@@ -161,7 +167,8 @@ SERVER_BYTES=$(( $(dir_bytes "$SERVER_SRC/start.js") \
 VENDOR_BYTES=$(dir_bytes "$VENDOR_SRC")
 BOOT_BYTES=$(dir_bytes "$BOOT_SRC")
 RUNNER_BYTES=$(dir_bytes "$RUNNER_SRC")
-TOTAL_BYTES=$((NODE_BYTES + LIB_BYTES + ETC_BYTES + SERVER_BYTES + VENDOR_BYTES + BOOT_BYTES + RUNNER_BYTES))
+PLUGIN_BYTES=$(dir_bytes "$PLUGIN_SRC")
+TOTAL_BYTES=$((NODE_BYTES + LIB_BYTES + ETC_BYTES + SERVER_BYTES + VENDOR_BYTES + BOOT_BYTES + RUNNER_BYTES + PLUGIN_BYTES * 2))
 
 echo "=== dsh-ago runtime 体积（全量，不缩水）==="
 echo "node           : $(human "$NODE_BYTES")  ($NODE_SRC)"
@@ -171,6 +178,7 @@ if [ "$BIONIC_LAYOUT" = 1 ]; then
 fi
 echo "server         : $(human "$SERVER_BYTES")  (start.js + node_modules)"
 echo "vendor-current : $(human "$VENDOR_BYTES")  (node_modules + deepseek-ai 审计树，全保留)"
+echo "plugin         : $(human $((PLUGIN_BYTES * 2)))  (plugin/dshago-updates + node_modules/@dshago 包名副本)"
 echo "兜底脚本       : $(human $((BOOT_BYTES + RUNNER_BYTES)))"
 echo "----------------------------------------"
 echo "runtime 原始体积 : $(human "$TOTAL_BYTES")"
@@ -208,6 +216,16 @@ build_stage() {
   echo "==> 复制 vendor-current/（解析顶层软链，内部 .bin 软链与点文件全保留）"
   cp -a "$VENDOR_SRC" "$STAGE/vendor-current"
 
+  # 官方设置页「版本与更新」入口：client 插件随 runtime 交付。
+  #   plugin/                       → start.js 用它作为 --patch 叠加（cordis.patch.yml 就在包目录里）
+  #   node_modules/@dshago/<name>   → patch 行写的是包名；runtime 以 DSH_HOME=<root>/.dsh 启动，
+  #                                   profile 目录（<root>/.dsh/profiles/web）的祖先链包含 <root>，
+  #                                   所以 Node 的祖先 node_modules 查找能命中这一份。
+  echo "==> 复制 plugin/dshago-updates/（官方设置页更新入口，client 插件）"
+  mkdir -p "$STAGE/plugin" "$STAGE/node_modules/@dshago"
+  cp -a "$PLUGIN_SRC" "$STAGE/plugin/dshago-updates"
+  cp -a "$PLUGIN_SRC" "$STAGE/node_modules/@dshago/dshago-updates"
+
   echo "==> 复制容器兜底脚本"
   cp -a "$BOOT_SRC" "$STAGE/container-bootstrap.sh"
   mkdir -p "$STAGE/scripts"
@@ -234,6 +252,8 @@ pack_tarball() {
     [ -e "$STAGE/node" ] && entries+=(node)
   fi
   entries+=(server vendor-current container-bootstrap.sh scripts)
+  [ -e "$STAGE/plugin" ] && entries+=(plugin)
+  [ -e "$STAGE/node_modules" ] && entries+=(node_modules)
   if [ "$ZSTD" = 1 ]; then
     # zstd CLI 多线程打包（-T0）；实测对 1.15GB 输入仍只产出一个 zstd 帧
     # （window 2–4 MiB），因此 App 侧普通流式解码器（zstd-jni ZstdInputStream）
@@ -256,6 +276,7 @@ tar_stats() {
   links=$(tar "${TAR_OPTS[@]}" -tvf "$t" | awk '$1 ~ /^l/ {c++} END {print c+0}')
   echo "   总条目     : $total（文件 $files / 目录 $dirs / 软链 $links）"
   echo "   压缩后体积 : $(human "$(stat -c %s "$t")") $( [ "$ZSTD" = 1 ] && echo '(zstd)' || echo '(gzip)' )"
+  echo "   更新入口插件条目 : $(tar "${TAR_OPTS[@]}" -tf "$t" | grep -cE '^(plugin/dshago-updates|node_modules/@dshago/dshago-updates)/' || true)"
 }
 
 # ---------------------------------------------------------------- 松散模式（旧行为）
@@ -281,6 +302,9 @@ do_loose() {
     cp -aL "$SERVER_SRC/$entry" "$LOOSE_DIR/server/$entry"
   done
   cp -aL "$VENDOR_SRC" "$LOOSE_DIR/vendor-current"
+  mkdir -p "$LOOSE_DIR/plugin" "$LOOSE_DIR/node_modules/@dshago"
+  cp -aL "$PLUGIN_SRC" "$LOOSE_DIR/plugin/dshago-updates"
+  cp -aL "$PLUGIN_SRC" "$LOOSE_DIR/node_modules/@dshago/dshago-updates"
   cp -a "$BOOT_SRC" "$LOOSE_DIR/container-bootstrap.sh"
   mkdir -p "$LOOSE_DIR/scripts"
   cp -a "$RUNNER_SRC" "$LOOSE_DIR/scripts/container-run.sh"

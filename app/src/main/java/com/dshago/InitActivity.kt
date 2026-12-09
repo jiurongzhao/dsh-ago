@@ -45,6 +45,10 @@ class InitActivity : Activity() {
         // 权限申请统一交给就绪后的 MainActivity（RootBootstrap.init 已含存储读写的 root 静默授予）。
         RootBootstrap.init(this)
 
+        // 本机更新控制服务（127.0.0.1 + token，供设置页插件检查/更新运行环境与内核）。
+        // 幂等，内部自己 catch，失败只记日志，绝不能影响启动流程。
+        runCatching { UpdateControlServer.start(this) }
+
         setContentView(buildUi())
 
         // 秒开：后台线程做 50ms 轻量探测 8080。

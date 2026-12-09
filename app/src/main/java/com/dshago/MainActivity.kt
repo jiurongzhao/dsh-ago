@@ -33,6 +33,10 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         val t0 = SystemClock.elapsedRealtime()
 
+        // 本机更新控制服务（127.0.0.1 + token，供设置页插件检查/更新运行环境与内核）。
+        // 放在最前面：不影响首帧；幂等，内部自己 catch，失败只记日志。
+        runCatching { UpdateControlServer.start(this) }
+
         // 秒开：先起渲染容器（WebView/ActivityView 提前创建 + loadUrl），
         // 权限/服务初始化延后异步执行，不阻塞首帧。
         // 关键：内置 Chromium 未安装时直接走 WebView，避免 ActivityView 3s 降级黑屏等待。

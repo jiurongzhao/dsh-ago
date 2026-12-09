@@ -496,3 +496,41 @@ dsh package.json         "version": "0.2.3-alpha.5"
   端到端只能这样触发），需要显式 `am start`，不属于用户常规路径；它也不会被任何后台组件调用。
 - 维护侧的「跟随官方上游」也是手动命令：`bash scripts/follow-upstream.sh --apply`
   （`--check` 只读版本，`--apply` 才更新 vendor + 重建资产 + 刷新 App 内更新清单）。
+
+---
+
+## 10. 官方设置页更新入口（2026-12-10 实测，插件 + 控制服务）
+
+**形态**：官方「设置 → 通用设置 → **版本与更新**」区块里多一行「DSH AGO（Android）」，
+一个按钮：`检查更新 → 更新 → 更新中… → 已是最新`；外观与官方行一致（官方行 CSS + 官方 Button + 主题变量），
+下方官方「当前版本」行不变。**只有用户点一下才检查/更新，插件挂载只读状态、绝不自动 POST。**
+
+**实现链路**（本轮新增）：
+
+```
+plugin/dshago-updates/            DSH client 插件（注册 settings.general.group.updates.item，order 50）
+  └─ 随 runtime 打包（pack-runtime / release-runtime），start.js 用 --patch 加载
+页面 fetch /__dshago/bridge.json  → 8080 反代读 App 写的 {port,token}
+页面 fetch 127.0.0.1:<port>/{status,check,apply} + X-DSHAGO-TOKEN（CORS 允许 8080）
+  └─ App 内 UpdateControlServer（ServerSocket，token，复用 RuntimeUpdater/KernelUpdater）
+```
+
+**验收结果（真机 + 容器 headless Chromium 点真实设置页）**：
+
+| 项 | 实测 |
+|---|---|
+| 新 APK | **261,710,741 B**，sha256 `45b506b4…0ee201e6`；assets `runtime.tar.zst` 260,888,400 B（含插件 9 条 plugin/ 条目） |
+| 首启（pm clear 后） | 解压 **6015 ms（zstd，71,452 条目）**；8080=200；boot roster 含 `@dshago/dshago-updates` |
+| bridge | `GET /__dshago/bridge.json` → 200 `{"port":18091,...}`；控制服务 `/status` 200；无 token → **401**；OPTIONS → 200 + CORS；`POST /check` → **202** |
+| 设置页行（初始） | `DSH AGO（Android）｜运行环境 0.2.3-alpha.4 · 内核 153.0.8010.37｜[检查更新]` |
+| 点「检查更新」 | 行内 `检查完成 · 100%`；控制服务 `runtimeUpdateAvailable=true`、`kernelUpdateAvailable=false`；按钮变 `更新` |
+| 点「更新」 | 行内进度：下载 316.17 MB（本机源）→ 解压 71,453 条目 → 原子切换 → 重启 node → 健康检查通过；控制服务最终 `{"runtime":"0.2.3-alpha.5","stage":"更新完成","busy":false,"error":null}`；设备 `runtime.version=0.2.3-alpha.5`、软链切换、8080=200 |
+| 更新后 | 新 runtime 里插件仍在（`[start] 更新入口插件已启用（--patch …runtime-0.2.3-alpha.5/plugin/…）`）；页面需刷新（node 重启会断开 WS） |
+| 刷新后检查 | 行内 `已是最新`；版本显示 `运行环境 0.2.3-alpha.5` |
+| 内核 | `kernelUpdateAvailable=false`（已装 153.0.8010.37 = 清单），行内不安装；内核安装成功/失败链路此前用 KernelActivity 同逻辑实测（**5,711 ms / 3,277 ms**） |
+
+截图（临时，未入库）：`/tmp/final-row-1.png`（初始）、`/tmp/real-row-3-progress.png`（更新中）、
+`/tmp/final-row-2.png`（已是最新）。
+
+**限制**：bridge 文件经 8080 对任何本机进程可见（与 8080 已认证通道同信任级，见 KNOWN-LIMITS 12.8）；
+插件必须随 runtime 一起发布，手写 runtime 漏掉 `plugin/` 会让入口消失；官方 updater 那个 desktop 按钮本身仍不可用（web profile 没有 desktop carrier）。
