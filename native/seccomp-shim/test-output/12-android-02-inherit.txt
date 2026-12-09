@@ -1,0 +1,19 @@
+== android-02: filter inheritance across fork + execve (bionic node) ==
+bionic node binary: /data/data/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/server/prebuilt/bionic-node/bin/node
+linker:             /system/bin/linker64
+parent before:      Seccomp:	0
+installed: path=prctl rules=ptrace,mount,renameat,renameat2 mode=2
+parent after:       Seccomp:	2
+[parent] fs.renameSync -> {"code":"EACCES","errno":-13,"message":"EACCES: permission denied, rename '/data/local/tmp/seccomp-shim-parent-a' -> '/data/local/tmp/seccomp-shim-parent-b'"}
+
+[parent] spawn bionic node child (execve 未被 deny):
+  status=0 signal=null error=null
+  | [child pid=14044] /proc/self/status: NoNewPrivs:	1 | Seccomp:	2 | Seccomp_filters:	1
+  | [child] getSeccompStatus: {"viaLibc":{"path":"prctl","seccompMode":2,"seccompModeName":"filter","noNewPrivs":1},"viaRaw":{"path":"raw-svc","seccompMode":2,"seccompModeName":"filter","noNewPrivs":1},"seccompMode":2,"seccompModeName":"filter","rawPrctlSupported":true}
+  | [child] fs.renameSync -> {"code":"EACCES","errno":-13,"syscall":"rename","message":"EACCES: permission denied, rename '/data/local/tmp/seccomp-shim-child-a' -> '/data/local/tmp/seccomp-shim-child-b'"}
+  | [child] VERDICT seccomp_mode=2 rename_blocked=true
+
+== 结论 ==
+  parent rename blocked: true
+  child spawn ok:        true
+[exit=0]

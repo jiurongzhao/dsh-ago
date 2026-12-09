@@ -1,0 +1,13 @@
+dladdr(prctl) -> /data/user/0/org.cortex.terminal/files/cortex/usr/lib/libcortex-hook.so | symbol=prctl | base=0x7624d64000
+kernel truth before: RAW PR_GET_SECCOMP=0 RAW PR_GET_NO_NEW_PRIVS=0
+A1 glibc prctl(PR_SET_NO_NEW_PRIVS,1) -> 0 errno=0(Success)
+A2 kernel 侧真实 no_new_privs = 0  <- 若为 0 则 glibc 路径没有真正生效
+A3 glibc prctl(PR_SET_SECCOMP,FILTER) -> -1 errno=22(Invalid argument)
+A4 kernel 侧真实 seccomp mode = 0  <- 若为 0 则 glibc 路径没有真正生效
+B1 raw  prctl(PR_SET_NO_NEW_PRIVS,1) -> 0
+B2 raw  prctl(PR_SET_SECCOMP,FILTER) -> 0  <-- INSTALLED
+B3 kernel 侧真实 seccomp mode = 2
+B4 NoNewPrivs:	1
+B4 Seccomp:	2
+B4 Seccomp_filters:	1
+[exit=0]

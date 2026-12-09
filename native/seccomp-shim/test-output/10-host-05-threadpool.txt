@@ -1,0 +1,25 @@
+== host-05: per-thread 语义 vs node libuv threadpool ==
+
+--- scenario: after-pool ---
+  status=0 signal=null error=null
+  | [after-pool pid=14002] 已在装 filter 之前用过一次异步 fs（threadpool 线程已存在）
+  | [after-pool pid=14002] filter installed path=raw-svc mode=2
+  | [after-pool pid=14002] sync   fs.renameSync (主线程)      -> {"code":"EACCES","errno":-13}
+  | [after-pool pid=14002] async  fs.promises.rename (线程池) -> null
+  | [after-pool pid=14002] 进程线程数 = 11
+  | [after-pool pid=14002] VERDICT mode=after-pool sync_blocked=true async_blocked=null
+
+--- scenario: before-pool ---
+  status=0 signal=null error=null
+  | [before-pool pid=14013] 装 filter 之前不使用任何异步 fs
+  | [before-pool pid=14013] filter installed path=raw-svc mode=2
+  | [before-pool pid=14013] sync   fs.renameSync (主线程)      -> {"code":"EACCES","errno":-13}
+  | [before-pool pid=14013] async  fs.promises.rename (线程池) -> {"code":"EACCES","errno":-13}
+  | [before-pool pid=14013] 进程线程数 = 11
+  | [before-pool pid=14013] VERDICT mode=before-pool sync_blocked=true async_blocked=true
+
+说明: seccomp filter 是 per-thread 的（内核 current->seccomp.filter）；
+      能同步到全进程的只有 seccomp(2) + SECCOMP_FILTER_FLAG_TSYNC，
+      而本机内核 seccomp(2) 返回 ENOSYS，所以本 addon 走 prctl 时覆盖不到
+      「装 filter 之前就已经存在的」线程。fork/clone 出来的新线程/子进程会继承。
+[exit=0]

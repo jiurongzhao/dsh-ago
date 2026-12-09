@@ -1,0 +1,25 @@
+== host-03: unknown syscall names + killOnViolation ==
+syscallNumberFor('rename')   = undefined   (arm64 无此 syscall)
+syscallNumberFor('renameat') = 38
+syscallNumberFor('execve')   = 221
+known syscall table size      = 65
+
+[A] denySyscalls 含未知名字，默认 onUnknownSyscall="error":
+  threw (预期): installSeccomp(options): unknown syscall name(s) for this arch: rename (pass onUnknownSyscall: "ignore" to skip them)
+  status after throw: NoNewPrivs:	0 | Seccomp:	0   <- 失败时不应装进任何过滤器
+
+[B] onUnknownSyscall="ignore"（全部未知 → 应报 no known syscall names）:
+  threw (预期): installSeccomp(options): no known syscall names in denySyscalls
+
+[B2] onUnknownSyscall="ignore" + 一条合法名字 → 应成功，并把未知名字列出来:
+  ok: rules=ptrace unknown=["rename"] mode=2
+
+[C] killOnViolation:true —— 子进程故意触发被 deny 的 syscall:
+  status=null signal=SIGSYS error=null
+  | [child pid=13970] installed killOnViolation action=SECCOMP_RET_KILL_PROCESS mode=2
+  | [child] 现在故意触发 renameat2（会被 KILL_PROCESS，之后不会再有输出）
+
+== 结论 ==
+  A/B 默认报错语义生效:   true
+  C 子进程被 SIGSYS 杀死: true (signal=SIGSYS)
+[exit=0]

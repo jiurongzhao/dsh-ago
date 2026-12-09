@@ -1,0 +1,12 @@
+uname: Linux 5.10.134-260116-c46a46c2d aarch64
+node: v26.14.0 (arm64)
+gcc:  gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+clang: Ubuntu clang version 21.1.8 (6ubuntu1)
+LD_PRELOAD=/data/user/0/org.cortex.terminal/files/cortex/usr/lib/libcortex-hook.so
+--- /proc/self/status（bash 进程）---
+NoNewPrivs:	0
+Seccomp:	0
+Seccomp_filters:	0
+--- kernel seccomp actions ---
+kill_process kill_thread trap errno user_notif trace log allow
+[exit=0]

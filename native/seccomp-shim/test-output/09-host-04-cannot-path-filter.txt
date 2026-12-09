@@ -1,0 +1,15 @@
+== host-04: 静态 seccomp filter 无法按路径过滤（实测） ==
+  child status=0 signal=null error=null
+  | [child] 准备就绪: allowlisted=/tmp/seccomp-shim-allowed.txt blacklisted=/etc/hostname
+  | [child] 安装前 open allowlisted -> ok=true
+  | [child] arch 上存在的: openat=56, openat2=437；不存在的: open
+  | [child] installed rules=openat(56),openat2(437) (过滤器里只有数字, 没有路径)
+  | [child] ALLOWLISTED /tmp/seccomp-shim-allowed.txt -> {"ok":false,"code":"EACCES","errno":-13,"message":"EACCES: permission denied, open '/tmp/seccomp-shim-allowed.txt'"}
+  | [child] BLACKLISTED /etc/hostname -> {"ok":false,"code":"EACCES","errno":-13,"message":"EACCES: permission denied, open '/etc/hostname'"}
+  | [child] VERDICT 两者被同等对待 = true (code_allow=EACCES code_black=EACCES)
+
+说明: BPF 校验器只允许 BPF_LD|BPF_W|BPF_ABS 读 struct seccomp_data
+      (nr / arch / args[] 的数值)，任何解引用用户指针的指令都会被拒绝，
+      所以 path 字符串永远不会出现在过滤器可见的数据里。
+      要按路径过滤必须用 SECCOMP_RET_USER_NOTIF + supervisor 来读路径。
+[exit=0]

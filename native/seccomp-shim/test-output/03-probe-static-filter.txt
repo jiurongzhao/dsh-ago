@@ -1,0 +1,14 @@
+== probe-static-filter ==
+arch constant: 0xc00000b7
+[before] prctl(PR_GET_SECCOMP) = 0
+[before] prctl(PR_GET_NO_NEW_PRIVS) = 1
+[before] NoNewPrivs:	0
+[before] Seccomp:	0
+[before] Seccomp_filters:	0
+prctl(PR_SET_NO_NEW_PRIVS, 1) = 0 errno=0 (Success)
+prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, len=9) = -1 errno=22 (Invalid argument)
+RESULT: seccomp filter installation REJECTED (errno=22 Invalid argument)
+[after-failed] NoNewPrivs:	0
+[after-failed] Seccomp:	0
+[after-failed] Seccomp_filters:	0
+[exit=3]

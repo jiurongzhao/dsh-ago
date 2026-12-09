@@ -1,0 +1,32 @@
+== android-01: bionic node + cross-compiled addon ==
+execPath: /apex/com.android.runtime/bin/linker64
+node:     v26.14.0 arch=arm64 platform=android
+addon:    /data/data/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/seccomp-shim/build/android-arm64/seccomp_shim.node
+exports:  installSeccomp, getSeccompStatus, syscallNumberFor, listKnownSyscalls, version
+before:   NoNewPrivs:	0 | Seccomp:	0 | Seccomp_filters:	0
+status(): {"viaLibc":{"path":"prctl","seccompMode":0,"seccompModeName":"disabled","noNewPrivs":0},"viaRaw":{"path":"raw-svc","seccompMode":0,"seccompModeName":"disabled","noNewPrivs":0},"seccompMode":0,"seccompModeName":"disabled","rawPrctlSupported":true}
+
+[A] baseline spawn(/system/bin/ls) before filter:
+  baseline: status=0 signal=null
+  baseline: error=null
+  baseline: stdout="apex\napp\nbin\nbuild.prop\netc\nfonts\nframework\nlib\nli"
+
+[B] installSeccomp(deny execve/execveat), syscallPath="prctl"（bionic libc 的真实 prctl）:
+  ok path=prctl mode=2
+  after: NoNewPrivs:	1 | Seccomp:	2 | Seccomp_filters:	1
+
+[C] spawn after filter installed:
+  blocked: status=null signal=null
+  blocked: error={"code":"EACCES","errno":-13,"syscall":"spawnSync /system/bin/ls","message":"spawnSync /system/bin/ls EACCES"}
+  blocked: stdout=""
+
+[D] 非目标 syscall 仍可用:
+  fs.readFileSync('/proc/self/status') ok (1143 bytes)
+
+== 结论 ==
+  bionic 默认 prctl 路径可用: true
+  install path used:         prctl
+  baseline spawn ok:         true
+  blocked spawn:             EACCES errno=-13
+  seccomp mode (raw truth):  2
+[exit=0]

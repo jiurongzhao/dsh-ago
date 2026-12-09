@@ -1,0 +1,61 @@
+== host-01: static seccomp filter, deny execve/execveat ==
+node: /opt/node26/bin/node v26.14.0 arch=arm64
+addon: /home/sfghhb/work/dsh-ago/native/seccomp-shim/build/seccomp_shim.node
+exports: installSeccomp, getSeccompStatus, syscallNumberFor, listKnownSyscalls, version
+status(before): NoNewPrivs:	0 | Seccomp:	0 | Seccomp_filters:	0
+getSeccompStatus(before): {"viaLibc":{"path":"prctl","seccompMode":0,"seccompModeName":"disabled","noNewPrivs":1},"viaRaw":{"path":"raw-svc","seccompMode":0,"seccompModeName":"disabled","noNewPrivs":0},"seccompMode":0,"seccompModeName":"disabled","rawPrctlSupported":true}
+syscallNumberFor(execve)=221 execveat=281 openat=56
+
+[A] baseline spawn("ls") before filter:
+  baseline: status=0 signal=null stdout="bin\nboot\ndev\netc\nhome\nlib\nlib64\nmedia\nmn"
+  baseline: error=null stderr=""
+
+[B] installSeccomp(deny execve/execveat) with default syscallPath="prctl":
+  threw:  prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER) failed via prctl (errno=22 Invalid argument)
+  status(after prctl attempt): NoNewPrivs:	0 | Seccomp:	0 | Seccomp_filters:	0
+
+[C] installSeccomp(deny execve/execveat) with syscallPath="raw":
+  ok: {
+  "programLength": 9,
+  "arch": 3221225655,
+  "syscallPath": "raw-svc",
+  "installed": true,
+  "ruleCount": 2,
+  "killOnViolation": false,
+  "errnoName": "EACCES",
+  "errnoCode": 13,
+  "action": "SECCOMP_RET_ERRNO",
+  "unknownSyscalls": [],
+  "appliedRules": [
+    {
+      "name": "execve",
+      "nr": 221
+    },
+    {
+      "name": "execveat",
+      "nr": 281
+    }
+  ],
+  "seccompModeAfter": 2,
+  "seccompModeAfterName": "filter",
+  "seccompModeViaLibc": 0,
+  "seccompModeViaRaw": 2,
+  "note": "filter is irreversible and inherited by fork/clone children; path-based filtering is NOT possible with a static filter"
+}
+  status(after raw install): NoNewPrivs:	1 | Seccomp:	2 | Seccomp_filters:	1
+  getSeccompStatus(after raw install): {"viaLibc":{"path":"prctl","seccompMode":0,"seccompModeName":"disabled","noNewPrivs":1},"viaRaw":{"path":"raw-svc","seccompMode":2,"seccompModeName":"filter","noNewPrivs":1},"seccompMode":2,"seccompModeName":"filter","rawPrctlSupported":true}
+
+[D] spawn("ls") after filter installed:
+  blocked: status=null signal=null stdout=""
+  blocked: error={"code":"EACCES","errno":-13,"syscall":"spawnSync ls","message":"spawnSync ls EACCES"} stderr=""
+
+[E] 非目标 syscall 仍应可用（读 /proc/self/status）：
+  fs.readFileSync('/proc/self/status') ok, 1119 bytes
+  execFileSync threw: code=EACCES errno=-13 message=spawnSync ls EACCES
+
+== 结论 ==
+  baseline spawn ok:        true
+  blocked spawn error code: EACCES errno=-13
+  install path used:        raw-svc
+  seccomp mode after:       libc=0 raw=2
+[exit=0]

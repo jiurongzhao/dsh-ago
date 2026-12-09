@@ -1,0 +1,23 @@
+== probe-raw-syscall (static link + svc #0, bypasses LD_PRELOAD hook) ==
+arch=0xc00000b7 NR_prctl=167 NR_seccomp=277 NR_execve=221
+[000-before] RAW prctl(PR_GET_SECCOMP)      -> 0
+[000-before] RAW prctl(PR_GET_NO_NEW_PRIVS) -> 0
+[000-before] NoNewPrivs:	0
+[000-before] Seccomp:	0
+[000-before] Seccomp_filters:	0
+1) RAW seccomp(SECCOMP_GET_ACTION_AVAIL, 0, ERRNO) -> -38 (kernel -errno)
+2) RAW prctl(PR_SET_NO_NEW_PRIVS, 1) -> 0
+[002-after-nnp] RAW prctl(PR_GET_SECCOMP)      -> 0
+[002-after-nnp] RAW prctl(PR_GET_NO_NEW_PRIVS) -> 1
+3) RAW prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, len=7) -> 0  <-- INSTALLED
+4) RAW seccomp(SECCOMP_SET_MODE_FILTER, 0, len=7) -> -38 (kernel -errno)
+   kernel errno = 38 (Function not implemented)
+[005-after-install] RAW prctl(PR_GET_SECCOMP)      -> 2
+[005-after-install] RAW prctl(PR_GET_NO_NEW_PRIVS) -> 1
+[005-after-install] NoNewPrivs:	1
+[005-after-install] Seccomp:	2
+[005-after-install] Seccomp_filters:	1
+5) RAW execve("/bin/ls") -> -13  <-- BLOCKED by static filter
+6) RAW getpid(172) -> 13918 (>0 说明 svc 管道正确)   RAW bogus(9999) -> -38 (应为 -38 ENOSYS)
+7) RAW getrandom(278) -> 8 (>0 说明 277 的邻号正常，ENOSYS 是内核真实缺 syscall)
+[exit=0]

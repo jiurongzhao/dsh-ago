@@ -1,0 +1,57 @@
+[1;36m== 0. 工具链检查[0m
+  Ubuntu clang version 21.1.8 (6ubuntu1)
+  node 头文件: /opt/node26/include/node
+[1;36m== 1. bionic sysroot[0m
+  sysroot:  /tmp/android-sysroot
+  builtins: /tmp/android-sysroot/../ndk-builtins/libclang_rt.builtins-aarch64-android.a
+[1;36m== 2. 编译（clang --target=aarch64-linux-android28）[0m
+  产物: /home/sfghhb/work/dsh-ago/native/seccomp-shim/build/android-arm64/seccomp_shim.node (20496 字节)
+[1;36m== 3. 产物校验[0m
+  --- readelf -h ---
+    Class:                             ELF64
+    Data:                              2's complement, little endian
+    Type:                              DYN (Shared object file)
+    Machine:                           AArch64
+  --- 导出符号（N-API 注册函数必须是 default 可见性）---
+      34: 0000000000001978     8 FUNC    GLOBAL DEFAULT   14 node_api_module_get_api_version_v1
+      35: 0000000000001980   344 FUNC    GLOBAL DEFAULT   14 napi_register_module_v1
+  --- PT_INTERP（应为空，无 glibc 解释器）---
+  (无 PT_INTERP —— 通过)
+  --- NEEDED（应为 bionic 命名）---
+   0x0000000000000001 (NEEDED)             Shared library: [libc.so]
+   0x0000000000000001 (NEEDED)             Shared library: [libm.so]
+   0x0000000000000001 (NEEDED)             Shared library: [libdl.so]
+  (无 libc.so.6 / libstdc++.so.6 —— 通过)
+  --- 未定义符号（应只依赖 bionic libc 导出的东西）---
+  
+  __cxa_atexit@LIBC
+  __cxa_finalize@LIBC
+  __errno@LIBC
+  __register_atfork@LIBC
+  napi_coerce_to_bool
+  napi_create_array
+  napi_create_array_with_length
+  napi_create_double
+  napi_create_function
+  napi_create_int32
+  napi_create_object
+  napi_create_string_utf8
+  napi_get_array_length
+  napi_get_boolean
+  napi_get_cb_info
+  napi_get_element
+  napi_get_named_property
+  napi_get_undefined
+  napi_get_value_bool
+  napi_get_value_double
+  napi_get_value_string_utf8
+  napi_has_named_property
+  napi_is_array
+  napi_set_element
+  napi_set_named_property
+  napi_throw_error
+  napi_typeof
+  prctl@LIBC
+  snprintf@LIBC
+完成。
+[exit=0]

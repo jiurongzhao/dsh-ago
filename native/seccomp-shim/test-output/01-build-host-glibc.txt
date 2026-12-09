@@ -1,0 +1,10 @@
+== host glibc build ==
+  cc:        gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+  node inc:  /opt/node26/include/node
+  target:    aarch64 glibc
+  -> /home/sfghhb/work/dsh-ago/native/seccomp-shim/build/seccomp_shim.node (72096 bytes)
+  --- NEEDED ---
+   0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]
+   0x0000000000000001 (NEEDED)             Shared library: [ld-linux-aarch64.so.1]
+  /home/sfghhb/work/dsh-ago/native/seccomp-shim/build/seccomp_shim.node: ELF 64-bit LSB shared object, ARM aarch64, version 1 (SYSV), dynamically linked, BuildID[sha1]=b316f6cdf9c17ebfac6ddde91a287bb29785d077, not stripped
+[exit=0]
