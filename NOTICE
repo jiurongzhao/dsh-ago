@@ -1,0 +1,21 @@
+# NOTICE
+
+## Third-party code
+
+`vendor/deepseek-ai/` 下的全部代码来自 **DeepSeek Harness（DSH）** 的已发布 npm 包，
+原始包名为 `@deepseek-ai/*`，版本 **0.2.3-alpha.3**（`cordis` 系为 `4.2.0-alpha.2` / `1.3.0-alpha.2` 等）。
+
+- 原作者：DeepSeek Harness authors
+- 许可证：**MIT**（依据每个包 `package.json` 的 `license` 字段；npm 发布物本身未附带 LICENSE 文件，故本仓库根目录补充 MIT 全文）
+- 来源：npm registry 已发布包（非官方源码仓库）
+- 复制日期：2026-12-09
+
+按 MIT 许可证要求，本仓库保留原版权声明并附带许可证全文。本仓库是**非官方衍生**，
+与 DeepSeek 官方无关，不代表官方立场。
+
+## 关于代码形态（重要）
+
+`vendor/deepseek-ai/` 中保存的是 **npm 发布产物**：`lib/` 下的转译/打包后 JavaScript、
+`package.json`、`locale/`、`cordis.patch.yml`、`README.i18n.yaml` 等。
+**不包含 TypeScript 源文件、构建脚本与测试**——因为发布包本身不含这些。
+因此这里的内容可用于运行与阅读，但**不便于修改**（无源码、无 source map 指向的源）。

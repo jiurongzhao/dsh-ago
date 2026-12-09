@@ -1,0 +1,1055 @@
+import { Context } from "@deepseek-ai/cordis";
+import Schema from "@deepseek-ai/schemastery";
+import { MAX_TIMER_DELAY_MS } from "@deepseek-ai/dsh-timeout";
+import { JsonRpcLineTransport } from "@deepseek-ai/dsh-sdk-protocol";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { resolve } from "node:path";
+import { extractTextContent } from "@deepseek-ai/dsh-llm/message";
+import { randomUUID } from "node:crypto";
+import { UserQuestionError } from "@deepseek-ai/dsh-user-questions";
+import { builtinCommandName, resolveCommand } from "@deepseek-ai/dsh-commands/builtin";
+import { brandString } from "@deepseek-ai/dsh-brand";
+import { admitEncodedImages } from "@deepseek-ai/dsh-attachment";
+import { createUserMessage } from "@deepseek-ai/dsh-llm";
+import { canonicalClientTimeZone } from "@deepseek-ai/dsh-util-time";
+import DeepSeekAuth from "@deepseek-ai/dsh-deepseek-auth";
+import * as LlmDeepSeek from "@deepseek-ai/dsh-llm-deepseek-api-key";
+//#region lib/types/process-events.js
+/**
+* Records the last process event seen before runtime teardown, for the SDK
+* server's liveness failures. The launcher owns signal and failure handling;
+* this module only observes.
+*
+* @module @deepseek-ai/dsh-sdk-jsonrpc-server/process-events
+*/
+/** Events whose first listener replaces a Node default, so observation joins only an existing owner. */
+const OWNED_PROCESS_EVENTS = [
+	"SIGTERM",
+	"SIGINT",
+	"unhandledRejection"
+];
+/** Longest failure text copied into an SDK error message. */
+const FAILURE_TEXT_LIMIT = 200;
+/** Never throws: a listener that threw here would end the dispatch before the listener that owns the event runs. */
+function failureText(reason) {
+	try {
+		return (reason instanceof Error ? reason.message : String(reason)).replace(/\n[\s\S]*$/, "").slice(0, FAILURE_TEXT_LIMIT);
+	} catch (_unprintable) {
+		return "<unprintable>";
+	}
+}
+/**
+* Observe runtime disposal, termination signals, fatal failures, and input end until `ctx` is disposed.
+* A signal or unhandled rejection is observed only when another listener already
+* handles it, because the first listener for those events disables Node's default
+* termination. Recording stops once runtime disposal begins, so an event caused by
+* the teardown does not replace the one before it.
+* @param ctx - context that owns the listeners.
+* @param runtimeFiber - fiber whose disposal ends the whole runtime.
+* @param processEvents - process event source.
+* @param input - protocol input whose end is recorded as `stdin closed`.
+* @returns whether runtime disposal is in progress, and the last event recorded before it began.
+*/
+function observeRuntime(ctx, runtimeFiber, processEvents, input) {
+	let last;
+	const unloading = () => runtimeFiber.state === 5 || runtimeFiber.state === 4;
+	const observe = (description) => {
+		if (!unloading()) last = {
+			description,
+			at: /* @__PURE__ */ new Date()
+		};
+	};
+	ctx.effect(() => {
+		const listeners = [["uncaughtExceptionMonitor", (error) => {
+			observe(`uncaught exception: ${failureText(error)}`);
+		}]];
+		for (const event of OWNED_PROCESS_EVENTS) {
+			if (processEvents.listenerCount(event) === 0) continue;
+			listeners.push([event, event === "unhandledRejection" ? (reason) => {
+				observe(`unhandled rejection: ${failureText(reason)}`);
+			} : () => {
+				observe(event);
+			}]);
+		}
+		for (const [event, listener] of listeners) processEvents.prependListener(event, listener);
+		const onInputEnd = () => {
+			observe("stdin closed");
+		};
+		input.once("end", onInputEnd);
+		return () => {
+			for (const [event, listener] of listeners) processEvents.off(event, listener);
+			input.off("end", onInputEnd);
+		};
+	}, "jsonrpc.processEvents");
+	return {
+		unloading,
+		lastProcessEvent: () => last
+	};
+}
+//#endregion
+//#region lib/types/query-activity.js
+/** Observe command-admitted activity through quiescence and preserve a goal's first terminal outcome. */
+/** One command's SDK completion observer; its listeners end at completion, rejection, or shutdown. */
+var QueryActivity = class {
+	agent;
+	transport;
+	onClose;
+	disposers = [];
+	commandId;
+	result;
+	closed = false;
+	input = false;
+	inputIdle = false;
+	goalId;
+	goalOutcome;
+	goalStopped = false;
+	response;
+	turnReason = "completed";
+	/**
+	* Subscribe before the native command starts so fast input and completion cannot be lost.
+	* @param ctx - server-owned context; goal services remain optional for other commands.
+	* @param agent - exact receiving Agent.
+	* @param transport - SDK notification stream.
+	* @param ownsInvocation - whether the current async operation is this native invocation.
+	* @param signal - server lifetime; abort releases observation without cancelling unrelated work.
+	* @param onClose - remove this closed observer from its owner's registry.
+	*/
+	constructor(ctx, agent, transport, ownsInvocation, signal, onClose) {
+		this.agent = agent;
+		this.transport = transport;
+		this.onClose = onClose;
+		this.disposers.push(ctx.on("session/event", (session, event) => {
+			if (session !== agent.session) return;
+			const own = this.result === void 0 && ownsInvocation();
+			if (own && event.type === "command/run") this.commandId ??= event.data.commandId;
+			if (own && event.type === "agent/inbox/spliced" && event.data.inserted.some((message) => message.source.kind === "user")) this.input = true;
+			if (event.type === "goal/change") {
+				const change = event.data;
+				if (own && (change.operation === "create" || change.operation === "resume")) this.goalId = change.goal.id;
+				if (change.operation === "clear") {
+					if (change.cleared.id === this.goalId) this.goalOutcome ??= "aborted";
+				} else if (change.goal.id === this.goalId && change.goal.phase !== "active") {
+					const goal = change.goal;
+					this.goalOutcome ??= goal.phase === "complete" ? "completed" : goal.phase === "paused" ? "aborted" : "error";
+				}
+			}
+			if (this.input || this.goalId !== void 0) {
+				if (event.type === "assistant/message") this.response = extractTextContent(event.data.message.content);
+				if (event.type === "turn/end") this.turnReason = event.data.reason.kind;
+			}
+			this.check();
+		}));
+		this.disposers.push(ctx.on("goal/activation-changed", (change) => {
+			if (change.sessionId !== agent.session.id || change.goal?.id !== this.goalId || change.goal?.activation !== "disarmed") return;
+			if (ctx.get("goals")?.get(agent)?.phase === "active") {
+				this.goalStopped = true;
+				this.check();
+			}
+		}));
+		this.disposers.push(ctx.on("agent/status", ({ agent: current }) => {
+			if (current !== agent) return;
+			this.check();
+		}));
+		this.disposers.push(ctx.on("agent/error", ({ agent: current }) => {
+			if (current === agent && (this.input || this.goalId !== void 0)) this.turnReason = "error";
+		}));
+		this.disposers.push(ctx.on("agent/disposed", ({ agent: current }) => {
+			if (current === agent) this.finish("error", "The Session Agent was disposed before the input finished.");
+		}));
+		const abort = () => {
+			this.close();
+		};
+		signal.addEventListener("abort", abort, { once: true });
+		this.disposers.push(() => {
+			signal.removeEventListener("abort", abort);
+		});
+	}
+	/**
+	* Retain native settlement; admitted input waits through replacement work before completing.
+	* @param execution - the already-logged native result.
+	*/
+	accept(execution) {
+		this.commandId = execution.commandId;
+		this.result = execution.result;
+		if (this.input) this.agent.whenIdle().then(() => {
+			if (this.closed) return;
+			this.inputIdle = true;
+			this.check();
+		});
+		this.check();
+	}
+	/** Report withdrawal of the optional provider needed by an active goal query. */
+	goalUnavailable() {
+		if (this.goalId !== void 0) this.finish("error", "The goal service was unloaded before the goal finished.");
+	}
+	/** Release all listeners when the request fails or the server shuts down. */
+	close() {
+		if (this.closed) return;
+		this.closed = true;
+		for (const dispose of this.disposers.splice(0)) dispose();
+		this.onClose(this);
+	}
+	check() {
+		if (this.closed || this.result === void 0) return;
+		const result = this.result;
+		if (result.kind === "error") {
+			this.finish("error", result.text);
+			return;
+		}
+		if (this.input && !this.inputIdle) return;
+		if (this.goalId !== void 0) {
+			const outcome = this.goalOutcome ?? (this.goalStopped ? "error" : void 0);
+			if (outcome === void 0 || this.agent.status !== "idle") return;
+			const reason = outcome === "completed" ? this.turnReason : outcome;
+			const failure = this.goalOutcome === void 0 ? "Goal execution stopped before reaching a terminal state." : "";
+			this.finish(reason, this.response || failure);
+			return;
+		}
+		if (this.input) {
+			this.finish(this.turnReason, this.response ?? "");
+			return;
+		}
+		this.finish("completed", result.text ?? "");
+	}
+	finish(finishReason, finalResponse) {
+		if (this.closed) return;
+		try {
+			if (this.commandId !== void 0) this.transport.notify("session.query.completed", {
+				sessionId: this.agent.session.id,
+				commandId: this.commandId,
+				finishReason,
+				finalResponse
+			});
+		} finally {
+			this.close();
+		}
+	}
+};
+//#endregion
+//#region lib/types/user-questions.js
+/** Native SDK adapter for the shared user-questions seam. */
+/** Owns question forwarding and cancellation for one SDK transport. */
+var SdkUserQuestionBridge = class {
+	ctx;
+	transport;
+	/** Enabled only after the host advertises an answerer at initialization. */
+	enabled = false;
+	questionShutdown = new AbortController();
+	unregister;
+	constructor(ctx, transport, ownsAgent) {
+		this.ctx = ctx;
+		this.transport = transport;
+		this.unregister = ctx.on("user-questions/request", async (request, next) => {
+			const agent = request.agent;
+			if (!this.enabled || agent === void 0 || !ownsAgent(agent)) return next();
+			return this.ask(request, String(agent.session.id));
+		});
+	}
+	/** Stop admission and cancel outstanding questions before SDK Agents drain. */
+	close() {
+		this.enabled = false;
+		this.unregister();
+		this.questionShutdown.abort(new UserQuestionError("SDK server is shutting down", "ASK_ABORTED"));
+	}
+	async ask(request, sessionId) {
+		const params = {
+			requestId: randomUUID(),
+			sessionId,
+			questions: request.questions
+		};
+		const signal = request.signal === void 0 ? this.questionShutdown.signal : AbortSignal.any([request.signal, this.questionShutdown.signal]);
+		signal.throwIfAborted();
+		const cancelled = () => {
+			try {
+				this.transport.notify("user-question.cancelled", {
+					requestId: params.requestId,
+					sessionId
+				});
+			} catch (error) {
+				this.ctx.logger.warn(`SDK question cancellation could not reach the host: ${String(error)}`);
+			}
+		};
+		signal.addEventListener("abort", cancelled, { once: true });
+		try {
+			return parseHostAnswer(await this.transport.request("user-question/ask", params, signal), request.questions.map((question) => question.id));
+		} catch (error) {
+			if (error instanceof UserQuestionError) throw error;
+			throw new UserQuestionError(signal.aborted ? "SDK user question was cancelled" : "SDK host could not answer the user question", signal.aborted ? "ASK_ABORTED" : "PROVIDER_ERROR", { cause: error });
+		} finally {
+			signal.removeEventListener("abort", cancelled);
+		}
+	}
+};
+/** Validate the untrusted host response before it enters a tool result or approval decision. */
+function parseHostAnswer(value, questionIds) {
+	const badAnswer = () => {
+		throw new UserQuestionError("SDK host must answer each question id exactly once with selected labels and optional custom text", "BAD_ANSWER");
+	};
+	if (value !== null && typeof value === "object" && "cancelled" in value) {
+		if (value.cancelled !== true || Object.keys(value).length !== 1) return badAnswer();
+		throw new UserQuestionError("The user dismissed the SDK question", "ASK_CANCELLED");
+	}
+	if (value === null || typeof value !== "object" || !("answers" in value) || !Array.isArray(value.answers)) return badAnswer();
+	const answers = value.answers.map((answer) => {
+		if (answer === null || typeof answer !== "object" || !("id" in answer) || typeof answer.id !== "string" || !("selected" in answer) || !Array.isArray(answer.selected) || !answer.selected.every((label) => typeof label === "string") || "custom" in answer && typeof answer.custom !== "string") return badAnswer();
+		return {
+			id: answer.id,
+			selected: answer.selected,
+			..."custom" in answer ? { custom: answer.custom } : {}
+		};
+	});
+	const ids = new Set(answers.map((answer) => answer.id));
+	if (ids.size !== answers.length || answers.length !== questionIds.length || !questionIds.every((id) => ids.has(id))) return badAnswer();
+	return { answers };
+}
+//#endregion
+//#region lib/types/query-input.js
+/** Desktop text-input recognition for the SDK; command execution stays with the native registry. */
+/**
+* Recognize compact, explicit permission changes, plan, and goal by their definition identities.
+* Canonical and Chinese aliases follow the effective registered name; unrelated exact names remain prompts.
+* Other text remains a prompt.
+* @param text - original input; the caller preserves it on the ordinary-prompt path.
+* @param commands - exact receiving Agent's current command descriptors.
+* @returns the supported command line using its registered name and a native-compatible separator, otherwise undefined.
+*/
+function queryCommand(text, commands) {
+	const trimmed = text.trim();
+	if (!trimmed.startsWith("/")) return void 0;
+	const separator = trimmed.search(/\s/u);
+	const descriptor = resolveCommand(separator === -1 ? trimmed.slice(1) : trimmed.slice(1, separator), commands);
+	if (descriptor === void 0) return void 0;
+	const builtin = builtinCommandName(descriptor);
+	const rawInput = separator === -1 ? "" : trimmed.slice(separator).replace(/^[^\S \t\r\n]/u, " ");
+	if (builtin === "compact" && separator === -1) return `/${descriptor.name}`;
+	if (builtin === "permission" && separator !== -1) return `/${descriptor.name}${rawInput}`;
+	if (builtin === "plan" || builtin === "goal") return `/${descriptor.name}${rawInput}`;
+}
+//#endregion
+//#region lib/types/query-content.js
+/** SDK content-block validation and extraction for native command routing. */
+/**
+* Validate fields used by input routing before creating a Session.
+* @param value - untrusted contentBlocks from a JSON-RPC query.
+* @returns ordered input blocks; ordinary prompt admission owns non-routing content.
+* @throws on an empty input or malformed text or encoded image fields.
+*/
+function queryContent(value) {
+	if (!Array.isArray(value) || value.length === 0) throw new TypeError("session/query requires a non-empty contentBlocks array");
+	const blocks = value.map((value) => {
+		if (typeof value !== "object" || value === null || Array.isArray(value) || !("type" in value) || typeof value.type !== "string") throw new TypeError("SDK content blocks require a string type");
+		if (value.type === "text") {
+			if (!("text" in value) || typeof value.text !== "string" || Object.keys(value).some((key) => key !== "type" && key !== "text")) throw new TypeError("SDK text blocks require only type and string text");
+			return {
+				...value,
+				type: "text",
+				text: value.text
+			};
+		}
+		if (value.type === "image" && "data" in value) {
+			if (typeof value.data !== "string" || !("mimeType" in value) || value.mimeType !== "image/png" && value.mimeType !== "image/jpeg" && value.mimeType !== "image/webp" && value.mimeType !== "image/gif" || "name" in value && typeof value.name !== "string" || Object.keys(value).some((key) => key !== "type" && key !== "data" && key !== "mimeType" && key !== "name")) throw new TypeError("SDK encoded images require string data, a supported mimeType and an optional string name");
+			return {
+				type: "image",
+				data: value.data,
+				mimeType: value.mimeType,
+				..."name" in value ? { name: value.name } : {}
+			};
+		}
+		if (value.type === "image" && (!("attachment" in value) || typeof value.attachment !== "object" || value.attachment === null || Array.isArray(value.attachment))) throw new TypeError("SDK image blocks require encoded data or a durable attachment reference");
+		return {
+			...value,
+			type: value.type
+		};
+	});
+	if (blocks.every((block) => block.type === "text" && block.text.trim().length === 0)) throw new TypeError("session/query requires non-blank text or non-text content");
+	return blocks;
+}
+/**
+* Select command images without joining text blocks or dropping other content.
+* @param blocks - validated input containing a recognized command.
+* @param text - the exact first text block used to recognize the command.
+* @returns encoded images in their original order, before any attachment writes.
+* @throws if the command shares its input with another text block or unsupported attachment representation.
+*/
+function queryCommandImages(blocks, text) {
+	const images = [];
+	for (const block of blocks) {
+		if (block === text) continue;
+		if (block.type !== "image" || !("data" in block)) throw new TypeError("Native SDK commands require one text block and optional encoded image blocks");
+		images.push(block);
+	}
+	return images;
+}
+//#endregion
+//#region lib/types/server.js
+/**
+* JSON-RPC methods and notifications for out-of-process harness SDKs.
+* The surrounding context owns plugins, persistence, and configured adapters.
+*
+* @module @deepseek-ai/dsh-sdk-jsonrpc-server/server
+*/
+function encodedImage(block) {
+	return block.type === "image" && "data" in block;
+}
+async function durablePromptContent(ctx, blocks) {
+	const images = blocks.filter(encodedImage);
+	if (images.length === 0) return blocks;
+	const attachments = ctx.get("attachments");
+	if (attachments === void 0) throw new Error("SDK image prompt requires an attachment store");
+	const refs = await admitEncodedImages(attachments, images.map((image) => ({
+		data: image.data,
+		mediaType: image.mimeType,
+		...image.name === void 0 ? {} : { name: image.name }
+	})));
+	let next = 0;
+	return blocks.map((block) => encodedImage(block) ? {
+		type: "image",
+		attachment: refs[next++]
+	} : block);
+}
+/**
+* Resolve the canonical zone recorded on one SDK prompt.
+* An explicit zone must canonicalize; an omitted zone samples this process at call time.
+* @param requested - caller-reported zone, or undefined to sample the process zone.
+* @returns the canonical zone, or undefined when the sampled process zone is absent or unusable.
+* @throws TypeError naming the rejected explicit value and the accepted formats.
+*/
+function promptTimeZone(requested) {
+	if (requested !== void 0) {
+		const canonical = canonicalClientTimeZone(requested);
+		if (canonical === void 0) throw new TypeError(`timeZone must be UTC or a valid IANA Area/Location name: ${JSON.stringify(requested)}`);
+		return canonical;
+	}
+	const sampled = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+	return sampled === void 0 ? void 0 : canonicalClientTimeZone(sampled);
+}
+function successStatus(reason, options) {
+	if (reason === "completed") return "ok";
+	return reason === "max-tokens" && options.maxTokensAsSuccess === true ? "ok" : "error";
+}
+/**
+* SDK server over one booted harness context and transport peer. Construction
+* subscribes to session, agent, and subagent lifecycle events until shutdown;
+* reinitialization is unsupported.
+*/
+var HarnessSdkJsonRpcServer = class {
+	ctx;
+	transport;
+	options;
+	cwd = process.cwd();
+	provider = "deepseek-official";
+	model = "deepseek-official";
+	reasoningEffort;
+	maxTokens;
+	llmFiber;
+	authFiber;
+	sessions = /* @__PURE__ */ new Map();
+	sessionCreations = /* @__PURE__ */ new Map();
+	commandTasks = /* @__PURE__ */ new Set();
+	queryInvocation = new AsyncLocalStorage();
+	queryActivities = /* @__PURE__ */ new Set();
+	goalLifetime;
+	disposers = [];
+	shutdownTask;
+	shuttingDown = false;
+	unloading = /* @__PURE__ */ new Set();
+	/** Name of the plugin whose unload began while no other was in progress; overlapping unloads can make it an unrelated plugin. */
+	unloadOrigin;
+	initialized = false;
+	approvalRequests = false;
+	lifetime = new AbortController();
+	userQuestions;
+	initialization = Promise.withResolvers();
+	/** Restored by a reminder and available for the client's first resume. */
+	scheduledSessions = /* @__PURE__ */ new Map();
+	constructor(ctx, transport, options = {}) {
+		this.ctx = ctx;
+		this.transport = transport;
+		this.options = options;
+		this.goalLifetime = ctx.inject(["goals"], (goalCtx) => {
+			goalCtx.effect(() => () => {
+				for (const activity of this.queryActivities) activity.goalUnavailable();
+			});
+		});
+		this.disposers.push(ctx.on("approval/request", async (request, next) => {
+			if (!this.approvalRequests || !this.ownsAgent(request.agent)) return next();
+			const params = {
+				sessionId: request.agent.session.id,
+				toolName: request.toolName,
+				...request.callId === void 0 ? {} : { callId: request.callId },
+				...request.reason === void 0 ? {} : { reason: request.reason }
+			};
+			const signal = request.signal === void 0 ? this.lifetime.signal : AbortSignal.any([request.signal, this.lifetime.signal]);
+			const result = await this.transport.request("approval/request", params, signal);
+			if (result === null || typeof result !== "object" || !("outcome" in result) || result.outcome !== "allowed-once" && result.outcome !== "rejected" && result.outcome !== "cancelled") throw new TypeError("approval/request response requires an allowed-once, rejected, or cancelled outcome");
+			return result.outcome;
+		}));
+		const serverOptions = this.options;
+		this.userQuestions = new SdkUserQuestionBridge(ctx, transport, (agent) => this.sessions.get(agent.session.id)?.handle.agent === agent);
+		this.disposers.push(ctx.on("schedule/resolve-agent", async (sessionId) => {
+			await this.initialization.promise;
+			if (this.shuttingDown) throw new Error("SDK server is shutting down");
+			const existing = this.sessions.get(sessionId);
+			const pending = this.sessionCreations.get(sessionId);
+			if (existing !== void 0) {
+				this.assertLiveAgent(existing, sessionId);
+				return existing.handle.agent;
+			}
+			if (pending !== void 0) return (await pending).handle.agent;
+			const restoration = this.openSession(sessionId, true);
+			this.scheduledSessions.set(sessionId, restoration);
+			try {
+				return (await restoration).handle.agent;
+			} catch (error) {
+				this.scheduledSessions.delete(sessionId);
+				throw error;
+			}
+		}));
+		this.disposers.push(ctx.on("session/event", (session, event) => {
+			const record = this.sessions.get(session.id);
+			if (event.type === "turn/end" && record?.handle.agent.session === session && record.failure !== void 0 && event.seq >= record.failure.atOffset) record.failure = void 0;
+			const payload = {
+				sessionId: String(session.id),
+				event
+			};
+			this.transport.notify("session.event", payload);
+		}));
+		this.disposers.push(ctx.on("agent/error", ({ agent, error }) => {
+			const record = this.sessions.get(agent.session.id);
+			if (record?.handle.agent !== agent) return;
+			record.failure = {
+				error,
+				atOffset: agent.session.seq
+			};
+		}));
+		this.disposers.push(ctx.on("agent/disposed", ({ agent }) => {
+			const record = this.sessions.get(agent.session.id);
+			if (record?.handle.agent === agent) record.disposal = {
+				at: /* @__PURE__ */ new Date(),
+				origin: this.unloadOrigin
+			};
+		}));
+		this.disposers.push(ctx.on("internal/status", (fiber, previous) => {
+			if (fiber.state === 5) {
+				if (this.unloading.size === 0) this.unloadOrigin = fiber.name;
+				this.unloading.add(fiber);
+			} else if (previous === 5) {
+				this.unloading.delete(fiber);
+				if (this.unloading.size === 0) this.unloadOrigin = void 0;
+			}
+		}));
+		this.disposers.push(ctx.on("agent/status", ({ agent, status }) => {
+			this.transport.notify("session.status", {
+				sessionId: String(agent.session.id),
+				status
+			});
+		}));
+		this.disposers.push(ctx.on("session/created", (session) => {
+			const parentSession = session.header.parentSession;
+			if (session.header.origin !== "subagent" || parentSession === void 0) return;
+			const payload = {
+				parentSessionId: String(parentSession),
+				childSessionId: String(session.id)
+			};
+			this.transport.notify("subagent.started", payload);
+		}));
+		this.disposers.push(ctx.on("subagent/end", (info) => {
+			if (!info.local) return;
+			const payload = {
+				provider: info.provider,
+				agentId: String(info.id),
+				parentSessionId: String(info.parentSessionId),
+				childSessionId: String(info.id),
+				status: successStatus(info.stopReason, serverOptions),
+				stopReason: info.stopReason,
+				...info.lastAssistantMessage === void 0 ? {} : { lastAssistantMessage: [...info.lastAssistantMessage] }
+			};
+			transport.notify("subagent.finished", payload);
+		}));
+	}
+	/**
+	* Validate and configure the SDK route, mounting the DeepSeek fallback only when unowned, then hold the answer for
+	* startup work for at most the configured `startupWaitMs`.
+	* @param params - SDK handshake parameters.
+	* @returns server identity for the handshake.
+	*/
+	async initialize(params) {
+		if (params.approvalRequests !== void 0 && typeof params.approvalRequests !== "boolean") throw new TypeError("initialize approvalRequests must be a boolean");
+		if (params.reasoningEffort !== void 0 && (typeof params.reasoningEffort !== "string" || params.reasoningEffort.length === 0)) throw new TypeError("initialize reasoningEffort must be a non-empty string");
+		if (params.maxTokens !== void 0 && (!Number.isSafeInteger(params.maxTokens) || params.maxTokens <= 0)) throw new TypeError("initialize maxTokens must be a positive safe integer");
+		const cwd = resolve(params.cwd);
+		const provider = params.provider;
+		const model = params.model;
+		const reasoningEffort = params.reasoningEffort === void 0 ? void 0 : brandString(params.reasoningEffort);
+		if (!this.hasAdapterFor(provider)) {
+			if (provider !== "deepseek-official") throw new Error(`no adapter registered for provider "${provider}"`);
+			if (this.ctx.get("deepseekAuth") === void 0) this.authFiber = await this.ctx.plugin(DeepSeekAuth);
+			try {
+				this.llmFiber = await this.ctx.plugin(LlmDeepSeek);
+			} catch (error) {
+				const mounted = this.authFiber;
+				this.authFiber = void 0;
+				await mounted?.dispose();
+				throw error;
+			}
+		}
+		await this.ctx.get("llm").resolveCallConfig({
+			provider,
+			model,
+			...reasoningEffort === void 0 ? {} : { reasoningEffort },
+			...params.maxTokens === void 0 ? {} : { maxTokens: params.maxTokens }
+		});
+		await this.awaitStartup();
+		this.cwd = cwd;
+		this.provider = provider;
+		this.model = model;
+		this.reasoningEffort = reasoningEffort;
+		this.maxTokens = params.maxTokens;
+		this.approvalRequests = params.approvalRequests === true;
+		this.userQuestions.enabled = params.capabilities?.userQuestions === true;
+		this.initialized = true;
+		this.initialization.resolve();
+		return { serverInfo: {
+			name: "deepseek-harness-sdk-runtime",
+			version: "0.0.1"
+		} };
+	}
+	/**
+	* Wait, for at most `startupWaitMs`, for startup work that finishes after Loader settlement, so its results reach the
+	* first prompt: MCP manager servers in their first connection attempt. An exhausted budget logs the work still
+	* pending and returns; that work keeps running and its results join later requests.
+	*/
+	async awaitStartup() {
+		const timeoutMs = this.options.startupWaitMs;
+		const manager = this.ctx.get("mcpManager");
+		if (manager === void 0 || timeoutMs === void 0 || timeoutMs === 0) return;
+		const pending = await manager.whenSettled(AbortSignal.timeout(timeoutMs));
+		if (pending.length > 0) this.ctx.logger.warn(`sdk-jsonrpc-server: initialize continues after ${String(timeoutMs)} ms while MCP servers are still connecting: ${pending.join(", ")}`);
+	}
+	/**
+	* Queue one identified prompt without assigning later activity to it.
+	* The message records the explicit or sampled canonical zone; an unusable sampled zone records none.
+	* @param params - target session, user content, and optional user time zone.
+	* @returns the durable message identity.
+	* @throws TypeError before Session creation when an explicit time zone is not UTC or IANA Area/Location.
+	*/
+	async prompt(params) {
+		if (!this.initialized) throw new Error("SDK server is not initialized");
+		const clientTimeZone = promptTimeZone(params.timeZone);
+		const rec = await this.getOrCreateSession(params.sessionId);
+		this.lifetime.signal.throwIfAborted();
+		this.assertLiveAgent(rec, params.sessionId);
+		const content = await durablePromptContent(this.ctx, params.contentBlocks);
+		this.lifetime.signal.throwIfAborted();
+		this.assertLiveAgent(rec, params.sessionId);
+		const message = createUserMessage({
+			content,
+			source: clientTimeZone === void 0 ? { kind: "user" } : {
+				kind: "user",
+				clientTimeZone
+			}
+		});
+		rec.handle.agent.followup(message);
+		return { messageId: message.id };
+	}
+	/**
+	* Dispatch text as a Desktop-style input; native commands own Session state changes.
+	* Only the prompt branch records the time zone; native commands do not, matching Desktop command input.
+	* @param params - ordered content blocks, receiving Session, and optional prompt time zone.
+	* @returns a prompt receipt or native command acknowledgment; command activity completes by notification.
+	* @throws TypeError before routing when an explicit time zone is not UTC or IANA Area/Location.
+	* @throws on runtime failure; a recognized command failure never falls back to a prompt.
+	*/
+	async query(params) {
+		if (!this.initialized) throw new Error("SDK server is not initialized");
+		if (this.shuttingDown) throw new Error("SDK server is shutting down");
+		if (params.timeZone !== void 0) promptTimeZone(params.timeZone);
+		const text = params.contentBlocks.find((block) => block.type === "text");
+		if (text?.text.trim().startsWith("/")) {
+			const commands = this.ctx.get("commands");
+			if (commands !== void 0) {
+				const rec = await this.getOrCreateSession(params.sessionId);
+				this.lifetime.signal.throwIfAborted();
+				this.assertLiveAgent(rec, params.sessionId);
+				const line = queryCommand(text.text, commands.list(rec.handle.agent));
+				if (line !== void 0) {
+					const images = queryCommandImages(params.contentBlocks, text);
+					const activity = new QueryActivity(this.ctx, rec.handle.agent, this.transport, () => this.queryInvocation.getStore() === activity, this.lifetime.signal, (current) => {
+						this.queryActivities.delete(current);
+					});
+					this.queryActivities.add(activity);
+					try {
+						const task = this.queryInvocation.run(activity, () => commands.execute(rec.handle.agent, line, images.map((image) => ({
+							type: "image",
+							data: image.data,
+							mediaType: image.mimeType,
+							...image.name === void 0 ? {} : { name: image.name }
+						})), this.lifetime.signal));
+						this.commandTasks.add(task);
+						try {
+							const execution = await task;
+							if (execution === void 0) throw new Error("The selected command is unavailable in this SDK profile");
+							activity.accept(execution);
+							return {
+								kind: "command",
+								execution
+							};
+						} finally {
+							this.commandTasks.delete(task);
+						}
+					} catch (error) {
+						activity.close();
+						throw error;
+					}
+				}
+			}
+		}
+		return {
+			kind: "prompt",
+			...await this.prompt({
+				sessionId: params.sessionId,
+				contentBlocks: params.contentBlocks,
+				...params.timeZone === void 0 ? {} : { timeZone: params.timeZone }
+			})
+		};
+	}
+	/**
+	* Restore a persisted session and repair its interrupted final turn without sending input.
+	* Uses the initialized model route while preserving the stored session identity and directory.
+	* An explicit permission preset is persisted during setup before execution; omission preserves saved permissions.
+	* Already scheduled restorations reject permission overrides because execution may have started.
+	* Rejects subagent, missing, unreadable, or already owned sessions; never creates a replacement.
+	* @param params - persisted session identity in the configured persistence store.
+	* @returns an empty result after the Agent is ready for prompts.
+	*/
+	async resume(params) {
+		if (!this.initialized) throw new Error("SDK server is not initialized");
+		if (this.shuttingDown) throw new Error("SDK server is shutting down");
+		const sessionId = params.sessionId;
+		const restoration = this.scheduledSessions.get(sessionId);
+		if (restoration !== void 0) {
+			if (params.permissionMode !== void 0) throw new Error("cannot override permissions of a session already restored by a reminder; use /permission");
+			this.scheduledSessions.delete(sessionId);
+			const record = await restoration;
+			this.assertLiveAgent(record, sessionId);
+			return {};
+		}
+		if (this.sessions.has(sessionId) || this.sessionCreations.has(sessionId)) throw new Error(`SDK session is already open or opening: ${sessionId}`);
+		await this.openSession(sessionId, true, params.permissionMode);
+		return {};
+	}
+	/**
+	* Wait for an existing owned Agent and its managed descendants to finish.
+	* The response follows all Session notifications emitted during the wait.
+	* Rejects a live Agent failure that has no subsequent durable terminal.
+	* @param params - the SDK-owned session to observe without creating one.
+	* @returns an empty result after the root stays idle across the descendant check.
+	*/
+	async wait(params) {
+		if (!this.initialized) throw new Error("SDK server is not initialized");
+		const rec = this.sessions.get(params.sessionId);
+		if (rec === void 0) throw new Error(`unknown SDK session: ${params.sessionId}`);
+		const agent = rec.handle.agent;
+		const subagents = this.ctx.get("subagents");
+		while (true) {
+			this.assertLiveAgent(rec, params.sessionId);
+			await agent.whenIdle();
+			const idleSeq = agent.session.seq;
+			const children = await subagents?.waitForTreeWork(agent);
+			this.assertLiveAgent(rec, params.sessionId);
+			if (!children && agent.status === "idle" && agent.session.seq === idleSeq) {
+				if (rec.failure !== void 0) throw rec.failure.error;
+				return {};
+			}
+		}
+	}
+	/**
+	* Resolves live SDK ownership; root lookup failures other than SubagentError/UNAUTHORIZED propagate.
+	* @param agent - Agent whose requests need routing.
+	* @returns Whether this server owns the Agent or its live subagent tree root.
+	*/
+	ownsAgent(agent) {
+		if (this.ctx.agents.get(agent.id) !== agent) return false;
+		if (this.sessions.get(agent.session.id)?.handle.agent === agent) return true;
+		const subagents = this.ctx.get("subagents");
+		if (subagents === void 0) return false;
+		let root;
+		try {
+			root = subagents.rootOf(agent);
+		} catch (error) {
+			if (typeof error === "object" && error !== null && "name" in error && error.name === "SubagentError" && "code" in error && error.code === "UNAUTHORIZED") return false;
+			throw error;
+		}
+		return this.sessions.get(root.session.id)?.handle.agent === root;
+	}
+	/** Reject a retained record whose Agent left the registry, naming what the server observed. */
+	assertLiveAgent(rec, sessionId) {
+		if (this.ctx.get("agents")?.get(rec.handle.agent.id) === rec.handle.agent) return;
+		throw new Error(`session agent was disposed outside the server: ${sessionId}; ${this.disposalContext(rec)}`);
+	}
+	disposalContext(rec) {
+		const runtime = this.options.runtime;
+		if (runtime?.unloading()) {
+			const event = runtime.lastProcessEvent();
+			return event === void 0 ? "the runtime is shutting down; no process event was observed before teardown" : `the runtime is shutting down; last process event before teardown: ${event.description} at ${event.at.toISOString()}`;
+		}
+		if (this.shuttingDown) return "the SDK server is shutting down";
+		return `the agent loop was unloaded${rec.disposal === void 0 ? "" : ` at ${rec.disposal.at.toISOString()}`}${runtime === void 0 ? "" : " while the runtime keeps running"}${rec.disposal?.origin ? `; first plugin unloading at that time: "${rec.disposal.origin}"` : ""}`;
+	}
+	/**
+	* Read a Session's effective directory, recovering a missing directory to its origin.
+	* @param params - target Session; an unknown id creates it.
+	* @returns the absolute effective directory.
+	*/
+	async getWorkingDirectory(params) {
+		const agent = await this.workingDirectoryAgent(params.sessionId);
+		return { cwd: await this.ctx.workingDirectory.ensure(agent) };
+	}
+	/**
+	* Change a Session's directory and queue its model-visible transition.
+	* @param params - target Session and absolute or current-directory-relative path.
+	* @returns the validated absolute directory; the origin is unchanged and the workspace-write boundary follows the directory.
+	*/
+	async setWorkingDirectory(params) {
+		const agent = await this.workingDirectoryAgent(params.sessionId);
+		return { cwd: await this.ctx.workingDirectory.set(agent, params.path) };
+	}
+	async workingDirectoryAgent(sessionId) {
+		if (!this.initialized) throw new Error("SDK server is not initialized");
+		const rec = await this.getOrCreateSession(sessionId);
+		this.assertLiveAgent(rec, sessionId);
+		return rec.handle.agent;
+	}
+	/**
+	* Dispose server-owned agents, adapter, and subscriptions to quiescence.
+	* Managed descendants drain before the root Agent handles and adapter are released.
+	* The surrounding context remains running.
+	* @returns empty JSON-RPC result.
+	*/
+	shutdown() {
+		this.shutdownTask ??= this.performShutdown();
+		return this.shutdownTask;
+	}
+	async performShutdown() {
+		this.shuttingDown = true;
+		this.lifetime.abort(/* @__PURE__ */ new Error("SDK server is shutting down"));
+		this.userQuestions.close();
+		this.initialization.resolve();
+		const pendingCreations = [...this.sessionCreations.values()];
+		await Promise.allSettled(pendingCreations);
+		await Promise.allSettled([...this.commandTasks]);
+		this.queryInvocation.disable();
+		this.sessionCreations.clear();
+		this.scheduledSessions.clear();
+		const records = [...this.sessions.values()];
+		this.sessions.clear();
+		const failures = [];
+		while (this.disposers.length > 0) try {
+			this.disposers.pop()?.();
+		} catch (error) {
+			failures.push(error);
+		}
+		try {
+			await this.ctx.get("subagents")?.drainDescendants(records.map((rec) => rec.handle.agent));
+		} catch (error) {
+			failures.push(error);
+		}
+		const teardownResults = await Promise.allSettled([
+			this.goalLifetime.dispose(),
+			...records.map((rec) => Promise.resolve().then(() => rec.handle.dispose())),
+			...this.llmFiber === void 0 ? [] : [Promise.resolve().then(async () => {
+				try {
+					await this.llmFiber?.dispose();
+				} finally {
+					await this.authFiber?.dispose();
+				}
+			})]
+		]);
+		this.llmFiber = void 0;
+		this.authFiber = void 0;
+		failures.push(...teardownResults.filter((result) => result.status === "rejected").map((result) => result.reason));
+		if (failures.length === 1) throw failures[0];
+		if (failures.length > 1) throw new AggregateError(failures, "SDK server teardown failed");
+		return {};
+	}
+	/**
+	* Dispatch one incoming JSON-RPC request to its typed handler. Throws (→ a
+	* JSON-RPC error response) on an unknown method.
+	* @param method - the JSON-RPC method name.
+	* @param params - the raw params object from the wire.
+	* @returns the handler's result, to be serialized as the response.
+	*/
+	async handleRequest(method, params) {
+		switch (method) {
+			case "initialize": return this.initialize(params);
+			case "session/prompt":
+				if (params?.timeZone !== void 0 && typeof params.timeZone !== "string") throw new TypeError("session/prompt timeZone must be a string");
+				return this.prompt(params);
+			case "session/query":
+				if (typeof params?.sessionId !== "string" || params.sessionId.length === 0 || Object.keys(params).some((key) => key !== "sessionId" && key !== "contentBlocks" && key !== "timeZone")) throw new TypeError("session/query requires a non-empty sessionId and contentBlocks, with an optional timeZone");
+				if (params.timeZone !== void 0 && typeof params.timeZone !== "string") throw new TypeError("session/query timeZone must be a string");
+				return this.query({
+					sessionId: brandString(params.sessionId),
+					contentBlocks: queryContent(params.contentBlocks),
+					...params.timeZone === void 0 ? {} : { timeZone: params.timeZone }
+				});
+			case "session/resume": {
+				if (typeof params?.sessionId !== "string" || params.sessionId.length === 0) throw new TypeError("session/resume requires a non-empty sessionId string");
+				const unknownKey = Object.keys(params).find((key) => key !== "sessionId" && key !== "permissionMode");
+				if (unknownKey !== void 0) throw new TypeError(`unknown session/resume parameter ${JSON.stringify(unknownKey)}; expected sessionId and optional permissionMode`);
+				const { sessionId, permissionMode } = params;
+				if (permissionMode !== void 0 && (typeof permissionMode !== "string" || permissionMode.length === 0)) throw new TypeError("session/resume permissionMode must be a non-empty string");
+				return this.resume({
+					sessionId,
+					...permissionMode === void 0 ? {} : { permissionMode }
+				});
+			}
+			case "session/wait": {
+				const sessionId = params?.sessionId;
+				if (typeof sessionId !== "string") throw new TypeError("session/wait requires a sessionId string");
+				return this.wait({ sessionId });
+			}
+			case "session/working-directory/get":
+			case "session/working-directory/set":
+				if (typeof params?.sessionId !== "string" || params.sessionId.length === 0) throw new TypeError("working-directory requests require a non-empty sessionId");
+				if (method === "session/working-directory/get") return this.getWorkingDirectory({ sessionId: params.sessionId });
+				if (typeof params.path !== "string") throw new TypeError("working-directory set requires a path string");
+				return this.setWorkingDirectory({
+					sessionId: params.sessionId,
+					path: params.path
+				});
+			case "shutdown": return this.shutdown();
+			default: throw new Error(`unknown DeepSeek Harness SDK runtime method: ${method}`);
+		}
+	}
+	async getOrCreateSession(sessionId) {
+		if (this.shuttingDown) throw new Error("SDK server is shutting down");
+		this.scheduledSessions.delete(sessionId);
+		const existing = this.sessions.get(sessionId);
+		if (existing) return existing;
+		const pending = this.sessionCreations.get(sessionId);
+		if (pending) return pending;
+		return this.openSession(sessionId, false);
+	}
+	openSession(sessionId, resume, permissionMode) {
+		const creation = this.createSession(sessionId, resume, permissionMode);
+		this.sessionCreations.set(sessionId, creation);
+		creation.then(() => {
+			this.sessionCreations.delete(sessionId);
+		}, () => {
+			this.sessionCreations.delete(sessionId);
+		});
+		return creation;
+	}
+	async createSession(sessionId, resume, permissionMode) {
+		const permissions = permissionMode === void 0 ? void 0 : this.ctx.get("permissionPresets");
+		if (permissionMode !== void 0) {
+			if (permissions === void 0) throw new Error("session/resume permissionMode requires the permission-presets service");
+			permissions.resolve(permissionMode);
+		}
+		if (resume && (await this.ctx.get("sessionPersistence")?.stat(brandString(sessionId)))?.header.origin === "subagent") throw new Error(`subagent session "${sessionId}" cannot be resumed directly; resume its root session instead`);
+		const agentOptions = {
+			provider: this.provider,
+			model: this.model,
+			...this.reasoningEffort === void 0 ? {} : { reasoningEffort: this.reasoningEffort },
+			...this.maxTokens === void 0 ? {} : { maxTokens: this.maxTokens }
+		};
+		const fs = this.ctx.get("fs");
+		const cwd = fs === void 0 ? this.cwd : fs.processPath(await fs.resolve(this.cwd));
+		const rec = {
+			handle: await (resume ? this.ctx.agents.resume({
+				resumeSessionId: brandString(sessionId),
+				agentOptions,
+				setup: (_agentCtx, agent) => {
+					if (permissionMode !== void 0 && permissions !== void 0) permissions.set(agent.session, permissionMode);
+					const previous = agent.model.current();
+					const selection = { ...agentOptions };
+					if (selection.reasoningEffort === void 0 && previous !== void 0 && previous.provider === selection.provider && previous.model === selection.model && previous.reasoningEffort !== void 0) selection.reasoningEffort = previous.reasoningEffort;
+					agent.model.select(selection);
+				}
+			}) : this.ctx.agents.create({
+				sessionId: brandString(sessionId),
+				meta: { cwd },
+				agentOptions
+			})),
+			failure: void 0,
+			disposal: void 0
+		};
+		this.sessions.set(sessionId, rec);
+		return rec;
+	}
+	hasAdapterFor(provider) {
+		return this.ctx.get("llm")?.listProviders().some((entry) => entry.id === provider) ?? false;
+	}
+};
+//#endregion
+//#region lib/types/index.js
+/**
+* SDK-facing JSON-RPC plugin over stdio. The selected dsh profile decides
+* whether to load it; see the single-launch Agent Note and package README.
+* Stdout is reserved for protocol frames, so the tree must not load a stdout logger.
+* This plugin answers `shutdown`, disposes the complete root runtime, and exits 0; the app bin
+* owns EOF and signal exits. Keep named plugin exports with no default export so
+* Loader `unwrapExports` preserves `name`, `inject`, `Config`, and `apply`.
+*
+* @module @deepseek-ai/dsh-sdk-jsonrpc-server
+*/
+const name = "sdk-jsonrpc-server";
+const inject = ["agents", "workingDirectory"];
+const Config = Schema.object({
+	maxTokensAsSuccess: Schema.boolean().default(false),
+	startupWaitMs: Schema.natural().max(MAX_TIMER_DELAY_MS).default(0)
+});
+/**
+* Serve SDK requests over the configured streams. Effect disposal shuts down
+* SDK-created agents and closes the transport. A `shutdown` response is flushed
+* before the root runtime is disposed and the process exits 0; the app bin
+* owns root-context disposal for EOF and signals.
+*/
+function apply(ctx, config) {
+	const resolvedConfig = config;
+	const rootFiber = ctx[Context.root].fiber;
+	/* v8 ignore next -- production stdio wiring; tests always inject the runtime hooks */
+	const input = config.input ?? process.stdin;
+	/* v8 ignore next -- production stdio wiring; tests always inject the runtime hooks */
+	const output = config.output ?? process.stdout;
+	/* v8 ignore next -- production exit wiring; tests always inject the runtime hooks */
+	const exit = config.exit ?? ((code) => {
+		process.exit(code);
+	});
+	/* v8 ignore next -- production process wiring; tests always inject the runtime hooks */
+	const processEvents = config.processEvents ?? process;
+	const transport = new JsonRpcLineTransport(input, output);
+	const server = new HarnessSdkJsonRpcServer(ctx, transport, {
+		maxTokensAsSuccess: resolvedConfig.maxTokensAsSuccess,
+		startupWaitMs: resolvedConfig.startupWaitMs,
+		runtime: observeRuntime(ctx, rootFiber, processEvents, input)
+	});
+	ctx.provide("sdkSessionActivation", { ready: true });
+	let exitTask;
+	const disposeAndExit = () => {
+		exitTask ??= (async () => {
+			await Promise.allSettled([Promise.resolve().then(() => transport.flush())]);
+			await Promise.allSettled([Promise.resolve().then(() => rootFiber.dispose())]);
+			exit(0);
+		})();
+		return exitTask;
+	};
+	transport.onRequest(async (method, params) => {
+		if (method === "initialize") await ctx.get("loader")?.await();
+		const result = await server.handleRequest(method, params);
+		if (method === "shutdown") setImmediate(() => {
+			disposeAndExit();
+		});
+		return result;
+	});
+	ctx.effect(() => {
+		transport.start();
+		return async () => {
+			await server.shutdown();
+			transport.close();
+		};
+	}, "jsonrpc.serve");
+}
+//#endregion
+export { Config, HarnessSdkJsonRpcServer, apply, inject, name };
