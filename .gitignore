@@ -2,3 +2,6 @@ node_modules/
 .gradle/
 .toolchain-dl/
 logs/
+# 更新产出的多版本 vendor 目录（185MB+/版，不入库；用 scripts/update-vendor.sh 重建）
+vendor-0.*/
+vendor-current
