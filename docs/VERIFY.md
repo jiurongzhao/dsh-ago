@@ -46,8 +46,29 @@ node test/smoke.mjs
 2. **`su -c` 无需密码**：本机 `su` 可直接提权（`su -c 'id'` 输出 `uid=0`），
    因此 PTY 能直接起 root shell；在需要密码或 Mágisk 弹窗的设备上要另配策略。
 
+## 真实 dsh 上游验证（2026-12-09，成功）
+
+不只假上游：本机 `npm install @deepseek-ai/dsh@0.2.2-rc.5`（671 个包）后，用真实
+`dsh web` 作上游重跑，结果如下。
+
+**关键发现：dsh web 自带鉴权**——启动时打印 `http://127.0.0.1:<port>/?token=...`，
+不带 token 一律 401。因此反代必须替浏览器补 token，且**只在没有 `dsh-auth-*` cookie 时补**；
+若每次都补，dsh 会无限 303。
+
+| 检查项 | 结果 |
+|---|---|
+| 启动时捕获 dsh token | ✅ 日志出现「已捕获 dsh 鉴权 token」 |
+| `GET http://127.0.0.1:8080/`（带 cookie 跟随重定向） | ✅ **200，41,452 字节** |
+| 页面含真实 `__DSH_BOOT__` 引导载荷 | ✅ 出现 1 次 |
+| 页面标题 | ✅ `<title>DeepSeek Harness</title>` |
+| 注入 `panel.js`（悬浮终端） | ✅ 出现 1 次 |
+| 注入 `__TERM_TOKEN__` | ✅ 出现 1 次 |
+
+即：**官方 DSH Web 界面经我们的反向代理完整返回，并成功注入了终端面板**——这是本仓库
+第一次用真实上游验证通过。
+
 ## 尚未验证（诚实边界）
 
-- 真实 `dsh web` 上游（需要 `vendor` 的第三方依赖 `npm install`，本仓库只放了 `@deepseek-ai/*`）
+- ~~真实 `dsh web` 上游~~ → 已于 2026-12-09 用 `@deepseek-ai/dsh@0.2.2-rc.5` 验证通过（见上一节）
 - Android 端 ActivityView 嵌入与静默安装（需真机 + Chromium APK）
 - xterm.js / fit.js 静态资源（需从 npm 包 `xterm@5`、`xterm-addon-fit` 复制）

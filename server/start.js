@@ -44,9 +44,32 @@ let shuttingDown = false;
 // 启动 DSH Web 服务，仅监听本机回环地址。
 dshChild = spawn(
   process.execPath,
-  [path.join(DSH_VENDOR, 'lib', 'bin.js'), 'web', '--port', String(DSH_PORT), '--host', '127.0.0.1'],
-  { cwd: DSH_VENDOR, env: process.env, stdio: 'inherit' }
+  [path.join(DSH_VENDOR, 'lib', 'bin.js'), 'web', '--port', String(DSH_PORT), '--host', '127.0.0.1', '--no-open'],
+  { cwd: DSH_VENDOR, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] },
 );
+
+// dsh web 自带鉴权：启动时打印 http://127.0.0.1:<port>/?token=...
+// 反代必须替浏览器补上这个 token（否则一律 401）。
+let upstreamToken = null;
+let tokenWaiters = [];
+function whenTokenReady() {
+  if (upstreamToken !== null) return Promise.resolve(upstreamToken);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('等待 dsh token 超时（15s）')), 15000);
+    tokenWaiters.push((token) => { clearTimeout(timer); resolve(token); });
+  });
+}
+function scanToken(text) {
+  const m = /[?&]token=([A-Za-z0-9_\-]+)/.exec(text);
+  if (m && m[1] && upstreamToken === null) {
+    upstreamToken = m[1];
+    for (const waiter of tokenWaiters) waiter(upstreamToken);
+    tokenWaiters = [];
+    console.log('[start] 已捕获 dsh 鉴权 token');
+  }
+}
+dshChild.stdout.on('data', (chunk) => { const text = chunk.toString(); scanToken(text); process.stdout.write(text); });
+dshChild.stderr.on('data', (chunk) => { const text = chunk.toString(); scanToken(text); process.stderr.write(text); });
 
 dshChild.on('error', (error) => {
   console.error('DSH 子进程启动失败：', error.message);
@@ -163,6 +186,26 @@ proxyServer = http.createServer((req, res) => {
     res.end('Bad Request');
     return;
   }
+  // dsh web 需要 token 才能访问：启动早期先等它打印出 token，再放行。
+  whenTokenReady()
+    .then(() => {
+      // 只在「还没有 dsh 鉴权 cookie」时补 token：
+      // dsh 见到 token 会 303 下发 cookie 并重定向，若每次都补 token 会无限 303。
+      const hasAuthCookie = String(req.headers.cookie ?? '').includes('dsh-auth-');
+      if (upstreamToken !== null && !hasAuthCookie && !url.searchParams.has('token')) {
+        url.searchParams.set('token', upstreamToken);
+        req.url = `${url.pathname}${url.search}`;
+      }
+      dispatch(req, res, url);
+    })
+    .catch((error) => {
+      res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end(`dsh 尚未就绪：${error instanceof Error ? error.message : String(error)}`);
+    });
+});
+
+/** 真正的分发逻辑（token 就绪后调用）。 */
+function dispatch(req, res, url) {
   if (req.method === 'GET' && url.pathname.startsWith('/__dsh/')) {
     try {
       serveStatic(req, res, url.pathname);
@@ -177,7 +220,7 @@ proxyServer = http.createServer((req, res) => {
     return;
   }
   proxy.web(req, res);
-});
+}
 // 转发 DSH 自身的 WebSocket 升级请求。
 proxyServer.on('upgrade', (req, socket, head) => {
   proxy.ws(req, socket, head);
