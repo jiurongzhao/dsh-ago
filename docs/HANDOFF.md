@@ -60,6 +60,7 @@ Android APK（com.dshago）
 | **App 内内核更新（点击）** | 检查 6ms；force 重装 **5,711 ms**（308.8MB 本地源）；坏 sha **3,277 ms** 拒绝、版本不变 | `docs/KERNEL-UPDATE.md` §7 |
 | **官方设置页更新入口** | 官方「设置→版本与更新」里一行「DSH AGO（Android）」：检查→更新→已是最新全链路；首启 6015ms（含插件）；update 316MB 本地源 | `docs/RUNTIME-UPDATE.md` §10 |
 | 更新失败路径 | sha256 不一致 **2.1s** 拒绝；runtime 不切换、服务不断 | 同上 |
+| 降级/升级回测 | alpha.5 → alpha.4 → alpha.5 全程走官方设置页入口；修掉 7070 残留 bug | `docs/RUNTIME-UPDATE.md` §11 |
 | 反代（无 cookie） | **200 / 0 重定向**；WS `/api/remote.mux` → **101** | `docs/RUNTIME-UPDATE.md`、`KNOWN-LIMITS` 12.2 |
 | 嵌入式内核 | `dumpsys display` 见 `Display 16`；截图显示 DSH UI | `docs/KERNEL-UPDATE.md` §5 |
 | 控制面开销 | +105ms（噪声级） | `docs/DATA-MEMBRANE.md` |

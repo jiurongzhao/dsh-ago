@@ -519,7 +519,7 @@ plugin/dshago-updates/            DSH client 插件（注册 settings.general.gr
 
 | 项 | 实测 |
 |---|---|
-| 新 APK | **261,710,741 B**，sha256 `45b506b4…0ee201e6`；assets `runtime.tar.zst` 260,888,400 B（含插件 9 条 plugin/ 条目） |
+| 新 APK | **261,710,741 B**，sha256 `817751da…958d5e1`（修复 7070 残留后的构建，见 §11）；assets `runtime.tar.zst` 260,888,400 B（含插件 9 条 plugin/ 条目） |
 | 首启（pm clear 后） | 解压 **6015 ms（zstd，71,452 条目）**；8080=200；boot roster 含 `@dshago/dshago-updates` |
 | bridge | `GET /__dshago/bridge.json` → 200 `{"port":18091,...}`；控制服务 `/status` 200；无 token → **401**；OPTIONS → 200 + CORS；`POST /check` → **202** |
 | 设置页行（初始） | `DSH AGO（Android）｜运行环境 0.2.3-alpha.4 · 内核 153.0.8010.37｜[检查更新]` |
@@ -534,3 +534,48 @@ plugin/dshago-updates/            DSH client 插件（注册 settings.general.gr
 
 **限制**：bridge 文件经 8080 对任何本机进程可见（与 8080 已认证通道同信任级，见 KNOWN-LIMITS 12.8）；
 插件必须随 runtime 一起发布，手写 runtime 漏掉 `plugin/` 会让入口消失；官方 updater 那个 desktop 按钮本身仍不可用（web profile 没有 desktop carrier）。
+
+
+---
+
+## 11. 降级 → 再升级回测（2026-12-10，官方设置页入口）
+
+按用户要求做了一次「降版本，再升级回去」：全程走官方「设置 → 版本与更新」里的那一行，不碰命令。
+
+### 11.1 降级（alpha.5 → alpha.4）
+
+- 清单切到本地 `manifest-alpha.4.json`（载荷 = 当前 APK assets 里的 runtime，version 0.2.3-alpha.4，含插件）；
+- 设置页行：`运行环境 0.2.3-alpha.5 … [检查更新]` → 检查完成 → `[更新]` →
+  下载 **316.17 MB**（本机源）→ 解压 71,453 条目 → 原子切换 `runtime-0.2.3-alpha.4` → 重启 node → 健康检查；
+- 结果：`runtime.version=0.2.3-alpha.4`、软链切换、**8080=200**、控制服务 `{"runtime":"0.2.3-alpha.4","stage":"更新完成","error":null}`；
+- 截图 `docs/images/official-updates-row-downgraded.png`（降级后行内版本变 alpha.4）。
+
+### 11.2 第一次降级失败与真 bug（已修）
+
+首测降级时，新版本健康检查失败并回滚，且回滚后服务也起不来（8080=000）。`dsh.log` 真实报错：
+
+```
+dsh: startup failed: ... listen EADDRINUSE: address already in use 127.0.0.1:7070
+```
+
+根因：`RuntimeUpdater` 用 **canonical** 版本目录 `<files>/runtime-2.3-alpha.5` 起 node，它 spawn 的 dsh 子进程
+cmdline 是 `.../files/runtime-2.3-alpha.5/bin/node .../vendor-current/.../lib/bin.js ...`；而
+`RootNodeLauncher.killDshChildren()` 的 pgrep 正则只匹配软链路径 `.../files/runtime/vendor-current/...`，
+**匹配不到 `runtime-<ver>` 形态** → 旧 dsh 子进程存活、占着 7070 → 新 node 起不来 → 误回滚（回滚也抢不到 7070）。
+修复：正则改为 `<prefix>/files/runtime[^/]*/vendor-current/node_modules/@deepseek-ai/dsh/lib/bin[.]js`，
+覆盖 `runtime` 与 `runtime-<ver>`、`/data/data` 与 `/data/user/0` 两种前缀（2026-12-10 修复并重测通过）。
+
+### 11.3 升级回 alpha.5
+
+- 清单切回 `manifest-alpha.5.json`；行内 `[检查更新]` → `[更新]` → 下载/解压/切换 `runtime-0.2.3-alpha.5` → 重启 → 健康检查通过；
+- `logcat`：`健康检查通过；清理旧版本：runtime-2.3-alpha.4`；设备上只余 `runtime-2.3-alpha.5`；
+- 结果：`runtime.version=0.2.3-alpha.5`、8080=200、插件仍在（`[start] 更新入口插件已启用 …runtime-0.2.3-alpha.5/plugin/…`）；
+- 刷新后检查：行内 `已是最新`；截图 `docs/images/official-updates-row-after-reupgrade.png`。
+
+### 11.4 行为说明
+
+- 更新通道**不比较版本顺序**：`manifest.version != runtime.version` 就会应用，所以「降级」是被允许的
+  （测试、回退都靠它）；想禁止降级需要在 `RuntimeUpdater` 加版本序判断（未做）。
+- 每次更新后 **页面需要刷新**（node 重启会断开页面 WebSocket）；bridge 文件会写到新 runtime 目录，
+  `/__dshago/bridge.json` 仍 200。
+- 修复后的最终 APK：**261,710,741 B，sha256 `817751da9bf98cb7fdd69d54b1e0d00b2acc35e548733c0a3175ab5e3958d5e1`**。

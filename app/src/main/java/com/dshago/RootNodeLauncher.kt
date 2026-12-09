@@ -303,14 +303,19 @@ object RootNodeLauncher {
      * 用「带 runtime 路径 + `bin[.]js`」的 pgrep 正则精确定位：
      *   - 方括号让 su/sh 包装进程自身的 cmdline（含字面量 `bin[.]js`）不匹配；
      *   - 路径限定确保不会误杀容器里别的 dsh（例如 /opt/node26 的那份，3080 会话）。
+     *   - 目录段必须写 `runtime[^/]*` 而非 `runtime`：它同时匹配首启解压的软链目录
+     *     `files/runtime` 和 RuntimeUpdater 解压出的 canonical 版本目录 `files/runtime-<ver>`。
+     *     后者才是更新/回滚后 [restartFromRuntimeDir] 的 activeDir，它 spawn 的 dsh 子进程
+     *     cmdline 是 `/data/data/<pkg>/files/runtime-0.2.3-alpha.5/.../lib/bin.js`；
+     *     只写死 `runtime` 会漏掉这种形态 → 旧子进程存活并占住 7070（2026-12-10 降级复测）。
      */
     private fun killDshChildren(ctx: Context): Int {
         val rel = "/node_modules/@deepseek-ai/dsh/lib/bin[.]js"
         val files = ctx.filesDir.absolutePath
         val patterns = linkedSetOf(
-            "$files/runtime/vendor-current$rel",
-            "/data/data/${ctx.packageName}/files/runtime/vendor-current$rel",
-            "/data/user/0/${ctx.packageName}/files/runtime/vendor-current$rel",
+            "$files/runtime[^/]*/vendor-current$rel",
+            "/data/data/${ctx.packageName}/files/runtime[^/]*/vendor-current$rel",
+            "/data/user/0/${ctx.packageName}/files/runtime[^/]*/vendor-current$rel",
             "$DIR/vendor-current$rel",
         )
         var killed = 0
