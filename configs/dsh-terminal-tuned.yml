@@ -1,0 +1,146 @@
+# dsh-terminal-tuned.yml — 内嵌终端（PTY）体验调优 patch 片段（修正版）
+#
+# 关键结论（全部已在本机实测验证，勿再用会报错的写法）：
+#   1. `dsh-terminal-bash` 位于 agent preset「minimal」的 persistent-shell 组里：
+#        preset-minimal -> config.plugins -> persistent-shell(cordis:group) -> terminal-bash
+#      顶层直接写 `- id: terminal-bash` 会报 `patch: entry "terminal-bash" not found`（已实测）。
+#   2. 官方 patch 方言（compositions.md / composition-reference.md）：用 `id` 命中的行，
+#      `config` 是「整体替换、绝不深合并」，因此覆盖 preset 内嵌插件必须重述完整 config
+#      （id + plugins + 其它字段）。只给 `config.plugins` 会丢掉 `id`，实测启动报
+#      `ValidationError: $.id missing required value`。
+#   3. `dsh-terminal-panel`（实验 bundle）不在当前 web profile 里（`--dump-default-config`
+#      无该行），其 promptSilenceMs / probeIntervalMs / startupSilenceMs 等字段对当前实例无效。
+#   4. `TERM` 被 dsh-terminal-bash 的 childEnvironment 硬编码为 `dumb`（官方代码），配置改不了。
+#
+# 用法：把下面这一条 `- id: preset-minimal ...` 整段粘进 profile 的 `cordis.patch.yml`
+#   （顶层 YAML 数组）。也可以整体 `dsh web --patch ./configs/dsh-terminal-tuned.yml`
+#   先试跑验证，无误后再固化进 profile。
+#
+# 注意：这是对 preset-minimal 的「整体覆盖」。DSH 升级若改动该 preset 的插件清单或结构，
+#   需重新对照 vendor 里的 presets/minimal.patch.yml 同步本文件。
+# 数字环境：Cortex 容器（aarch64 glibc，5.10 内核），真机 Cortex 上数值可能不同。
+
+- id: preset-minimal
+  name: '@deepseek-ai/dsh-agent-preset'
+  config:
+    id: minimal
+    order: 3
+    plugins:
+      # 以下 persona / tool-fs / compaction 与上游 presets/minimal.patch.yml 保持一致，
+      # 仅 persistent-shell 组内的 terminal-bash 按基准做了调优。
+      - id: persona
+        name: '@deepseek-ai/dsh-persona'
+        config:
+          prefix: You are a helpful software engineer assistant.
+          complete: true
+          includeRuntimeContext: false
+      - id: tool-fs
+        name: '@deepseek-ai/dsh-tool-fs'
+        config:
+          read: false
+          readImage: true
+          write: false
+          edit: false
+      - id: compaction
+        name: cordis:group
+        group: true
+        isolate:
+          compaction: true
+        config:
+          - id: compaction-basic
+            name: '@deepseek-ai/dsh-compaction-basic'
+          - id: command-compact
+            name: '@deepseek-ai/dsh-command-compact'
+      - id: persistent-shell
+        name: cordis:group
+        group: true
+        isolate:
+          terminals: true
+        config:
+          - id: pty
+            name: '@deepseek-ai/dsh-terminal'
+          - id: terminal-bash
+            name: '@deepseek-ai/dsh-terminal-bash'
+            disabled: !!js process.platform === 'win32'
+            config:
+              # 启动命令保持精简：登录 shell(-l) 加载 /etc/profile + ~/.profile + ~/.bashrc，
+              # 实测约 27ms；--noprofile --norc 约 7ms。DSH 默认已是精简，显式写出以免误改。
+              shellArgs: ['--noprofile', '--norc', '-i']
+
+              # 命令完成检测轮询：50 -> 20ms（was 50）。
+              # 实测「提示符回归 -> 判定完成」延迟 ≈ 2×pollIntervalMs（50ms≈101ms，20ms≈41ms），
+              # 每条命令往返约省 60ms。代价仅是前台探测频率翻倍，20ms 仍低开销。
+              pollIntervalMs: 20
+
+              # 「无输出即完成」兜底判定的静默时长：3000 -> 1000ms（was 3000）。
+              # 让长命令结束后的 inferred_idle 兜底提前 2s 返回；有 >1s 静默的流式命令有
+              # 被误判风险，但主判定是 stdin_read（提示符回归），此项只是兜底。
+              idleSilenceMs: 1000
+
+              # 滚动历史：逻辑行 10000 -> 3000（was 10000）；保留字节 4MB -> 1MB（was 4MB）。
+              # 每会话的 BoundedTextBuffer 最多少留 ~3MB，多会话并发时内存下降明显。
+              scrollbackLines: 3000
+              scrollbackMaxBytes: 1048576
+
+              # 单次 read/结算视口字节上限：保持 256KB 默认（was 262144）。
+              # 实测 PTY 吞吐约 42–45MB/s 且由生产者决定，读批大小不改变吞吐，无需调。
+              maxReadBytes: 262144
+
+              # 约束：handoffGraceMs >= pollIntervalMs；promptTailGraceMs=0 表示不额外延长。
+              handoffGraceMs: 500
+              promptTailGraceMs: 0
+
+              # 单次 send 绝对上限：保持 preset 里已给的 300s（长命令不误杀）。
+              timeoutMs: 300000
+          - id: persistent-bash
+            name: '@deepseek-ai/dsh-tool-bash-persistent'
+            disabled: !!js process.platform === 'win32'
+            config:
+              timeoutMs: 300000
+              description: |-
+                Run commands in a bash shell
+                * When invoking this tool, the contents of the "command" parameter does NOT need to be XML-escaped.
+                * Network access depends on the task environment. Prefer configured mirrors/proxies when they are available.
+                * State is persistent across command calls and discussions with the user.
+                * To inspect a particular line range of a file, e.g. lines 10-25, try 'sed -n 10,25p /path/to/the/file'.
+                * Please avoid commands that may produce a very large amount of output.
+                * Please run long lived commands in the background, e.g. 'sleep 10 &' or start a server in the background.
+          - id: terminal-pwsh
+            name: '@deepseek-ai/dsh-terminal-bash'
+            disabled: !!js process.platform !== 'win32'
+            config:
+              shellDialect: pwsh
+              timeoutMs: 300000
+          - id: persistent-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh-persistent'
+            disabled: !!js process.platform !== 'win32'
+            config:
+              timeoutMs: 300000
+              description: |-
+                Run commands in a PowerShell shell
+                * When invoking this tool, the contents of the "command" parameter does NOT need to be XML-escaped.
+                * You don't have access to the internet via this tool.
+                * State is persistent across command calls and discussions with the user.
+                * Use native Windows paths (C:\...) and $env:NAME variables; this is PowerShell, not bash.
+                * Please avoid commands that may produce a very large amount of output.
+                * Please run long lived commands in the background, e.g. 'Start-Job' or start a server with Start-Process.
+
+# ---------------------------------------------------------------------------
+# 未生效项（如实说明）：@deepseek-ai/dsh-terminal-panel
+#   当前 web profile 只启用 dsh-terminal / dsh-terminal-bash（都在 preset 的
+#   persistent-shell 组里），dsh-terminal-panel（实验 bundle）并未被加载，其字段
+#   promptSilenceMs / startupSilenceMs / probeIntervalMs / preferredShells /
+#   environment 对当前实例不起作用。以下片段仅在「启用实验终端 bundle」后才有意义，整段注释：
+#
+# - id: optional-terminal-panel
+#   name: '@deepseek-ai/dsh-terminal-panel'
+#   config:
+#     environment:
+#       PAGER: cat
+#       GIT_PAGER: cat
+#     promptSilenceMs: 150      # was 300
+#     idleSilenceMs: 1000       # was 3000
+#     probeIntervalMs: 500      # was 1000
+#     preferredShells: []
+#
+# 结论：本片段对当前 profile 的落地只需上面那一整条 `- id: preset-minimal ...`。
