@@ -212,3 +212,20 @@ socket/connect/bind/listen/sendto/recvfrom/getaddrinfo/...`（约 25 个入口�
 下一轮再展开：CaMeL/FIDES（value/IFC）、AgentSpec（规则 DSL）、Progent/IntentFlow/AgentCap（参数/意图/能力）、
 Conflux（principal 交集）、ShieldAgent/ACP（轨迹/stateful admission）、CIPO（原子 vs skill）、
 AgentCgroup（资源）、minijail（seccomp/rlimit）、ptrace 沙箱、sandboxfs/FUSE、IsolateGPT、OTel GenAI/OpenInference（span 原子）。
+
+---
+
+## 11. 全量原子注册表（刀 A，2026-12-10 生成）
+
+产物：`control/atoms.json`（860 条，458 KB）、`control/atoms-report.md`（统计）、`scripts/gen-atoms.mjs`（生成器，幂等）。
+
+- **总数 860，与 `CONTROL-INVENTORY` 完全一致**；kind：function 384 / class 162 / var-let 14 / const 281 / const-object 11 / forwarded 8；
+- wrappability：🟢560 / 🟡292 / 🔴8；
+- `depth_ceiling` 分布：**3=256（fs/net/exec）、2=0（D2 是实现深度，不是导出的语义上限）、1=161（ctx/data）、0=443（config/pure）**；
+- `effect_class`：fs110 / net98 / exec48 / ctx75 / data86 / config312 / pure131 / res0（资源没有 JS 导出面，只能走 D3 cgroup/rlimit）；
+- **深绑定覆盖 417/860**：`js+deep` 409、`deep-only` 8、`js-only` 443；
+- 每条字段：`atom / package / module / export / kind / wrappability / effect_class / depth_ceiling / mechanisms / deep_bindings / enforcement / status`；
+- 「D0 不可包但深绑定可覆盖」共 8 条（3 fs/net/exec 转发 + 5 ctx/data），报告 §5.1 单列；
+- 口径差异：全量 308 模块 1458 个导出名、exports 暴露 165 个入口 940 名；doc 860 只计 108 个声明入口，差 80 个来自 57 个同包辅助模块（类型/typert/client/runner），报告 §0 可复算，未硬凑。
+
+复现：`node scripts/gen-atoms.mjs`（只读扫描，不执行 vendor 模块；跑两次产物 sha 不变）。
