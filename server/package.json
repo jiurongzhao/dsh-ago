@@ -1,0 +1,15 @@
+{
+  "name": "dsh-ago-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "DSH 反向代理与 root PTY 服务端",
+  "main": "start.js",
+  "scripts": {
+    "start": "node start.js"
+  },
+  "dependencies": {
+    "http-proxy": "^1.18.1",
+    "node-pty": "^1.0.0",
+    "ws": "^8.18.0"
+  }
+}

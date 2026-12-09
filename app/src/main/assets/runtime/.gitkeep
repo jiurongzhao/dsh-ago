@@ -1,0 +1,6 @@
+放置 runtime：
+  node                  aarch64 Linux glibc 可执行文件
+  start.js / panel.js / static/   ← 从 server/ 复制
+  vendor/deepseek-ai/             ← 从仓库 vendor/ 复制
+  node_modules/                   ← ws / node-pty / http-proxy（node-pty 需在本目标平台预编译）
+见 docs/BUILD.md。

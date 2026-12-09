@@ -1,0 +1,251 @@
+/*
+ * 安全提示：本服务会创建 root 权限的 PTY，token 是唯一的访问防线。
+ * 所有服务仅绑定 127.0.0.1；不要将端口暴露到公网或其它网卡。
+ * 日志不得打印 token；分享日志前仍应检查注入页面等内容。
+ */
+'use strict';
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+const httpProxy = require('http-proxy');
+const pty = require('node-pty');
+const { WebSocketServer } = require('ws');
+
+const DSH_VENDOR = process.env.DSH_VENDOR || '/data/local/tmp/dsh-ago/vendor/deepseek-ai';
+const STATIC_DIR = path.join(__dirname, 'static');
+const PANEL_PATH = path.join(__dirname, 'panel.js');
+const TERM_TOKEN = crypto.randomBytes(32).toString('hex');
+const DSH_PORT = 7070;
+const PROXY_PORT = 8080;
+const PTY_PORT = 8081;
+const HOST = '127.0.0.1';
+
+const ptyProcesses = new Set();
+let dshChild;
+let proxyServer;
+let ptyServer;
+let proxy;
+let shuttingDown = false;
+
+// 启动 DSH Web 服务，仅监听本机回环地址。
+dshChild = spawn(
+  process.execPath,
+  [path.join(DSH_VENDOR, 'lib', 'bin.js'), 'web', '--port', '7070', '--host', '127.0.0.1'],
+  { cwd: DSH_VENDOR, env: process.env, stdio: 'inherit' }
+);
+
+dshChild.on('error', (error) => {
+  console.error('DSH 子进程启动失败：', error.message);
+  shutdown(1);
+});
+dshChild.on('exit', (code, signal) => {
+  if (!shuttingDown) {
+    console.error(`DSH 子进程退出：code=${code} signal=${signal}`);
+    shutdown(code || 1);
+  }
+});
+
+proxy = httpProxy.createProxyServer({
+  target: `http://${HOST}:${DSH_PORT}`,
+  ws: true
+});
+proxy.on('error', (error, req, res) => {
+  console.error('反向代理错误：', error.message);
+  if (res && res.writeHead && !res.headersSent) {
+    res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Bad Gateway');
+  }
+});
+
+function contentType(filePath) {
+  const types = {
+    '.js': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.html': 'text/html; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.map': 'application/json; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+    '.woff': 'font/woff',
+    '.woff2': 'font/woff2'
+  };
+  return types[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
+}
+
+// 仅允许读取 server/static 内的文件，规范化路径后校验目录边界。
+function serveStatic(req, res, pathname) {
+  const relative = decodeURIComponent(pathname.slice('/__dsh/'.length));
+  if (relative === 'panel.js') {
+    const source = fs.readFileSync(PANEL_PATH, 'utf8');
+    res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+    res.end(source);
+    return;
+  }
+  const normalized = path.normalize(relative).replace(/^(\.\.(\/|\\|$))+/, '');
+  const filePath = path.resolve(STATIC_DIR, normalized);
+  if (filePath !== STATIC_DIR && !filePath.startsWith(STATIC_DIR + path.sep)) {
+    res.writeHead(403);
+    res.end('Forbidden');
+    return;
+  }
+  fs.stat(filePath, (statError, stat) => {
+    if (statError || !stat.isFile()) {
+      res.writeHead(404);
+      res.end('Not Found');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': contentType(filePath), 'Content-Length': stat.size });
+    fs.createReadStream(filePath).pipe(res);
+  });
+}
+
+// 获取上游 HTML，并在 </body> 前注入 token、xterm 与终端面板。
+function serveInjectedHtml(req, res) {
+  const options = {
+    hostname: HOST,
+    port: DSH_PORT,
+    path: req.url,
+    method: 'GET',
+    headers: { ...req.headers, host: `${HOST}:${DSH_PORT}`, 'accept-encoding': 'identity' }
+  };
+  const upstream = http.request(options, (upstreamRes) => {
+    if (upstreamRes.statusCode < 200 || upstreamRes.statusCode >= 300) {
+      res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers);
+      upstreamRes.pipe(res);
+      return;
+    }
+    const chunks = [];
+    upstreamRes.on('data', (chunk) => chunks.push(chunk));
+    upstreamRes.on('end', () => {
+      const html = Buffer.concat(chunks).toString('utf8');
+      const injection = `<script>window.__TERM_TOKEN__=${JSON.stringify(TERM_TOKEN)};</script>`
+        + '<link rel="stylesheet" href="/__dsh/xterm.css">'
+        + '<script src="/__dsh/xterm.js"></script>'
+        + '<script src="/__dsh/fit.js"></script>'
+        + '<script src="/__dsh/panel.js"></script>';
+      const output = html.replace('</body>', injection + '</body>');
+      const headers = { ...upstreamRes.headers };
+      delete headers['content-length'];
+      delete headers['content-encoding'];
+      headers['content-type'] = 'text/html; charset=utf-8';
+      res.writeHead(upstreamRes.statusCode, headers);
+      res.end(output);
+    });
+  });
+  upstream.on('error', (error) => {
+    console.error('获取 DSH 页面失败：', error.message);
+    if (!res.headersSent) res.writeHead(502);
+    res.end('Bad Gateway');
+  });
+  upstream.end();
+}
+
+proxyServer = http.createServer((req, res) => {
+  let url;
+  try {
+    url = new URL(req.url, `http://${HOST}:${PROXY_PORT}`);
+  } catch (error) {
+    res.writeHead(400);
+    res.end('Bad Request');
+    return;
+  }
+  if (req.method === 'GET' && url.pathname.startsWith('/__dsh/')) {
+    try {
+      serveStatic(req, res, url.pathname);
+    } catch (error) {
+      res.writeHead(400);
+      res.end('Bad Request');
+    }
+    return;
+  }
+  if (req.method === 'GET' && (url.pathname === '/' || url.pathname.endsWith('.html'))) {
+    serveInjectedHtml(req, res);
+    return;
+  }
+  proxy.web(req, res);
+});
+// 转发 DSH 自身的 WebSocket 升级请求。
+proxyServer.on('upgrade', (req, socket, head) => {
+  proxy.ws(req, socket, head);
+});
+proxyServer.listen(PROXY_PORT, HOST, () => {
+  console.log(`反向代理已监听 http://${HOST}:${PROXY_PORT}`);
+});
+
+ptyServer = new WebSocketServer({ host: HOST, port: PTY_PORT, path: '/term' });
+ptyServer.on('listening', () => {
+  console.log(`PTY WebSocket 已监听 ws://${HOST}:${PTY_PORT}/term`);
+});
+ptyServer.on('connection', (socket, req) => {
+  const url = new URL(req.url, `http://${HOST}:${PTY_PORT}`);
+  if (url.searchParams.get('token') !== TERM_TOKEN) {
+    socket.close(4001, 'Invalid token');
+    return;
+  }
+  let shell;
+  try {
+    shell = pty.spawn('su', ['-c', 'bash -l'], {
+      name: 'xterm-256color',
+      cols: 120,
+      rows: 32,
+      env: { ...process.env, TERM: 'xterm-256color' }
+    });
+  } catch (error) {
+    console.error('PTY 启动失败：', error.message);
+    socket.close(1011, 'PTY spawn failed');
+    return;
+  }
+  ptyProcesses.add(shell);
+  shell.onData((data) => {
+    if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ t: 'o', d: data }));
+  });
+  shell.onExit(() => {
+    ptyProcesses.delete(shell);
+    if (socket.readyState === socket.OPEN) socket.close(1000, 'PTY exited');
+  });
+  socket.on('message', (raw) => {
+    let message;
+    try {
+      message = JSON.parse(raw.toString());
+    } catch (error) {
+      return;
+    }
+    if (message.t === 'i' && typeof message.d === 'string') {
+      shell.write(message.d);
+    } else if (message.t === 'r' && Number.isInteger(message.cols) && Number.isInteger(message.rows)) {
+      const cols = Math.max(1, Math.min(message.cols, 1000));
+      const rows = Math.max(1, Math.min(message.rows, 1000));
+      shell.resize(cols, rows);
+    } else if (message.t === 's') {
+      shell.kill();
+      socket.close(1000, 'Closed');
+    }
+  });
+  socket.on('close', () => {
+    ptyProcesses.delete(shell);
+    shell.kill();
+  });
+  socket.on('error', () => {
+    ptyProcesses.delete(shell);
+    shell.kill();
+  });
+});
+
+function shutdown(exitCode = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  for (const shell of ptyProcesses) {
+    try { shell.kill(); } catch (error) { /* 进程可能已退出 */ }
+  }
+  ptyProcesses.clear();
+  if (ptyServer) ptyServer.close();
+  if (proxyServer) proxyServer.close();
+  if (proxy) proxy.close();
+  if (dshChild && !dshChild.killed) dshChild.kill('SIGTERM');
+  setTimeout(() => process.exit(exitCode), 500).unref();
+}
+process.on('SIGINT', () => shutdown(0));
+process.on('SIGTERM', () => shutdown(0));
