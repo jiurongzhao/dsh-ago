@@ -1,0 +1,10 @@
+{
+  "logPath": "audit.jsonl",
+  "rules": [
+    { "module": "@deepseek-ai/dsh-session-store", "export": "Session.append", "action": "audit", "pattern": ".*" },
+    { "module": "@deepseek-ai/dsh-session-store", "export": "SessionStore.prepare", "action": "audit", "pattern": ".*" },
+    { "module": "@deepseek-ai/dsh-session-store", "export": "SessionStore.get", "action": "audit", "pattern": ".*" },
+    { "module": "@deepseek-ai/dsh-agent-loop", "export": "ReactLoopAgent.step", "action": "audit", "pattern": ".*" },
+    { "module": "@deepseek-ai/dsh-tools", "export": "executeToolBatch", "action": "audit", "pattern": ".*" }
+  ]
+}

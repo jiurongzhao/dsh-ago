@@ -1,51 +1,29 @@
-# control/ — L2 控制层（实验性 PoC）
+# control/ — L2 数据膜（data membrane）
 
-用 Node ESM 模块加载钩子（`module.registerHooks`）在**不改 vendor 一个字节**的前提下，
-观测并（可选）包装 DSH 内部模块的导出函数。
+用 Node ESM 模块加载钩子（`module.registerHooks`）在**不改 vendor/app 一个字节**的前提下，
+对 DSH 内部模块的导出函数/类方法做**字段级控制**（audit / deny / redact）。
+
+> 详细设计、包装表、实测数字与复现命令见 [`docs/DATA-MEMBRANE.md`](../docs/DATA-MEMBRANE.md)。
 
 ## 文件
 
-- `hook.mjs` — 唯一的实现。通过 `NODE_OPTIONS=--import` 在进程最早阶段加载。
+- `hook.mjs` — 唯一实现。经 `NODE_OPTIONS=--import` 在进程最早阶段加载，维护「模块名 → 导出名」
+  包装表（覆盖 `docs/CONTROL-INVENTORY.md` Top 10），按 `policy.json` 规则决定 audit/deny/redact。
+- `policy.json` — 唯一配置。`{ logPath, rules: [{ module, export, action, pattern }] }`；
+  热更新（`fs.watch`），文件不存在 = kill switch（全部放行）。
+- `audit.jsonl` — 运行时自动产生的 append-only 审计（事件只追加，无删除/改写接口）。
 
 ## 用法
 
 ```bash
 cd /home/sfghhb/work/dsh-ago
 
-# 1) 只记录 @deepseek-ai/* 模块加载（JSONL）
-CONTROL_LOG=/tmp/load.log \
-NODE_OPTIONS="--import /home/sfghhb/work/dsh-ago/control/hook.mjs" \
-/opt/node26/bin/node vendor-current/node_modules/@deepseek-ai/dsh/lib/bin.js --version
-
-wc -l /tmp/load.log        # 加载记录数
-
-# 2) 记录 + 包装 executeToolBatch（before/after 拦截日志打到 stderr）
-CONTROL_WRAP=1 \
-NODE_OPTIONS="--import /home/sfghhb/work/dsh-ago/control/hook.mjs" \
-/opt/node26/bin/node /tmp/wrap-demo.mjs
+NODE_OPTIONS="--import $PWD/control/hook.mjs" \
+  /opt/node26/bin/node vendor-current/node_modules/@deepseek-ai/dsh/lib/bin.js web --port 3081 --no-open
 ```
 
-## 环境开关
+环境变量：`MEMBRANE_LOG`（审计路径，覆盖 policy.logPath）、`MEMBRANE_SUMMARY_MAX`（单条摘要字符上限）。
 
-| 变量 | 作用 |
-| --- | --- |
-| `CONTROL_LOG` | JSONL 加载日志路径；缺省写 stderr |
-| `CONTROL_WRAP=1` | 启用对 `@deepseek-ai/dsh-tools` 的 `executeToolBatch` 包装 |
+## 两条硬约束
 
-## 实现要点（详见 `../docs/MODULE-HOOK.md`）
-
-- `resolve` hook 只透传，绝不短路/改写，否则进程找不到模块。
-- `load` hook 必须是**同步**的：ESM loader 存在同步加载路径（`loader.loadSync`），
-  异步 load hook 会在该路径被 `ERR_INVALID_RETURN_PROPERTY_VALUE` 拒绝（实测见文档）。
-- 默认 loader 把 `source` 作为 `Buffer` 返回，包装时需 `toString('utf8')` 后拼接、再以字符串返回。
-- 包装利用 ESM 的**活绑定**：函数声明是可变的模块绑定，在定义模块末尾追加一次赋值，
-  即可让所有导入方（含 `ToolsService.execute()`）看到被包装后的版本。
-
-## 演示脚本（临时文件，不入库）
-
-```js
-// /tmp/wrap-demo.mjs
-import { executeToolBatch } from 'file:///home/sfghhb/work/dsh-ago/vendor-current/node_modules/@deepseek-ai/dsh-tools/lib/pipeline.js'
-const out = await executeToolBatch({ calls: [] }, {})
-console.log('[demo] executeToolBatch returned:', JSON.stringify(out))
-```
+1. 审计 append-only；2. `rm control/policy.json` 后下一轮热更新即全部放行。
