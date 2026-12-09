@@ -9,8 +9,8 @@ android {
 
     defaultConfig {
         applicationId = "com.dshago"
-        minSdk = 29          // ActivityView 需要 API 29
-        targetSdk = 34
+        minSdk = 28          // targetSdk ≤ 28 才豁免 Android 10+ 的 exec-from-data 限制（bionic node 从 filesDir exec）
+        targetSdk = 28       // ActivityView 仅 API 29+，低版本由 MainActivity 自动降级系统 WebView
         versionCode = 1
         versionName = "0.1.0"
     }

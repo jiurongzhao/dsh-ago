@@ -11,13 +11,10 @@
 点开 com.dshago 图标
         │
         ▼
-OnboardingActivity（launcher，原生登录页）── 采集 API Key / 跳过（毫秒级可交互）
-        │   │
-        │   ├─ 用户填 API Key / 跳过（可交互，与解压并行）
+InitActivity（唯一 launcher，纯进度页）── 只显示初始化进度，不采集任何凭据
         │   └─ 后台线程
         │       ├─ RootBootstrap.init       关 SELinux / 建目录 / pm grant / 电池白名单（尽力而为）
-        │       ├─ PermissionGate.init      权限层（root 静默授权 / 无 root 跳设置页）
-        │       └─ FirstRunInitializer.run  解压/同步/启动/就绪检测（进度注入登录页）
+        │       └─ FirstRunInitializer.run  解压/同步/启动/就绪检测（进度回调刷新本页）
         ▼
 FirstRunInitializer.run
         │
@@ -35,9 +32,10 @@ FirstRunInitializer.run
       - /sdcard/dsh-ago          （容器可读；失败跳过）   │
         │                                             │
         ▼                                             │
-   ④ 启动服务：                                        │
-      - 有 root：su 后台 `nohup ./node server/start.js` │
-      - 无 root：交 UI 兜底（复制命令/打开容器终端）       │
+   ④ 启动服务（RootNodeLauncher.launch）：                │
+      - 有 root：su 后台 `<ROOT_DIR>/bin/node server/start.js` │
+      - 无 root：ProcessBuilder 从 filesDir 直接 exec     │
+        （bionic node，app uid；targetSdk 28 豁免限制）      │
         │                                             │
         ▼                                             │
    ⑤ 写 filesDir/.initialized = versionName            │
@@ -50,11 +48,13 @@ FirstRunInitializer.run
         └─ 超时 ──► 显示兜底按钮：复制启动命令 / 打开容器终端 / 重试
 ```
 
-`OnboardingActivity` 现在是 launcher（`exported=true`，原生 XML 登录页，见 `docs/ONBOARDING.md`）。
-`LoginActivity`（WebView 登录页）与 `InitActivity`（初始化进度页）保留但降为内部入口（`exported=false`，
-不再带 LAUNCHER intent-filter），`MainActivity` 只作为就绪后的内部入口（`exported=false`）。
-`MainActivity` 内部仍会重复跑 `RootBootstrap / RootNodeLauncher / ChromiumProvisioner / PermissionGate`，
-与登录页的初始化互为幂等保护，不冲突。
+`InitActivity` 是**唯一 launcher**（`exported=true`，带 MAIN/LAUNCHER intent-filter）：纯进度页，
+只展示解压/同步/启动/就绪检测，不采集凭据，也**不**跳转系统设置页（权限层留给就绪后的 `MainActivity`，
+避免把进度页挡住）。`MainActivity`（DSH 官方 Web 界面）是就绪后的内部入口（`exported=false`）。
+
+自研的 `OnboardingActivity`（原生登录页）与 `LoginActivity`（WebView 登录页）已于 2026-12-09 整体删除：
+**登录由 DSH 官方界面负责，本 APK 不收集凭据**（见 §八）。`docs/ONBOARDING.md` 记录的是已删除的实现，
+仅作历史留档。
 
 ---
 
@@ -142,7 +142,7 @@ FirstRunInitializer.run
 | tar 内条目 | **71,359**（文件 63,678 / 目录 7,668 / 软链 13）；`tar -tzf | wc -l` = 71,359 |
 | `manual-build.sh` 出包 | 成功，APK = **346,260,229 字节（约 330.22 MB）** |
 | `pm install -r --user 0` | Success |
-| `am start -W -n com.dshago/.OnboardingActivity` | Status: ok（TotalTime 129ms 冷启 / 178ms 热启，进程存活） |
+| `am start -W -n com.dshago/.OnboardingActivity`（历史，当时 launcher 仍是登录页） | Status: ok（TotalTime 129ms 冷启 / 178ms 热启，进程存活） |
 | 首启解压（logcat tag=dshago） | 「tar.gz 解压完成，71359 个文件」；解压耗时 13.24s（首轮）/ 10.92s（重打包后） |
 
 **零损失比对**（`python3 /tmp/verify_tar.py`：从 APK 取 `assets/runtime.tar.gz`，与源目录逐文件比对）：
@@ -221,85 +221,45 @@ I dshago : [init] 就绪，进入 WebView
 
 ## 七、相关文件
 
-- `app/src/main/java/com/dshago/LoginActivity.kt` — WebView 登录页（内部入口）+ JS 桥 + 凭据落盘
-- `app/src/main/assets/login/index.html` — 登录/进度页（单文件，内联 CSS/JS，无外部请求）
-- `app/src/main/java/com/dshago/OnboardingActivity.kt` — 原生登录页（launcher，dsh-Go 风格，见 docs/ONBOARDING.md）
-- `app/src/main/java/com/dshago/InitActivity.kt` — 初始化进度页（保留，已降为非 launcher 内部入口）
+- `app/src/main/java/com/dshago/InitActivity.kt` — 唯一 launcher：初始化进度页（解压/轮询/就绪/兜底三按钮）
 - `app/src/main/java/com/dshago/FirstRunInitializer.kt` — 初始化流程（tar.gz 解压/同步/启动/标记）
 - `app/src/main/java/com/dshago/TarGzExtractor.kt` — 单文件 tar.gz 自解压器（零损失，含软链/权限/防越界）
-- `app/src/main/AndroidManifest.xml` — OnboardingActivity 为 launcher，LoginActivity/InitActivity/MainActivity 内部入口
+- `app/src/main/AndroidManifest.xml` — InitActivity 为唯一 launcher，MainActivity 为内部入口
 - `scripts/pack-runtime.sh` — 把 runtime 打成单个 assets/runtime.tar.gz（默认；`--loose` 保留旧松散行为）
 - `scripts/manual-build.sh` — 手工构建 APK
 - `docs/CONTAINER.md`、`docs/PERMISSIONS.md` — 容器与权限背景
 
+> 已删除（2026-12-09）：`OnboardingActivity.kt`、`LoginActivity.kt`、`assets/login/index.html`、
+> `res/layout/activity_onboarding.xml`、`res/values/colors.xml` 及其登录专属 strings。
+> `docs/ONBOARDING.md` 描述的是这些已删除的实现，仅作历史留档。
+
 ---
 
-## 八、登录首页（首启等待期 → 可交互登录）
+## 八、登录：由 DSH 官方负责，本 APK 不收集凭据
 
-首启耗时集中在 1 GB+ runtime 的解压（本机 63,602 个文件）。过去这段时间用户只能看
-`InitActivity` 的空白进度条；现在改为登录首页，打开 App 立即显示可交互的登录/进度页，
-用户在填写凭据的同时，后台并行解压 runtime，两者就绪后自动进入 `MainActivity`（DSH 界面）。
+2026-12-09 起，APK 不再有自己的登录/欢迎界面。首启只有一条链路：
+**纯进度页（`InitActivity`）→ DSH 官方界面（`MainActivity`）**。
 
-> **launcher 现状**：launcher 已由任务 task-23（`docs/ONBOARDING.md`）切换为**原生**
-> `OnboardingActivity`（dsh-Go 风格 XML 布局），并明确「替换 LoginActivity、避免两个 launcher」。
-> 本节（八）记录的 WebView 版 `LoginActivity` + `login/index.html` 代码完整保留，但降为
-> `exported=false` 的内部入口；两者的职责、凭据格式、与 DSH 的关系完全一致，仅实现层不同
-> （原生 View vs WebView）。凭据写入代码（`filesDir/credentials.json`，MODE_PRIVATE + 0600）
-> 两份实现逐字节一致。
+已整体删除的实现（详见 §十的删除清单与复核命令）：
 
-### 8.1 页面结构（纯单文件 HTML，内联 CSS/JS，无任何外部请求）
+- 原生登录页 `OnboardingActivity.kt`（launcher，dsh-Go 风格 XML 布局）
+- WebView 登录页 `LoginActivity.kt` + `assets/login/index.html`
+- 布局 `res/layout/activity_onboarding.xml`、配色 `res/values/colors.xml`
+- 两份实现里的凭据落盘代码（`filesDir/credentials.json`，以及经 `su` 写
+  `$DSH_HOME/.credentials.yaml` / `.env` 的逻辑）
 
-- **顶部**：`DSH AGO` 标识 + 一行状态文案 + 进度条（由原生侧注入）。
-- **中部**：DeepSeek 账号登录卡片 —— API Key 输入框（`type=password`，带「显示/隐藏」切换）、
-  「记住凭据」勾选、「登录并继续」按钮、「跳过，稍后配置」链接。
-- **底部**：状态区 —— `解压中 N 个条目` / `正在同步运行环境…` / `启动服务…` /
-  `就绪，正在进入…`；未就绪时显示兜底按钮「重试 / 复制启动命令 / 打开终端」。
+现行为：
 
-JS 与原生交互：
-- 原生 → 页面：`window.__setProgress(step, percent)`（状态文案 + 进度条）、
-  `window.__setStatus(text)`（底部状态）、`window.__setFailed(show)`（兜底按钮显隐）、
-  `window.__prefill(key, remember)`（回填记住的凭据）。
-- 页面 → 原生（`@JavascriptInterface` 桥 `DshBridge`）：`submitCredential(key, remember)`、
-  `skip()`、`retry()`、`copyBootstrap()`、`openTerminal()`。
+- **登录 / 账号 / API Key 全部由 DSH 自带的官方前端负责**（侧边栏账号、新会话、插件、工作区等
+  均为官方界面；账号显示已截图确认）。用户进到 `MainActivity` 后看到的第一个界面就是官方界面。
+- **本 APK 不收集、不存储、不注入任何凭据**：包内无 `credentials.json` 写入代码，也无
+  `DEEPSEEK_API_KEY` / `.credentials.yaml` / `.env` 写入逻辑（包内与源码 `grep` 复核见 §十）。
+- 不存在「我们把凭据交给 DSH」这一步。凭据怎么存、存在哪里，完全由 DSH 自己决定
+  （DSH 自己的凭据文件是 `$DSH_HOME/.credentials.yaml`，由官方 `dsh-credentials-local` 读写）。
+- 安全收益：APK 不再经手明文密钥，不再需要审计自研存储 / 回填 / 脱敏逻辑。
 
-### 8.2 凭据存放位置与格式
-
-- **App 私有记录**：`/data/user/0/com.dshago/files/credentials.json`，`MODE_PRIVATE`（0600）。
-  格式 `{"apiKey":"sk-…","remember":true}`；仅当「记住凭据」勾选时落盘，否则只留在内存（本会话）。
-- **DSH 凭据（尽力而为）**：`LoginActivity` 同时用 `su` 把 `DEEPSEEK_API_KEY` 写入
-  `$DSH_HOME/.credentials.yaml`（`version: 1` + `refs.DEEPSEEK_API_KEY`）与 `$DSH_HOME/.env`。
-  `FirstRunInitializer.startService` 启动 node 时设置 `DSH_HOME=/data/local/tmp/dsh-ago/.dsh`，
-  dsh 经 `dsh-credentials-local` 读取该文件；无 root 时这步失败，凭据仍保留在
-  `filesDir/credentials.json` 等待后续容器/用户流程使用。
-
-> 说明：`FirstRunInitializer` 目前启动 node 时**不**注入 `DEEPSEEK_API_KEY` 环境变量（该文件由
-> 其他 agent 维护，本任务只调用不修改），因此本实现通过写 `$DSH_HOME/.credentials.yaml` 达到
-> 等效的「把 key 交给 node/dsh」效果；`.yaml` 写入时机在凭据提交时，早于或等于 node 启动，
-> 且 `dsh-credentials-local` 支持外部编辑热加载，两种时序都能生效。
-
-### 8.3 与 DSH 自身登录的关系
-
-登录首页只负责**采集并把 API Key 交给 DSH**，不替代 DSH 自己的鉴权：
-- 本页写入的 `DEEPSEEK_API_KEY` 会被 `@deepseek-ai/dsh-deepseek-auth` 当作官方 API Key 读取
-  （`DEEPSEEK_API_KEY` 是官方 API 的默认凭据引用，无连接路由时直接发送到 `https://api.deepseek.com`）。
-- DSH 界面内仍可打开 Models/Settings 页配置凭据；本页只是把「首次配置」提前到等待期。
-- 账号/密码（`account` 类凭据）本页**不采集**，按任务要求仅实现最简的 API Key 路径；
-  账号登录请在进入 DSH 后完成。
-
-### 8.4 跳过登录的后果
-
-点「跳过，稍后配置」不会阻塞进入 DSH：runtime 就绪后照常切到 `MainActivity`。
-后果是本次会话 DSH 没有 API Key，需要模型调用时会提示在 Models/Settings 页配置；
-`filesDir/credentials.json` 不会被写入（也不回填），无安全遗留。
-
-### 8.5 安全说明
-
-- 凭据文件 `filesDir/credentials.json` 用 `MODE_PRIVATE` 写入并显式收紧为 0600（owner 读+写，
-  group/other 无权限），位于 App 沙箱私有目录，其他 App 无法读取。
-- `$DSH_HOME/.credentials.yaml` / `.env` 写入后 `chmod 600`。
-- 日志**脱敏**：只打印前后各 4 位（`sk-1…xyz` 形式），任何路径不打印完整 key。
-- API Key 输入框默认 `type=password` 且 `autocomplete=off`；「显示」切换仅在用户主动点击时生效。
-- 页面 `allowFileAccess=false`、`file:///android_asset` 加载、无外部请求，杜绝注入第三方资源。
+> 历史留档：`docs/ONBOARDING.md` 描述的是上面已删除的原生登录页；`git log` 里有
+> `LoginActivity` / `assets/login/` 的完整历史。二者都不再是最新行为。
 
 ---
 

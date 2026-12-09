@@ -12,7 +12,12 @@
 #   - node 二进制完整打入
 #
 # 产物（app/src/main/assets/runtime.tar.gz，与 FirstRunInitializer/TarGzExtractor 一致）：
-#   node                    ← glibc node 二进制（默认 /opt/node26/bin/node，可用 --with-node 覆盖）
+#   默认 bionic 布局（self-contained，可在 App filesDir 以 app uid exec，不再依赖 glibc/Cortex）：
+#     bin/node              ← bionic node 二进制（RUNPATH=$ORIGIN/../lib，/system/bin/linker64）
+#     lib/                  ← node 依赖的全部 .so（RUNPATH=$ORIGIN，符号链接保留）
+#     etc/tls/cert.pem      ← CA 证书；etc/resolv.conf、etc/hosts（c-ares / 兜底）
+#   旧 glibc 布局（--with-node 指向无 lib+etc 的裸二进制，如 /opt/node26/bin/node）：
+#     node                  ← glibc node 二进制（仅 root + /data/local/tmp 可 exec）
 #   server/                 ← start.js、package.json、node_modules（含 http-proxy/node-pty/ws）
 #                             （panel.js 与 static/ 已于 2026-12-09 删除：终端改用 dsh 官方内置插件）
 #   vendor-current/         ← node_modules + deepseek-ai + package.json + package-lock.json + tree.json
@@ -25,10 +30,10 @@
 #   - 不用 tar --dereference（那会把 .bin 软链也拍平），不用 aapt2 对松散文件过滤。
 #
 # 用法：
-#   scripts/pack-runtime.sh                     # 打成 assets/runtime.tar.gz（默认，零损失）
+#   scripts/pack-runtime.sh                     # 打成 assets/runtime.tar.gz（默认 bionic 布局，零损失）
 #   scripts/pack-runtime.sh --loose             # 旧行为：松散复制进 assets/runtime/（供对比，会丢点文件）
 #   scripts/pack-runtime.sh --check             # 只估算体积 + 打临时 tar 并做「与源目录一致性」比对，不写 assets
-#   scripts/pack-runtime.sh --with-node <path>  # 指定 node 二进制（默认 /opt/node26/bin/node）
+#   scripts/pack-runtime.sh --with-node <path>  # 指定 node 二进制（默认 bionic bin/node）
 #
 # 注意：本脚本只做「打包」与「体积统计」，不会裁剪任何包/依赖。
 set -euo pipefail
@@ -37,10 +42,11 @@ REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 ASSETS="$REPO/app/src/main/assets"
 TARBALL="$ASSETS/runtime.tar.gz"
 LOOSE_DIR="$ASSETS/runtime"
-NODE_BIN="${NODE_BIN:-/opt/node26/bin/node}"
+NODE_BIN="${NODE_BIN:-$REPO/server/prebuilt/bionic-node/bin/node}"
 CHECK_ONLY=0
 LOOSE=0
 STAGE=""
+BIONIC_LAYOUT=0
 
 usage() { sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; }
 
@@ -81,11 +87,17 @@ dir_bytes() { # 文件/目录总字节（不存在返回 0）；-L 跟随符号�
 
 # ---------------------------------------------------------------- 源校验
 NODE_SRC=""
+NODE_ROOT=""
 if [ -x "$NODE_BIN" ]; then
   NODE_SRC="$(resolve "$NODE_BIN")"
+  NODE_ROOT="$(dirname "$(dirname "$NODE_SRC")")"
 fi
 if [ -z "$NODE_SRC" ]; then
   echo "警告：node 不可执行：$NODE_BIN（将不打入 node，用 --with-node 指定正确路径）" >&2
+elif [ -f "$NODE_ROOT/bin/node" ] && [ -d "$NODE_ROOT/lib" ] && [ -d "$NODE_ROOT/etc/tls" ]; then
+  # bionic 布局：node 位于 <root>/bin/node，依赖 <root>/lib/*.so 与 <root>/etc/tls。
+  # RUNPATH=$ORIGIN/../lib 依赖该相对布局，必须把 lib/ 与 CA 证书一起打进 runtime。
+  BIONIC_LAYOUT=1
 fi
 [ -d "$REPO/server" ]      || { echo "错误：缺 $REPO/server" >&2; exit 1; }
 [ -e "$REPO/vendor-current" ] || { echo "错误：缺 $REPO/vendor-current" >&2; exit 1; }
@@ -96,16 +108,27 @@ BOOT_SRC="$REPO/scripts/container-bootstrap.sh"
 RUNNER_SRC="$REPO/scripts/container-run.sh"
 
 NODE_BYTES=$(dir_bytes "$NODE_SRC")
+if [ "$BIONIC_LAYOUT" = 1 ]; then
+  LIB_BYTES=$(dir_bytes "$NODE_ROOT/lib")
+  ETC_BYTES=$(dir_bytes "$NODE_ROOT/etc")
+else
+  LIB_BYTES=0
+  ETC_BYTES=0
+fi
 SERVER_BYTES=$(( $(dir_bytes "$SERVER_SRC/start.js") \
   + $(dir_bytes "$SERVER_SRC/package.json") \
   + $(dir_bytes "$SERVER_SRC/node_modules") ))
 VENDOR_BYTES=$(dir_bytes "$VENDOR_SRC")
 BOOT_BYTES=$(dir_bytes "$BOOT_SRC")
 RUNNER_BYTES=$(dir_bytes "$RUNNER_SRC")
-TOTAL_BYTES=$((NODE_BYTES + SERVER_BYTES + VENDOR_BYTES + BOOT_BYTES + RUNNER_BYTES))
+TOTAL_BYTES=$((NODE_BYTES + LIB_BYTES + ETC_BYTES + SERVER_BYTES + VENDOR_BYTES + BOOT_BYTES + RUNNER_BYTES))
 
 echo "=== dsh-ago runtime 体积（全量，不缩水）==="
 echo "node           : $(human "$NODE_BYTES")  ($NODE_SRC)"
+if [ "$BIONIC_LAYOUT" = 1 ]; then
+  echo "lib (bionic)   : $(human "$LIB_BYTES")  (node 依赖 .so，\$ORIGIN 相对加载)"
+  echo "etc (bionic)   : $(human "$ETC_BYTES")  (CA 证书 / resolv.conf / hosts)"
+fi
 echo "server         : $(human "$SERVER_BYTES")  (start.js + node_modules)"
 echo "vendor-current : $(human "$VENDOR_BYTES")  (node_modules + deepseek-ai 审计树，全保留)"
 echo "兜底脚本       : $(human $((BOOT_BYTES + RUNNER_BYTES)))"
@@ -121,9 +144,17 @@ build_stage() {
   echo "==> 组装 staging（$STAGE）"
 
   if [ -n "$NODE_SRC" ]; then
-    echo "==> 复制 node"
-    cp -a "$NODE_SRC" "$STAGE/node"
-    chmod 755 "$STAGE/node"
+    if [ "$BIONIC_LAYOUT" = 1 ]; then
+      echo "==> 复制 bionic node（bin/ lib/ etc/，RUNPATH=\$ORIGIN 相对布局）"
+      cp -a "$NODE_ROOT/bin" "$STAGE/bin"
+      cp -a "$NODE_ROOT/lib" "$STAGE/lib"
+      cp -a "$NODE_ROOT/etc" "$STAGE/etc"
+      chmod 755 "$STAGE/bin/node"
+    else
+      echo "==> 复制 node（glibc 裸二进制）"
+      cp -a "$NODE_SRC" "$STAGE/node"
+      chmod 755 "$STAGE/node"
+    fi
   else
     echo "==> 跳过 node（未提供可执行二进制）"
   fi
@@ -143,7 +174,11 @@ build_stage() {
   cp -a "$RUNNER_SRC" "$STAGE/scripts/container-run.sh"
 
   # 修正权限：node 与 .node 原生模块在解压后要可执行
-  chmod 755 "$STAGE/node" 2>/dev/null || true
+  if [ "$BIONIC_LAYOUT" = 1 ]; then
+    chmod 755 "$STAGE/bin/node" 2>/dev/null || true
+  else
+    chmod 755 "$STAGE/node" 2>/dev/null || true
+  fi
   find "$STAGE" -name '*.node' -exec chmod 755 {} \; 2>/dev/null || true
 }
 
@@ -151,7 +186,13 @@ build_stage() {
 pack_tarball() {
   local out="$1"
   local entries=()
-  [ -e "$STAGE/node" ] && entries+=(node)
+  if [ "$BIONIC_LAYOUT" = 1 ]; then
+    [ -e "$STAGE/bin" ] && entries+=(bin)
+    [ -e "$STAGE/lib" ] && entries+=(lib)
+    [ -e "$STAGE/etc" ] && entries+=(etc)
+  else
+    [ -e "$STAGE/node" ] && entries+=(node)
+  fi
   entries+=(server vendor-current container-bootstrap.sh scripts)
   tar -czf "$out" -C "$STAGE" "${entries[@]}"
 }
@@ -176,8 +217,15 @@ do_loose() {
   mkdir -p "$LOOSE_DIR"
 
   if [ -n "$NODE_SRC" ]; then
-    cp -aL "$NODE_SRC" "$LOOSE_DIR/node"
-    chmod 755 "$LOOSE_DIR/node"
+    if [ "$BIONIC_LAYOUT" = 1 ]; then
+      cp -aL "$NODE_ROOT/bin" "$LOOSE_DIR/bin"
+      cp -aL "$NODE_ROOT/lib" "$LOOSE_DIR/lib"
+      cp -aL "$NODE_ROOT/etc" "$LOOSE_DIR/etc"
+      chmod 755 "$LOOSE_DIR/bin/node"
+    else
+      cp -aL "$NODE_SRC" "$LOOSE_DIR/node"
+      chmod 755 "$LOOSE_DIR/node"
+    fi
   fi
   mkdir -p "$LOOSE_DIR/server"
   for entry in start.js package.json node_modules; do
@@ -187,7 +235,11 @@ do_loose() {
   cp -a "$BOOT_SRC" "$LOOSE_DIR/container-bootstrap.sh"
   mkdir -p "$LOOSE_DIR/scripts"
   cp -a "$RUNNER_SRC" "$LOOSE_DIR/scripts/container-run.sh"
-  chmod 755 "$LOOSE_DIR/node" 2>/dev/null || true
+  if [ "$BIONIC_LAYOUT" = 1 ]; then
+    chmod 755 "$LOOSE_DIR/bin/node" 2>/dev/null || true
+  else
+    chmod 755 "$LOOSE_DIR/node" 2>/dev/null || true
+  fi
   find "$LOOSE_DIR" -name '*.node' -exec chmod 755 {} \; 2>/dev/null || true
 
   echo

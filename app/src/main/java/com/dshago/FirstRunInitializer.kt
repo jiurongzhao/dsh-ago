@@ -14,8 +14,9 @@ import java.net.URL
  *      回退旧的多文件 assets/runtime/，用 [AssetExtractor]）到 App 私有目录（幂等）
  *   ② 复制/同步到可执行共享位置 /data/local/tmp/dsh-ago（root 模式）
  *      以及 /sdcard/dsh-ago（容器可读，失败则跳过）
- *   ③ 有 root 时用 su 直接后台启动 node 服务（nohup ./node server/start.js）
- *   ④ 无 root 时交给 [InitActivity] 走「复制命令 / 打开容器终端」兜底
+ *   ③ 有 root 时用 su 后台启动 node 服务（/data/local/tmp/dsh-ago/bin/node）
+ *   ④ 无 root 时用 ProcessBuilder 直接从 filesDir/runtime/bin/node exec（app uid；
+ *      targetSdk ≤ 28 豁免 exec-from-data 限制，bionic node 自包含，见 [RootNodeLauncher]）
  *   ⑤ 写 filesDir/.initialized 标记文件（含版本号，升级 APK 时重跑）
  *
  * 全程通过 `(step, progress)` 回调进度给 UI；每步结果同时写 logcat（tag = dshago）。
@@ -182,9 +183,9 @@ object FirstRunInitializer {
         val stagedToSdcard = syncToSdcard(ctx, embedded)
         log("同步结果：root=$stagedToRoot sdcard=$stagedToSdcard")
 
-        // ③ 启动服务（有 root 用 su 后台启动；无 root 交给 UI 兜底）
+        // ③ 启动服务（root 用 su 后台启动；无 root 用 ProcessBuilder 从 filesDir exec）
         onProgress("正在启动服务…", 70)
-        val started = startService()
+        val started = startService(ctx)
         log("启动尝试：started=$started")
 
         // ④ 写标记（无论启动成败都写，避免每次打开都重复全量解压；失败下次再跑）
@@ -204,7 +205,7 @@ object FirstRunInitializer {
      * 不包含顶层 node_modules：server 依赖放在 server/node_modules，vendor 依赖放在
      * vendor-current/node_modules，start.js 会自动按目录向上解析。
      */
-    private val RUNTIME_ENTRIES = arrayOf("node", "server", "vendor-current", "container-bootstrap.sh", "scripts")
+    private val RUNTIME_ENTRIES = arrayOf("bin", "lib", "etc", "server", "vendor-current", "container-bootstrap.sh", "scripts")
 
     /** 把 runtime 同步到 /data/local/tmp/dsh-ago（root 模式可执行目录）。 */
     private fun syncToRoot(ctx: Context, embedded: Boolean): Boolean {
@@ -225,7 +226,7 @@ object FirstRunInitializer {
                 // 逐条复制，任一条不存在不阻断整体（例如未带 node 时跳过 node）
                 ok = RootBootstrap.su("cp -a '$src/$entry' '$ROOT_DIR/' 2>/dev/null") && ok
             }
-            RootBootstrap.su("chmod 755 $ROOT_DIR/node")
+            RootBootstrap.su("chmod 755 $ROOT_DIR/bin/node $ROOT_DIR/node 2>/dev/null")
             RootBootstrap.su("find $ROOT_DIR -name '*.node' -exec chmod 755 {} \\; 2>/dev/null")
             log("root 同步：ok=$ok")
             ok
@@ -255,34 +256,10 @@ object FirstRunInitializer {
         }
     }
 
-    /** 有 root 用 su 后台启动 node；无 root 返回 false（UI 走容器兜底）。 */
-    private fun startService(): Boolean {
-        if (!RootBootstrap.su("id")) {
-            log("无 root（su -c id 失败），不直接启动，交 UI 容器兜底")
-            return false
-        }
-
-        // 已在运行则幂等跳过
-        if (RootBootstrap.suOut("pgrep -f 'start.js'").isNotBlank()) {
-            log("检测到 start.js 已在运行，跳过启动")
-            return true
-        }
-
-        // 校验 node 与入口是否就位
-        val nodeOk = RootBootstrap.suOut("test -x $ROOT_DIR/node && echo ok").isNotBlank()
-        val entryOk = RootBootstrap.suOut("test -f $ROOT_DIR/server/start.js && echo ok").isNotBlank()
-        if (!nodeOk || !entryOk) {
-            log("runtime 未就位（node=$nodeOk start.js=$entryOk），跳过启动")
-            return false
-        }
-
-        val cmd = "cd $ROOT_DIR && " +
-            "DSH_HOME=$ROOT_DIR/.dsh " +
-            "nohup ./node server/start.js --port 7070 --proxy-port 8080 --term-port 8081 " +
-            ">> $ROOT_DIR/logs/server.log 2>&1 & echo \$! > $ROOT_DIR/dsh.pid"
-        RootBootstrap.su("mkdir -p $ROOT_DIR/logs")
-        val ok = RootBootstrap.su(cmd)
-        log("启动命令下发：ok=$ok")
+    /** 启动服务：root 用 su 后台启动；无 root 用 ProcessBuilder 从 filesDir exec（见 [RootNodeLauncher.launch]）。 */
+    private fun startService(ctx: Context): Boolean {
+        val ok = RootNodeLauncher.launch(ctx)
+        log("启动尝试：root=${RootNodeLauncher.hasRoot()} ok=$ok")
         return ok
     }
 

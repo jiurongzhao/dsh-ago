@@ -95,7 +95,7 @@ object RuntimeUpdater {
     const val HEALTH_URL = "http://127.0.0.1:8080/"
 
     /** runtime 顶层条目（与 scripts/pack-runtime.sh、scripts/release-runtime.sh 的产物一致）。 */
-    private val ENTRIES = arrayOf("node", "server", "vendor-current", "container-bootstrap.sh", "scripts")
+    private val ENTRIES = arrayOf("bin", "lib", "etc", "server", "vendor-current", "container-bootstrap.sh", "scripts")
 
     /** 清单 URL 的 SharedPreferences 键 / 默认值（REPLACE_ME 需替换成自己的仓库，见 docs/RUNTIME-UPDATE.md）。 */
     const val MANIFEST_URL_KEY = "runtime.manifest.url"
@@ -1118,8 +1118,8 @@ object RuntimeUpdater {
 
     /** 解压后关键文件校验（node 可执行、server 入口、vendor 里的 dsh 入口、包内版本与清单一致）。 */
     internal fun verifyLayout(dir: File, m: RemoteManifest? = null) {
-        val node = File(dir, "node")
-        if (!node.isFile) throw IOException("解压产物缺 node（${node.absolutePath}）")
+        val node = File(dir, "bin/node").takeIf { it.isFile } ?: File(dir, "node")
+        if (!node.isFile) throw IOException("解压产物缺 node（bin/node 或 node，${dir.absolutePath}）")
         runCatching { node.setExecutable(true, false) }
         val startJs = File(dir, "server/start.js")
         if (!startJs.isFile) throw IOException("解压产物缺 server/start.js")
@@ -1293,7 +1293,7 @@ object RuntimeUpdater {
         RootBootstrap.su("mkdir -p $ROOT_DIR/logs")
         val cmd = "cd $ROOT_DIR && " +
             "DSH_HOME=$ROOT_DIR/.dsh " +
-            "nohup ./node server/start.js --port 7070 --proxy-port 8080 --term-port 8081 " +
+            "nohup ./bin/node server/start.js --port 7070 --proxy-port 8080 --term-port 8081 " +
             ">> $ROOT_DIR/logs/server.log 2>&1 & echo \$! > $ROOT_DIR/dsh.pid"
         val ok = RootBootstrap.su(cmd)
         log("启动命令下发：ok=$ok")
@@ -1327,7 +1327,7 @@ object RuntimeUpdater {
             done++
             onProgress("正在同步到运行目录（$done/${ENTRIES.size}：$entry）", 90 + done * 3 / ENTRIES.size)
         }
-        RootBootstrap.su("chmod 755 $ROOT_DIR/node")
+        RootBootstrap.su("chmod 755 $ROOT_DIR/bin/node $ROOT_DIR/node 2>/dev/null")
         RootBootstrap.su("find $ROOT_DIR -name '*.node' -exec chmod 755 {} \\; 2>/dev/null")
         // /sdcard 只在原本就存在时才同步（root-only 设备不必建）
         if (RootBootstrap.suOut("test -d $SDCARD_DIR && echo ok").isNotBlank()) {

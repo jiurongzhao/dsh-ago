@@ -68,8 +68,8 @@ LD_LIBRARY_PATH="$AAPT2_LD" "$AAPT2" link \
   $RES_FLAT \
   -A "$ASSETS_DIR" \
   --java "$BUILD_DIR/gen" \
-  --min-sdk-version 29 \
-  --target-sdk-version 34 \
+  --min-sdk-version 28 \
+  --target-sdk-version 28 \
   --version-code 1 \
   --version-name 0.1.0
 

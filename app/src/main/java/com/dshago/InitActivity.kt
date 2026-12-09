@@ -36,10 +36,10 @@ class InitActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // 与 MainActivity 相同：后台先跑最高权限初始化 + 权限层（异步，不阻塞 UI）
+        // 只做最高权限初始化（异步，不阻塞 UI）。
+        // 刻意不在这里调 PermissionGate：无 root 时它会跳转系统设置页，把纯进度页挡住；
+        // 权限申请统一交给就绪后的 MainActivity（RootBootstrap.init 已含存储读写的 root 静默授予）。
         RootBootstrap.init(this)
-        PermissionGate.init(this)
-        PermissionGate.requestRuntimePermissions(this)
 
         setContentView(buildUi())
         startInit()
