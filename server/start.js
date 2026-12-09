@@ -55,7 +55,15 @@ let tokenWaiters = [];
 function whenTokenReady() {
   if (upstreamToken !== null) return Promise.resolve(upstreamToken);
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('等待 dsh token 超时（15s）')), 15000);
+    // 上游若不需要鉴权（例如测试用的假 dsh），超时不应阻塞整个反代：
+    // 记一条告警后放行，token 缺失由上游自行决定（真实 dsh 会返回 401，属正常现象）。
+    const timer = setTimeout(() => {
+      console.warn('[start] 未捕获到 dsh token（15s），按无鉴权上游继续');
+      upstreamToken = '';
+      for (const waiter of tokenWaiters) waiter('');
+      tokenWaiters = [];
+      resolve('');
+    }, 15000);
     tokenWaiters.push((token) => { clearTimeout(timer); resolve(token); });
   });
 }
@@ -192,7 +200,7 @@ proxyServer = http.createServer((req, res) => {
       // 只在「还没有 dsh 鉴权 cookie」时补 token：
       // dsh 见到 token 会 303 下发 cookie 并重定向，若每次都补 token 会无限 303。
       const hasAuthCookie = String(req.headers.cookie ?? '').includes('dsh-auth-');
-      if (upstreamToken !== null && !hasAuthCookie && !url.searchParams.has('token')) {
+      if (upstreamToken && !hasAuthCookie && !url.searchParams.has('token')) {
         url.searchParams.set('token', upstreamToken);
         req.url = `${url.pathname}${url.search}`;
       }
