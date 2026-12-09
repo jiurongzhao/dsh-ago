@@ -429,6 +429,7 @@ function serveInjectedHtml(req, res) {
         + '<link rel="stylesheet" href="/__dsh/xterm.css">'
         + '<script src="/__dsh/xterm.js"></script>'
         + '<script src="/__dsh/fit.js"></script>'
+        + '<script src="/__dsh/webgl.js"></script>'
         + '<script src="/__dsh/panel.js"></script>';
       const output = html.replace('</body>', injection + '</body>');
       const headers = { ...upstreamRes.headers };
@@ -503,6 +504,17 @@ ptyServer = new WebSocketServer({ host: HOST, port: PTY_PORT, path: '/term' });
 ptyServer.on('listening', () => {
   console.log(`PTY WebSocket 已监听 ws://${HOST}:${PTY_PORT}/term`);
 });
+
+// PTY 输出批量 / 背压 参数（与 docs/TERM-PERF.md 一致）。
+// 批量：12ms 定时或 64KB 硬上限触发一次发送。刻意不在每个 \r/\n 边界刷新：
+//       PTY 的 ONLCR 会把 \n 转成 \r\n，逐行刷新会让 `cat 大文件` 退化成数千条小消息，
+//       正好是我们要消除的反模式；12ms 已远低于人眼/进度条刷新阈值（~80fps）。
+// 背压：ws 发送缓冲超 1MB 暂停 PTY 读（shell.pause），回落到 256KB 以下再恢复。
+const PTY_BATCH_MS = 12;
+const PTY_BATCH_MAX = 64 * 1024;
+const WS_HIGH_WATER = 1 * 1024 * 1024;
+const WS_LOW_WATER = 256 * 1024;
+
 ptyServer.on('connection', (socket, req) => {
   const url = new URL(req.url, `http://${HOST}:${PTY_PORT}`);
   if (url.searchParams.get('token') !== TERM_TOKEN) {
@@ -523,13 +535,89 @@ ptyServer.on('connection', (socket, req) => {
     return;
   }
   ptyProcesses.add(shell);
-  shell.onData((data) => {
-    if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ t: 'o', d: data }));
-  });
+
+  // 协议协商：客户端发 {t:'p',v:2} 后，输出帧改为二进制（原始字节），控制帧仍 JSON。
+  // 老客户端（如 smoke）不发该消息，输出保持 JSON {t:'o',d}，完全向后兼容。
+  let binaryOutput = false;
+  let closed = false;
+  let paused = false;
+  let everPaused = false;
+  let maxBufferedAmount = 0;
+
+  // 输出批量器
+  let outChunks = [];
+  let outSize = 0;
+  let outTimer = null;
+
+  const sendOutput = (buffer) => {
+    if (closed || socket.readyState !== socket.OPEN) return;
+    if (binaryOutput) {
+      socket.send(buffer, { binary: true });
+    } else {
+      socket.send(JSON.stringify({ t: 'o', d: buffer.toString('utf8') }));
+    }
+    if (socket.bufferedAmount > maxBufferedAmount) maxBufferedAmount = socket.bufferedAmount;
+    checkBackpressure();
+  };
+
+  const flushOutput = () => {
+    if (outTimer) { clearTimeout(outTimer); outTimer = null; }
+    if (!outChunks.length) return;
+    const chunk = outChunks.length === 1 ? outChunks[0] : Buffer.concat(outChunks);
+    outChunks = [];
+    outSize = 0;
+    sendOutput(chunk);
+  };
+
+  const pushOutput = (data) => {
+    if (closed) return;
+    const chunk = Buffer.from(data, 'utf8');
+    outChunks.push(chunk);
+    outSize += chunk.length;
+    if (outSize >= PTY_BATCH_MAX) {
+      flushOutput();
+    } else if (!outTimer) {
+      outTimer = setTimeout(flushOutput, PTY_BATCH_MS);
+    }
+  };
+
+  // 背压：发送后若缓冲超 1MB 则 pause，并周期性探测回落到 256KB 后 resume。
+  let drainTimer = null;
+  const stopDrainCheck = () => {
+    if (drainTimer) { clearInterval(drainTimer); drainTimer = null; }
+  };
+  const startDrainCheck = () => {
+    if (drainTimer) return;
+    drainTimer = setInterval(() => {
+      if (closed) { stopDrainCheck(); return; }
+      try {
+        if (paused && socket.bufferedAmount <= WS_LOW_WATER) {
+          paused = false;
+          shell.resume();
+          stopDrainCheck();
+        }
+      } catch (error) { stopDrainCheck(); }
+    }, 25);
+  };
+  const checkBackpressure = () => {
+    if (closed) return;
+    try {
+      if (!paused && socket.bufferedAmount >= WS_HIGH_WATER) {
+        paused = true;
+        everPaused = true;
+        shell.pause();
+        startDrainCheck();
+      }
+    } catch (error) { /* pause 可能因进程退出抛错 */ }
+  };
+
+  shell.onData(pushOutput);
   shell.onExit(() => {
     ptyProcesses.delete(shell);
+    flushOutput();
     if (socket.readyState === socket.OPEN) socket.close(1000, 'PTY exited');
   });
+
   socket.on('message', (raw) => {
     let message;
     try {
@@ -537,7 +625,17 @@ ptyServer.on('connection', (socket, req) => {
     } catch (error) {
       return;
     }
-    if (message.t === 'i' && typeof message.d === 'string') {
+    if (message.t === 'p') {
+      // 协商二进制输出协议（v2 起）。
+      binaryOutput = true;
+    } else if (message.t === 'g') {
+      // 基准/诊断用：返回发送缓冲水位与暂停状态（控制帧，JSON）。
+      if (socket.readyState === socket.OPEN) {
+        socket.send(JSON.stringify({
+          t: 'g', ba: socket.bufferedAmount, maxBa: maxBufferedAmount, paused, everPaused, binary: binaryOutput
+        }));
+      }
+    } else if (message.t === 'i' && typeof message.d === 'string') {
       shell.write(message.d);
     } else if (message.t === 'r' && Number.isInteger(message.cols) && Number.isInteger(message.rows)) {
       const cols = Math.max(1, Math.min(message.cols, 1000));
@@ -548,14 +646,19 @@ ptyServer.on('connection', (socket, req) => {
       socket.close(1000, 'Closed');
     }
   });
-  socket.on('close', () => {
+
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    if (outTimer) clearTimeout(outTimer);
+    stopDrainCheck();
+    outChunks = [];
+    outSize = 0;
     ptyProcesses.delete(shell);
-    shell.kill();
-  });
-  socket.on('error', () => {
-    ptyProcesses.delete(shell);
-    shell.kill();
-  });
+    try { shell.kill(); } catch (error) { /* 进程可能已退出 */ }
+  };
+  socket.on('close', cleanup);
+  socket.on('error', cleanup);
 });
 
 function shutdown(exitCode = 0) {
