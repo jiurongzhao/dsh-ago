@@ -13,7 +13,8 @@
 #
 # 产物（app/src/main/assets/runtime.tar.gz，与 FirstRunInitializer/TarGzExtractor 一致）：
 #   node                    ← glibc node 二进制（默认 /opt/node26/bin/node，可用 --with-node 覆盖）
-#   server/                 ← start.js、panel.js、static/、package.json、node_modules（含 http-proxy/node-pty/ws）
+#   server/                 ← start.js、package.json、node_modules（含 http-proxy/node-pty/ws）
+#                             （panel.js 与 static/ 已于 2026-12-09 删除：终端改用 dsh 官方内置插件）
 #   vendor-current/         ← node_modules + deepseek-ai + package.json + package-lock.json + tree.json
 #   container-bootstrap.sh  ← 无 root 容器兜底脚本（复制自 scripts/container-bootstrap.sh）
 #   scripts/container-run.sh← 兜底脚本依赖
@@ -95,8 +96,8 @@ BOOT_SRC="$REPO/scripts/container-bootstrap.sh"
 RUNNER_SRC="$REPO/scripts/container-run.sh"
 
 NODE_BYTES=$(dir_bytes "$NODE_SRC")
-SERVER_BYTES=$(( $(dir_bytes "$SERVER_SRC/start.js") + $(dir_bytes "$SERVER_SRC/panel.js") \
-  + $(dir_bytes "$SERVER_SRC/static") + $(dir_bytes "$SERVER_SRC/package.json") \
+SERVER_BYTES=$(( $(dir_bytes "$SERVER_SRC/start.js") \
+  + $(dir_bytes "$SERVER_SRC/package.json") \
   + $(dir_bytes "$SERVER_SRC/node_modules") ))
 VENDOR_BYTES=$(dir_bytes "$VENDOR_SRC")
 BOOT_BYTES=$(dir_bytes "$BOOT_SRC")
@@ -127,9 +128,9 @@ build_stage() {
     echo "==> 跳过 node（未提供可执行二进制）"
   fi
 
-  echo "==> 复制 server/（start.js、panel.js、static/、package.json、node_modules）"
+  echo "==> 复制 server/（start.js、package.json、node_modules）"
   mkdir -p "$STAGE/server"
-  for entry in start.js panel.js static package.json node_modules; do
+  for entry in start.js package.json node_modules; do
     cp -a "$SERVER_SRC/$entry" "$STAGE/server/$entry"
   done
 
@@ -179,7 +180,7 @@ do_loose() {
     chmod 755 "$LOOSE_DIR/node"
   fi
   mkdir -p "$LOOSE_DIR/server"
-  for entry in start.js panel.js static package.json node_modules; do
+  for entry in start.js package.json node_modules; do
     cp -aL "$SERVER_SRC/$entry" "$LOOSE_DIR/server/$entry"
   done
   cp -aL "$VENDOR_SRC" "$LOOSE_DIR/vendor-current"

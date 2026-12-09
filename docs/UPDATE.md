@@ -93,7 +93,8 @@ bash scripts/update-vendor.sh --to 0.2.3-alpha.4 --dry-run --limit 5
    装完校验 `fuzzysort`、`zod` 存在，并把 `npm ls --json` 依赖树写入 `tree.json`；
    `package-lock.json` 保留作 integrity 来源。
 4. 切换：`ln -sfn vendor-<版本> vendor-current`（保留旧目录）。
-5. 自检：`node server/test/smoke.mjs`（独立端口 18080/18081/17070，8 项）。
+5. 自检：`node server/test/smoke.mjs`（独立端口 18080/18081/17070，**11 项**；
+   2026-12-09 起终端改用官方内置插件，断言随自研注入终端的删除而调整，见 [VERIFY](VERIFY.md)）。
    - 通过 → 完成；
    - 失败 → 自动切回上一版并重跑自检，退出非 0。
 
@@ -256,6 +257,9 @@ engines 不满足、tsu 失败、`DSH_UPDATE_CHECK=off` 四个附加场景。
 
 `--with-deps`（默认开启）解决「vendor 只有 `@deepseek-ai/*`、缺第三方依赖 → dsh 跑不起来」的问题。实测：只用旧布局 `deepseek-ai/` 跑真实 dsh 报
 `Cannot find package 'fuzzysort' imported from .../dsh-util-text-search/lib/index.js`；加 `--with-deps` 后反代返回 **200 / 48,456 字节 / `<title>DeepSeek Harness</title>` / 注入生效**。
+
+> 历史口径：该次实测发生在自研注入终端仍存在时（页面里曾有 `__TERM_TOKEN__` / `panel.js`）。
+> 2026-12-09 起注入已删除，同等检查现在看的是「200 + `__DSH_BOOT__` + 无注入标记」。
 
 ### 目录布局（`--with-deps` 后）
 

@@ -208,23 +208,28 @@ $ bash scripts/update-node.sh --fetch 26.14.0 --extract-to /tmp/np-e2e/node26-ex
 （退出码 0）
 ```
 
-### 4.9 冒烟：node26 8/8（隔离端口）与 node24 对照
+### 4.9 冒烟：node26 11/11（隔离端口）与 node24 对照
 
 ```
 $ cd server && SMOKE_PROXY_PORT=18080 SMOKE_TERM_PORT=18081 SMOKE_DSH_PORT=17070 /opt/node-current/bin/node test/smoke.mjs
 PASS  反代端口就绪
-PASS  HTML 被注入 token
-PASS  HTML 被注入 xterm 脚本
-PASS  注入位于 </body> 之前
-PASS  普通请求被代理（不注入）
-PASS  /__dsh/* 静态可访问
-PASS  错误 token 被拒绝  4001
-PASS  PTY 以 root 执行命令  id
+PASS  页面返回 200 且为 HTML
+PASS  页面含官方 __DSH_BOOT__
+PASS  响应体未被改写（与上游逐字节一致）
+PASS  页面不含自研注入标记
+PASS  普通请求被代理
+PASS  旧注入路径 /__dsh/* 已下线（404）
+PASS  上游无 token 时 401
+PASS  反代补齐 token 后放行并下发 dsh-auth cookie
+PASS  已有 cookie 时不再补 token（仍 200）
+PASS  旧 PTY 端口 18081 已无监听
 
-8/8 通过
+11/11 通过
 ```
 
-node24 对照组同样是 `8/8 通过`（说明 node26 没有引入回归）。
+> 说明（2026-12-09）：终端已改用 DSH 官方内置插件，自研注入终端与 8081 PTY 一并删除，
+> 冒烟断言因此从 8 项改为上面 11 项（[VERIFY](VERIFY.md) 有完整口径）。
+> `SMOKE_TERM_PORT` 现在表示「**应无人监听**」的旧 PTY 端口，取值本身不再影响被测服务。
 
 ### 4.10 真实 dsh 可运行
 
@@ -294,6 +299,7 @@ $ /opt/node-current/bin/node /home/sfghhb/work/dsh-real/node_modules/@deepseek-a
    让后续冒烟 `EADDRINUSE`（本次排查中真实发生过两次）。
 3. **冒烟端口可配**：`server/test/smoke.mjs` 支持 `SMOKE_PROXY_PORT` / `SMOKE_TERM_PORT` /
    `SMOKE_DSH_PORT`，并行测试请务必用隔离端口。
+   （2026-12-09 起 8081 PTY 已删除，`SMOKE_TERM_PORT` 用于断言「该端口无人监听」。）
 4. `unshare -n` 在本机内核上不可用（`Function not implemented`），别指望独立 netns 隔离。
 5. `npm_config_nodedir` 会触发 npm 的 `Unknown env config` 警告，但功能正常。
 6. 本机 `node`（PATH 上的 `/usr/local/bin/node`）仍是 **v24.11.1**；这是系统/容器自带的路径。

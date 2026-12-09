@@ -1,4 +1,15 @@
-# 内嵌终端性能优化（TERM-PERF）
+# 内嵌终端性能优化（TERM-PERF）——历史文档，已被官方终端取代
+
+> **状态（2026-12-09）：本文记录的是项目自研注入式终端（`server/panel.js` +
+> `server/start.js` 的 PTY/WS 段 + `server/static/*`）的性能优化，相关代码与文件已全部删除，
+> 本文仅作历史留存，不再代表当前实现。**
+>
+> 当前实现改为 **DSH 官方内置终端**（`dsh-terminal` / `dsh-terminal-panel` /
+> `dsh-client-ui-sidebar-terminal` / `dsh-tool-terminal` / `dsh-api-terminal-controller`，
+> 在 `@deepseek-ai/dsh-web-app/cordis.patch.yml` 中默认启用）。`server/start.js` 只做
+> dsh 子进程管理 + token 捕获/补齐 + 反向代理（含 WebSocket 升级转发），不再注入任何前端资源，
+> 也不再监听 8081。此处列出的 xterm 资源、`/__dsh/*` 路径、`term-bench.mjs` 基准与
+> 批量/背压参数**均已不存在**。相关验证见 [VERIFY](VERIFY.md)。
 
 本文记录 `server/panel.js` + `server/start.js`（PTY/WS 段）+ `server/static/*` 的性能优化：
 优化项、前后实测对比、WebGL 生效证据、背压阈值依据、回退策略与未验证项。

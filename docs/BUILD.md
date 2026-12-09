@@ -15,9 +15,10 @@
 `node_modules` 布局，需要一层软链接才能在设备上被 Node 解析；它们还依赖 **58 个未随仓库
 附带的外部包**（`zod`、`yaml`、`koffi` 等）。缺任何一个都会让服务端起不来。
 
-已经验证过的部分只有 `server/` 的离线冒烟（反代注入 + token 校验 + root PTY，
-8/8 通过，用假上游模拟 dsh），见 [VERIFY](VERIFY.md)；**本文档描述的其余环节都还没有被
-端到端验证过**，第一次做请按第 9 节的验证清单逐项确认。
+已经验证过的部分只有 `server/` 的反代链路：离线冒烟 **11/11 通过**（用假上游模拟 dsh），
+并用**真实 vendor** 端到端验证了「8080 → 200 + `__DSH_BOOT__` + 页面无注入 + 8081 无监听」，
+见 [VERIFY](VERIFY.md)（终端已改用 dsh 官方内置插件，自研注入终端与 8081 PTY 已删除）；
+**本文档描述的其余环节都还没有被端到端验证过**，第一次做请按第 9 节的验证清单逐项确认。
 
 ---
 
@@ -27,21 +28,23 @@
 （内嵌 Chromium + 370 个包 + node 二进制，压缩后仍然很大）。代价见
 [KNOWN-LIMITS](KNOWN-LIMITS.md)。
 
-设备上跑起来后有三个本机端口：
+设备上跑起来后有两个本机端口（终端不再单独占端口）：
 
 ```text
 App 内置 Chromium/WebView ──加载──> http://127.0.0.1:8080   （server/start.js 反向代理）
                                           │
                                           └──转发──> http://127.0.0.1:7070
                                                         （dsh --profile web，DSH 自带 Web 服务）
-终端面板 ──连接──> ws://127.0.0.1:8081/term?token=...        （root PTY，token 校验）
+官方终端面板 ──连接──> 经 8080 反代透传（含 WebSocket 升级） （dsh 官方插件，无独立端口）
 ```
 
 入口与进程关系：
 
 - Android 壳：`app/`（Kotlin，包名 `com.dshago`，minSdk 29），负责授权 su、
   静默安装内嵌 Chromium、把 assets 释放到 `/data/local/tmp/dsh-ago/`、拉起 node。
-- Node 服务端入口：`server/start.js`（CommonJS，依赖 `ws`、`node-pty`、`http-proxy`）。
+- Node 服务端入口：`server/start.js`（CommonJS，运行期只依赖 `http-proxy`；
+  `ws`/`node-pty` 仍留在 `server/package.json`，仅服务于 `scripts/update-node.sh` 的
+  node ABI 重编工具链）。
 - DSH 本体入口：`vendor/deepseek-ai/dsh/lib/bin.js`，以 `web --port 7070 --host 127.0.0.1`
   启动（等价于 `--profile web`，会使用内置模板 `web` = `dsh-base` + `dsh-web-app`）。
 - 工作目录固定为 `/data/local/tmp/dsh-ago`。
@@ -282,9 +285,13 @@ ls node_modules | head
     printf '%s -> e_machine=%s\n' "$f" "$(od -An -tu1 -j 18 -N 1 "$f" 2>/dev/null | tr -d ' ')"
   done
   ```
+> **2026-12-09 更新**：`server/start.js` 已不再 `require('node-pty')`（自研 PTY 已删除，
+> 终端由 dsh 官方插件自带），因此下面这些 node-pty 相关风险**只影响
+> `scripts/update-node.sh --rebuild` 这条 node 版本切换工具链**，不再影响服务端启动。
+
 - **`node-pty` 没有 Android 预编译产物**，这是本工程最硬的一处风险：
-  `server/start.js` 在**文件顶层** `require('node-pty')`，加载失败会让**整个服务端**起不来
-  （不是只少一个终端面板）。**已知一个有效的编译技巧**：node-gyp 默认会去下载 node 头文件，
+  `scripts/update-node.sh` 需要在 `server/` 内重编它并预置 `server/prebuilt/pty-<abi>.node`。
+  **已知一个有效的编译技巧**：node-gyp 默认会去下载 node 头文件，
   在离线/容器环境里常报 `make: No rule to make target ... include/node/common.gypi`；
   用本机 node 的头文件即可绕开（`server/` 的离线冒烟就是这么编出来的，见
   [VERIFY](VERIFY.md)）：
@@ -310,7 +317,6 @@ ls node_modules | head
 ```bash
 # 语法自检：必须全部通过
 node --check server/start.js
-node --check server/panel.js
 
 # 依赖解析自检：把链接农场搭到构建机上模拟一次（用软链接即可，不必拷文件）
 mkdir -p /tmp/dsh-ago-deps/node_modules/@deepseek-ai
@@ -333,22 +339,14 @@ su -c 'cd /data/local/tmp/dsh-ago && ./node vendor/deepseek-ai/dsh/lib/bin.js --
 
 解析有缺口时，这里会明确打印缺哪个包名——按提示补依赖即可。
 
-### 5.4 终端静态资源（xterm）
+### 5.4 终端静态资源（已删除）
 
-`server/start.js` 会注入 `/__dsh/xterm.css`、`/__dsh/xterm.js`、`/__dsh/fit.js` 与
-`/__dsh/panel.js`，前三者来自 `server/static/`（缺失时终端面板是空白块，
-但**不影响**服务端启动）。`server/static/README.md` 给了获取方式：
-
-```bash
-mkdir -p /tmp/dsh-term-assets && cd /tmp/dsh-term-assets
-npm pack xterm@5
-npm pack xterm-addon-fit
-tar -xzf xterm-5.*.tgz && mv package xterm-package
-tar -xzf xterm-addon-fit-*.tgz && mv package fit-package
-cp xterm-package/lib/xterm.js /path/to/dsh-ago/server/static/xterm.js
-cp xterm-package/css/xterm.css /path/to/dsh-ago/server/static/xterm.css
-cp fit-package/lib/xterm-addon-fit.js /path/to/dsh-ago/server/static/fit.js
-```
+**2026-12-09 起本节不再需要任何操作。** 早先版本需要把 `xterm@5` / `xterm-addon-fit`
+的 UMD 产物放进 `server/static/`，并让 `server/start.js` 注入
+`/__dsh/xterm.js`、`/__dsh/xterm.css`、`/__dsh/fit.js`、`/__dsh/panel.js`。
+现在这些文件与注入逻辑已整体删除（`server/static/`、`server/panel.js` 均已不存在），
+终端改用 DSH 官方内置插件（`dsh-client-ui-sidebar-terminal` / `dsh-tool-terminal` 等），
+前端资源由 dsh 自己下发，无需我们准备任何 xterm 资源。
 
 ---
 
@@ -360,8 +358,8 @@ cp fit-package/lib/xterm-addon-fit.js /path/to/dsh-ago/server/static/fit.js
 > **入口放哪里，取决于 App 怎么拉起 node（这里必须先对齐）**：
 > `app/src/main/java/com/dshago/RootNodeLauncher.kt` 当前执行的命令是
 > `cd /data/local/tmp/dsh-ago && nohup ./node start.js ...`，即它要的是
-> **工作目录根下的 `start.js`**；而 `server/start.js` 里 `STATIC_DIR`、`PANEL_PATH`
-> 都是相对 `__dirname` 定位的，所以 `static/` 与 `panel.js` 也必须平铺在同一个目录。
+> **工作目录根下的 `start.js`**（终端资源不再需要平铺：`server/start.js` 已不再读取
+> `static/` 或 `panel.js`，这两个路径已删除）。
 > 下面的命令按**当前 App 的实际命令**放；若你把 App 改成
 > `./node server/start.js`，则保留 `runtime/server/` 子目录结构即可（两者不会同时生效，
 > 见第 10 节的排错表）。
@@ -376,11 +374,9 @@ mkdir -p app/src/main/assets/chromium
 cp /path/to/ChromePublic.apk app/src/main/assets/chromium/browser.apk
 
 # server：按 App 的 `./node start.js` 平铺放到 runtime 根
-rm -rf app/src/main/assets/runtime/start.js app/src/main/assets/runtime/panel.js \
-       app/src/main/assets/runtime/static app/src/main/assets/runtime/server
+rm -rf app/src/main/assets/runtime/start.js \
+       app/src/main/assets/runtime/server
 cp server/start.js   app/src/main/assets/runtime/start.js
-cp server/panel.js   app/src/main/assets/runtime/panel.js
-cp -a server/static  app/src/main/assets/runtime/static
 
 # vendor（原样拷贝）
 rm -rf app/src/main/assets/runtime/vendor
@@ -402,8 +398,6 @@ app/src/main/assets/                        ->（释放后）设备路径
   chromium/browser.apk                      -> 首次启动静默安装的 Chromium APK（不进工作目录）
   runtime/node                              -> /data/local/tmp/dsh-ago/node
   runtime/start.js                          -> /data/local/tmp/dsh-ago/start.js（= server/start.js）
-  runtime/panel.js                          -> /data/local/tmp/dsh-ago/panel.js（= server/panel.js）
-  runtime/static/{xterm.js,xterm.css,fit.js} -> /data/local/tmp/dsh-ago/static/...
   runtime/vendor/deepseek-ai/<370 个包>      -> /data/local/tmp/dsh-ago/vendor/deepseek-ai/...
   runtime/node_modules/<58 个外部包 + ws/node-pty/http-proxy>
                                             -> /data/local/tmp/dsh-ago/node_modules/...
@@ -499,7 +493,7 @@ adb shell su -c 'sh /data/local/tmp/dsh-ago/scripts/init-root.sh'
 adb shell su -c 'id'                                  # 期望 uid=0(root) gid=0(root)
 adb shell su -c 'getenforce'                          # 期望 Permissive（init-root.sh 已 setenforce 0）
 adb shell su -c 'ls -ld /data/local/tmp/dsh-ago'      # 期望存在，权限 drwxrwxrwx
-adb shell su -c 'ls /data/local/tmp/dsh-ago'          # 期望有 node、start.js、panel.js、static、vendor
+adb shell su -c 'ls /data/local/tmp/dsh-ago'          # 期望有 node、start.js、vendor/-current、node_modules
 ```
 
 ### 9.2 内嵌 Chromium 是否装上
@@ -518,17 +512,17 @@ adb shell su -c 'cmd package resolve-activity --brief org.chromium.chrome.browse
 
 ```bash
 adb shell su -c 'pgrep -f start.js'                        # 期望有 pid（App 与 init-root.sh 都用这个匹配）
-adb shell su -c 'netstat -tlnp 2>/dev/null | grep -E "7070|8080|8081"'
-#   期望：三个监听都在 127.0.0.1（不得是 0.0.0.0）
+adb shell su -c 'netstat -tlnp 2>/dev/null | grep -E "7070|8080"'
+#   期望：两个监听都在 127.0.0.1（不得是 0.0.0.0）；8081 已不再监听（自研 PTY 已删除）
 # 日志分两处，看哪一处取决于谁启动了服务：
 #   * App 自己拉起的（RootNodeLauncher.kt）：/data/local/tmp/dsh-ago/dsh.log 与 dsh.pid
 #   * init-root.sh 预启动的：            /data/local/tmp/dsh-ago/logs/server.log
 adb shell su -c 'tail -30 /data/local/tmp/dsh-ago/dsh.log'
 adb shell su -c 'tail -30 /data/local/tmp/dsh-ago/logs/server.log'
-#   期望看到「反向代理已监听」「PTY WebSocket 已监听」两行
+#   期望看到「反向代理已监听」一行（8081 PTY 已删除，不再有「PTY WebSocket 已监听」）
 ```
 
-### 9.4 反向代理与注入
+### 9.4 反向代理与页面（不再注入）
 
 任务要求的健康检查命令（**必须在终端里原样可复制**）：
 
@@ -548,33 +542,34 @@ adb shell su -c 'curl -s http://127.0.0.1:8080/health'
 # 反代是否真的在服务：应返回 200 且正文是 HTML
 adb shell su -c 'curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8080/'
 
-# 注入是否生效：应 >=1（server/start.js 在 </body> 前插入了 window.__TERM_TOKEN__
-adb shell su -c 'curl -s http://127.0.0.1:8080/ | grep -c "__TERM_TOKEN__"'
+# 页面是否真由官方 UI 返回：应 >=1（官方页面的引导载荷）
+adb shell su -c 'curl -s http://127.0.0.1:8080/ | grep -c "__DSH_BOOT__"'
 
-# 终端静态资源是否就位（xterm.js/xterm.css/fit.js）：应 200
-adb shell su -c 'curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8080/__dsh/xterm.js'
-adb shell su -c 'curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8080/__dsh/panel.js'
+# 自研注入是否已彻底移除（三个都应为 0）
+adb shell su -c 'curl -s http://127.0.0.1:8080/ | grep -c "__TERM_TOKEN__"'
+adb shell su -c 'curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8080/__dsh/panel.js'   # 期望 404
+
+# 旧 PTY 端口应已无监听（连接应被拒绝）
+adb shell su -c 'curl -s -o /dev/null -w "%{http_code}\n" --max-time 3 http://127.0.0.1:8081/term'  # 期望非 200（连接失败）
 ```
 
-### 9.5 终端面板拿到 root（端到端）
+### 9.5 官方终端（端到端）
 
-App 界面底部有悬浮按钮「❯_」：
+终端由 DSH 官方内置插件提供，入口是 Web UI 右侧边栏的 shell 标签
+（官方 `dsh-client-ui-sidebar-terminal`），不再是 App 底部自研悬浮按钮：
 
-1. 点它 → 底部面板展开，出现终端；
+1. 在 DSH 页面里打开右侧边栏的终端标签 → 出现 shell；
 2. 在终端里输入：
    ```bash
    id
    ```
-3. **期望输出 `uid=0(root) gid=0(root)`**（`server/start.js` 用
-   `pty.spawn('su', ['-c', 'bash -l'])` 起的就是 root shell）。
-4. 顺手确认 WebSocket 的 token 防线：
+3. **期望输出 `uid=0(root) gid=0(root)`**（dsh 进程以 root 运行，官方终端起的 shell
+   继承该身份；**这一点尚未在真机上验证**，见下）。
 
-```bash
-# 不带 token 必须被拒（应看到连接被关闭，4001 Invalid token）
-adb shell su -c 'curl -s -i -N -H "Connection: Upgrade" -H "Upgrade: websocket" \
-  -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
-  http://127.0.0.1:8081/term | head -5'
-```
+> **诚实边界**：本项目只在无 GUI 的主机上验证了「官方页面 200 + 页面插件清单里包含
+> `dsh-client-ui-sidebar-terminal` / `dsh-api-terminal-controller`」以及
+> 「8080 会转发 WebSocket 升级请求」。**右侧边栏终端是否真的出现、输入是否真的回显、
+> 是否真为 root**，必须在真机/浏览器里人工确认——见 [VERIFY](VERIFY.md) 第 4 节。
 
 ### 9.6 存活与清理
 
@@ -595,12 +590,12 @@ adb shell su -c 'dumpsys deviceidle whitelist' | grep -i dshago
 | 服务端起来后什么都不做、静默退出 | node 版本低于 `^24.22.3`（`import.meta.main` 不存在） | 换 node（步骤②） |
 | `cannot execute binary file` / `Invalid ELF` | 放了 x86_64 或 musl 版 node | 用 `od` 校验 `e_machine=183`，并确认是 glibc 版 |
 | `error while loading shared libraries` | node 用了 musl 版本 | 换官方 linux-arm64 glibc 版 |
-| `Cannot find module 'node-pty'` / 原生模块报错 | node-pty 没有 Android 预编译，且它在 `start.js` 顶层被 require | 见 5.2 的三种应对；这时**整个服务端**都起不来 |
+| `Cannot find module 'node-pty'` / 原生模块报错 | 只可能出现在 `scripts/update-node.sh --rebuild` 工具链里；`server/start.js` 已不再 require 它（见 5.2 更新说明） | 见 5.2 的三种应对（该问题已不再导致服务端起不来） |
 | 页面 502 Bad Gateway | dsh 子进程没起来 | 看 `dsh.log` / `logs/server.log` 里 dsh 子进程的报错 |
 | dsh 子进程 ENOENT，或日志里出现 `.../vendor/deepseek-ai/lib/bin.js` | **App 启动 node 时没有设置 `DSH_VENDOR`**，`server/start.js` 用默认值拼出了少一层 `/dsh` 的路径 | 用 `scripts/init-root.sh` 预启动（它会传正确的 `DSH_VENDOR=.../vendor/deepseek-ai/dsh`，App 随后因 `pgrep -f start.js` 命中而跳过自己那次启动）；长期修法是把 `RootNodeLauncher` 加上该环境变量，或让 `start.js` 拼接 `dsh/lib/bin.js` |
 | 日志报找不到 `start.js` 或入口 | 入口放置与 App 的命令不匹配 | App 当前执行 `./node start.js`，需要 `assets/runtime/start.js`；若你保留了 `runtime/server/start.js`，请把 App 改成 `./node server/start.js`（见步骤⑤） |
 | 每次启动都重新静默安装 Chromium，`ActivityView` 仍回落 WebView | 内置 APK 的 applicationId 不是 `org.chromium.chrome.browser` | 换包名匹配的 Chromium 构建，或改 `ChromiumProvisioner.PKG`（见步骤①的硬性约束） |
-| 端口被占用 | 7070/8080/8081 被别的进程占了 | `pgrep -f start.js` 后 kill，或改端口（改端口要同时改 `start.js` 与应用侧约定） |
+| 端口被占用 | 7070/8080 被别的进程占了（8081 已不再使用） | `pgrep -f start.js` 后 kill，或改端口（改端口要同时改 `start.js` 与应用侧约定） |
 | 待机一段时间后终端断开 | 云手机/厂商后台清理 | 见 [KNOWN-LIMITS](KNOWN-LIMITS.md)，白名单 + 厂商后台白名单 |
 
 ---
@@ -613,8 +608,8 @@ scripts/build-apk.sh     构建机侧预检 + gradlew 封装
 docs/BUILD.md            本文
 docs/KNOWN-LIMITS.md     诚实的代价与限制清单
 app/                     Android 工程（Kotlin，包名 com.dshago）
-  src/main/assets/         runtime 资产（node/start.js/static/vendor/node_modules）
-server/                  Node 服务端（start.js 反代+注入、panel.js 终端面板）
+  src/main/assets/         runtime 资产（node/start.js/vendor/node_modules）
+server/                  Node 服务端（start.js：dsh 子进程 + token 补齐 + 反向代理）
 vendor/deepseek-ai/      370 个 DSH 已发布包（MIT）
 settings.gradle.kts       Gradle 工程根（include(":app")），gradlew 需自行生成
 LICENSE / NOTICE         第三方代码许可证与来源声明

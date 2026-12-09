@@ -57,8 +57,9 @@ HTTP 200
 
 因此**无需**「绑 0.0.0.0 + 局域网 IP」或「unix socket 转发」这类绕行：loopback 直接共享。
 
-> 安全提醒：正因为 loopback 共享，任何同机 App 都能访问 `127.0.0.1:8080` 与 PTY token 相关端口。
-> 这与 root 模式的风险一致（见 `docs/KNOWN-LIMITS.md`），token 仍是唯一防线。
+> 安全提醒：正因为 loopback 共享，任何同机 App 都能访问 `127.0.0.1:8080`，而反代会对
+> 未带 `dsh-auth-*` cookie 的请求自动补 dsh token → 它们能拿到 dsh 会话（含官方终端）。
+> 这与 root 模式的风险一致，详见 `docs/KNOWN-LIMITS.md` 第 3 节。
 
 ## 3. 两条运行路径
 
@@ -68,13 +69,13 @@ HTTP 200
 等价于 `scripts/init-root.sh` 的预启动与 `app/RootNodeLauncher.kt` 的做法：
 
 ```text
-tsu -c "cd /data/local/tmp/dsh-ago && DSH_HOME=... exec ./node server/start.js --port 7070 --proxy-port 8080 --term-port 8081"
+tsu -c "cd /data/local/tmp/dsh-ago && DSH_HOME=... exec ./node server/start.js --port 7070 --proxy-port 8080"
 ```
 
 ### 3.2 无 root（容器终端）
 
 ```text
-# 1) 把 runtime（node + server + vendor + node_modules + static）放进容器，例如解压到 ~/dsh-ago
+# 1) 把 runtime（node + server + vendor + node_modules）放进容器，例如解压到 ~/dsh-ago
 scripts/container-bootstrap.sh /path/to/runtime.tar.gz      # 解压 + chmod + 后台启动 + 打印地址
 # 或前台调试：
 scripts/container-run.sh                                     # 检测到「容器内」，直接 exec node

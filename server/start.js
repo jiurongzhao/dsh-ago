@@ -1,18 +1,23 @@
 /*
- * 安全提示：本服务会创建 root 权限的 PTY，token 是唯一的访问防线。
+ * 安全提示：dsh web 的 token 是唯一的访问防线，反代会替浏览器补上它。
  * 所有服务仅绑定 127.0.0.1；不要将端口暴露到公网或其它网卡。
- * 日志不得打印 token；分享日志前仍应检查注入页面等内容。
+ * 日志不得打印 token。
+ *
+ * 本服务不做任何前端注入：终端能力全部来自 dsh 官方内置插件
+ * （dsh-terminal / dsh-terminal-panel / dsh-client-ui-sidebar-terminal /
+ * dsh-tool-terminal / dsh-api-terminal-controller，在 dsh-web-app 的
+ * cordis.patch.yml 中默认启用）。我们只负责三件事：
+ *   1. dsh 子进程管理；
+ *   2. 捕获 dsh 打印的鉴权 token 并按需补到反代请求上；
+ *   3. 反向代理转发（含 WebSocket 升级，官方终端面板走这条链路）。
  */
 'use strict';
 
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 const { spawn } = require('child_process');
 const httpProxy = require('http-proxy');
-const pty = require('node-pty');
-const { WebSocketServer } = require('ws');
 
 // 注意：dsh 的入口是 <包目录>/lib/bin.js，所以默认值必须指到 dsh 包本身，
 // 而不是 @deepseek-ai 这一层的父目录（子智能体复查时发现的真实缺陷）。
@@ -56,18 +61,14 @@ function argValue(name, fallback) {
   const value = Number.parseInt(raw ?? '', 10);
   return Number.isInteger(value) && value > 0 ? value : fallback;
 }
-const STATIC_DIR = path.join(__dirname, 'static');
-const PANEL_PATH = path.join(__dirname, 'panel.js');
-const TERM_TOKEN = process.env.TERM_TOKEN || crypto.randomBytes(32).toString('hex');
 const DSH_PORT = argValue('--port', 7070);
 const PROXY_PORT = argValue('--proxy-port', 8080);
-const PTY_PORT = argValue('--term-port', 8081);
+// 注意：旧的 --term-port（自研 PTY 的 8081）已随注入式终端一起删除。
+// 老脚本仍会传这个参数，argValue 只认已知参数名，未知参数被静默忽略。
 const HOST = '127.0.0.1';
 
-const ptyProcesses = new Set();
 let dshChild;
 let proxyServer;
-let ptyServer;
 let proxy;
 let shuttingDown = false;
 
@@ -387,90 +388,6 @@ proxy.on('error', (error, req, res) => {
   }
 });
 
-function contentType(filePath) {
-  const types = {
-    '.js': 'application/javascript; charset=utf-8',
-    '.css': 'text/css; charset=utf-8',
-    '.html': 'text/html; charset=utf-8',
-    '.json': 'application/json; charset=utf-8',
-    '.map': 'application/json; charset=utf-8',
-    '.svg': 'image/svg+xml',
-    '.png': 'image/png',
-    '.woff': 'font/woff',
-    '.woff2': 'font/woff2'
-  };
-  return types[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
-}
-
-// 仅允许读取 server/static 内的文件，规范化路径后校验目录边界。
-function serveStatic(req, res, pathname) {
-  const relative = decodeURIComponent(pathname.slice('/__dsh/'.length));
-  if (relative === 'panel.js') {
-    const source = fs.readFileSync(PANEL_PATH, 'utf8');
-    res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
-    res.end(source);
-    return;
-  }
-  const normalized = path.normalize(relative).replace(/^(\.\.(\/|\\|$))+/, '');
-  const filePath = path.resolve(STATIC_DIR, normalized);
-  if (filePath !== STATIC_DIR && !filePath.startsWith(STATIC_DIR + path.sep)) {
-    res.writeHead(403);
-    res.end('Forbidden');
-    return;
-  }
-  fs.stat(filePath, (statError, stat) => {
-    if (statError || !stat.isFile()) {
-      res.writeHead(404);
-      res.end('Not Found');
-      return;
-    }
-    res.writeHead(200, { 'Content-Type': contentType(filePath), 'Content-Length': stat.size });
-    fs.createReadStream(filePath).pipe(res);
-  });
-}
-
-// 获取上游 HTML，并在 </body> 前注入 token、xterm 与终端面板。
-function serveInjectedHtml(req, res) {
-  const options = {
-    hostname: HOST,
-    port: DSH_PORT,
-    path: req.url,
-    method: 'GET',
-    headers: { ...req.headers, host: `${HOST}:${DSH_PORT}`, 'accept-encoding': 'identity' }
-  };
-  const upstream = http.request(options, (upstreamRes) => {
-    if (upstreamRes.statusCode < 200 || upstreamRes.statusCode >= 300) {
-      res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers);
-      upstreamRes.pipe(res);
-      return;
-    }
-    const chunks = [];
-    upstreamRes.on('data', (chunk) => chunks.push(chunk));
-    upstreamRes.on('end', () => {
-      const html = Buffer.concat(chunks).toString('utf8');
-      const injection = `<script>window.__TERM_TOKEN__=${JSON.stringify(TERM_TOKEN)};</script>`
-        + '<link rel="stylesheet" href="/__dsh/xterm.css">'
-        + '<script src="/__dsh/xterm.js"></script>'
-        + '<script src="/__dsh/fit.js"></script>'
-        + '<script src="/__dsh/webgl.js"></script>'
-        + '<script src="/__dsh/panel.js"></script>';
-      const output = html.replace('</body>', injection + '</body>');
-      const headers = { ...upstreamRes.headers };
-      delete headers['content-length'];
-      delete headers['content-encoding'];
-      headers['content-type'] = 'text/html; charset=utf-8';
-      res.writeHead(upstreamRes.statusCode, headers);
-      res.end(output);
-    });
-  });
-  upstream.on('error', (error) => {
-    console.error('获取 DSH 页面失败：', error.message);
-    if (!res.headersSent) res.writeHead(502);
-    res.end('Bad Gateway');
-  });
-  upstream.end();
-}
-
 proxyServer = http.createServer((req, res) => {
   let url;
   try {
@@ -490,7 +407,7 @@ proxyServer = http.createServer((req, res) => {
         url.searchParams.set('token', upstreamToken);
         req.url = `${url.pathname}${url.search}`;
       }
-      dispatch(req, res, url);
+      dispatch(req, res);
     })
     .catch((error) => {
       res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' });
@@ -498,21 +415,8 @@ proxyServer = http.createServer((req, res) => {
     });
 });
 
-/** 真正的分发逻辑（token 就绪后调用）。 */
-function dispatch(req, res, url) {
-  if (req.method === 'GET' && url.pathname.startsWith('/__dsh/')) {
-    try {
-      serveStatic(req, res, url.pathname);
-    } catch (error) {
-      res.writeHead(400);
-      res.end('Bad Request');
-    }
-    return;
-  }
-  if (req.method === 'GET' && (url.pathname === '/' || url.pathname.endsWith('.html'))) {
-    serveInjectedHtml(req, res);
-    return;
-  }
+/** 真正的分发逻辑（token 就绪后调用）：原样转发，不改写任何响应体。 */
+function dispatch(req, res) {
   proxy.web(req, res);
 }
 // 转发 DSH 自身的 WebSocket 升级请求。
@@ -523,175 +427,9 @@ proxyServer.listen(PROXY_PORT, HOST, () => {
   console.log(`反向代理已监听 http://${HOST}:${PROXY_PORT}`);
 });
 
-ptyServer = new WebSocketServer({ host: HOST, port: PTY_PORT, path: '/term' });
-ptyServer.on('listening', () => {
-  console.log(`PTY WebSocket 已监听 ws://${HOST}:${PTY_PORT}/term`);
-});
-
-// PTY 输出批量 / 背压 参数（与 docs/TERM-PERF.md 一致）。
-// 批量：12ms 定时或 64KB 硬上限触发一次发送。刻意不在每个 \r/\n 边界刷新：
-//       PTY 的 ONLCR 会把 \n 转成 \r\n，逐行刷新会让 `cat 大文件` 退化成数千条小消息，
-//       正好是我们要消除的反模式；12ms 已远低于人眼/进度条刷新阈值（~80fps）。
-// 背压：ws 发送缓冲超 1MB 暂停 PTY 读（shell.pause），回落到 256KB 以下再恢复。
-const PTY_BATCH_MS = 12;
-const PTY_BATCH_MAX = 64 * 1024;
-const WS_HIGH_WATER = 1 * 1024 * 1024;
-const WS_LOW_WATER = 256 * 1024;
-
-ptyServer.on('connection', (socket, req) => {
-  const url = new URL(req.url, `http://${HOST}:${PTY_PORT}`);
-  if (url.searchParams.get('token') !== TERM_TOKEN) {
-    socket.close(4001, 'Invalid token');
-    return;
-  }
-  let shell;
-  try {
-    shell = pty.spawn('su', ['-c', 'bash -l'], {
-      name: 'xterm-256color',
-      cols: 120,
-      rows: 32,
-      env: { ...process.env, TERM: 'xterm-256color' }
-    });
-  } catch (error) {
-    console.error('PTY 启动失败：', error.message);
-    socket.close(1011, 'PTY spawn failed');
-    return;
-  }
-  ptyProcesses.add(shell);
-
-  // 协议协商：客户端发 {t:'p',v:2} 后，输出帧改为二进制（原始字节），控制帧仍 JSON。
-  // 老客户端（如 smoke）不发该消息，输出保持 JSON {t:'o',d}，完全向后兼容。
-  let binaryOutput = false;
-  let closed = false;
-  let paused = false;
-  let everPaused = false;
-  let maxBufferedAmount = 0;
-
-  // 输出批量器
-  let outChunks = [];
-  let outSize = 0;
-  let outTimer = null;
-
-  const sendOutput = (buffer) => {
-    if (closed || socket.readyState !== socket.OPEN) return;
-    if (binaryOutput) {
-      socket.send(buffer, { binary: true });
-    } else {
-      socket.send(JSON.stringify({ t: 'o', d: buffer.toString('utf8') }));
-    }
-    if (socket.bufferedAmount > maxBufferedAmount) maxBufferedAmount = socket.bufferedAmount;
-    checkBackpressure();
-  };
-
-  const flushOutput = () => {
-    if (outTimer) { clearTimeout(outTimer); outTimer = null; }
-    if (!outChunks.length) return;
-    const chunk = outChunks.length === 1 ? outChunks[0] : Buffer.concat(outChunks);
-    outChunks = [];
-    outSize = 0;
-    sendOutput(chunk);
-  };
-
-  const pushOutput = (data) => {
-    if (closed) return;
-    const chunk = Buffer.from(data, 'utf8');
-    outChunks.push(chunk);
-    outSize += chunk.length;
-    if (outSize >= PTY_BATCH_MAX) {
-      flushOutput();
-    } else if (!outTimer) {
-      outTimer = setTimeout(flushOutput, PTY_BATCH_MS);
-    }
-  };
-
-  // 背压：发送后若缓冲超 1MB 则 pause，并周期性探测回落到 256KB 后 resume。
-  let drainTimer = null;
-  const stopDrainCheck = () => {
-    if (drainTimer) { clearInterval(drainTimer); drainTimer = null; }
-  };
-  const startDrainCheck = () => {
-    if (drainTimer) return;
-    drainTimer = setInterval(() => {
-      if (closed) { stopDrainCheck(); return; }
-      try {
-        if (paused && socket.bufferedAmount <= WS_LOW_WATER) {
-          paused = false;
-          shell.resume();
-          stopDrainCheck();
-        }
-      } catch (error) { stopDrainCheck(); }
-    }, 25);
-  };
-  const checkBackpressure = () => {
-    if (closed) return;
-    try {
-      if (!paused && socket.bufferedAmount >= WS_HIGH_WATER) {
-        paused = true;
-        everPaused = true;
-        shell.pause();
-        startDrainCheck();
-      }
-    } catch (error) { /* pause 可能因进程退出抛错 */ }
-  };
-
-  shell.onData(pushOutput);
-  shell.onExit(() => {
-    ptyProcesses.delete(shell);
-    flushOutput();
-    if (socket.readyState === socket.OPEN) socket.close(1000, 'PTY exited');
-  });
-
-  socket.on('message', (raw) => {
-    let message;
-    try {
-      message = JSON.parse(raw.toString());
-    } catch (error) {
-      return;
-    }
-    if (message.t === 'p') {
-      // 协商二进制输出协议（v2 起）。
-      binaryOutput = true;
-    } else if (message.t === 'g') {
-      // 基准/诊断用：返回发送缓冲水位与暂停状态（控制帧，JSON）。
-      if (socket.readyState === socket.OPEN) {
-        socket.send(JSON.stringify({
-          t: 'g', ba: socket.bufferedAmount, maxBa: maxBufferedAmount, paused, everPaused, binary: binaryOutput
-        }));
-      }
-    } else if (message.t === 'i' && typeof message.d === 'string') {
-      shell.write(message.d);
-    } else if (message.t === 'r' && Number.isInteger(message.cols) && Number.isInteger(message.rows)) {
-      const cols = Math.max(1, Math.min(message.cols, 1000));
-      const rows = Math.max(1, Math.min(message.rows, 1000));
-      shell.resize(cols, rows);
-    } else if (message.t === 's') {
-      shell.kill();
-      socket.close(1000, 'Closed');
-    }
-  });
-
-  const cleanup = () => {
-    if (closed) return;
-    closed = true;
-    if (outTimer) clearTimeout(outTimer);
-    stopDrainCheck();
-    outChunks = [];
-    outSize = 0;
-    ptyProcesses.delete(shell);
-    try { shell.kill(); } catch (error) { /* 进程可能已退出 */ }
-  };
-  socket.on('close', cleanup);
-  socket.on('error', cleanup);
-});
-
 function shutdown(exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
-  for (const shell of ptyProcesses) {
-    try { shell.kill(); } catch (error) { /* 进程可能已退出 */ }
-  }
-  ptyProcesses.clear();
-  if (ptyServer) ptyServer.close();
   if (proxyServer) proxyServer.close();
   if (proxy) proxy.close();
   if (dshChild && !dshChild.killed) dshChild.kill('SIGTERM');

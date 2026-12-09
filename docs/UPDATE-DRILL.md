@@ -10,6 +10,8 @@
 - `node vendor-current/node_modules/@deepseek-ai/dsh/lib/bin.js --version` → **`0.2.3-alpha.4`**
 - 反代 e2e：**200 / 48,456 字节 / `<title>DeepSeek Harness</title>`**，且注入
   `__DSH_BOOT__`、`__TERM_TOKEN__`、`panel.js`、`xterm.js` 全部生效
+  *（历史口径：该次实测早于 2026-12-09 的终端改造。自研注入终端已删除，此后同等检查只
+  断言「200 + `__DSH_BOOT__` + 无注入标记」，见 [VERIFY](VERIFY.md)。）*
 - vendor 目录体积：**1.1 GB**（`deepseek-ai/` 264 MB + `node_modules/` 815 MB）
 - 修掉了上一轮 drill 暴露的 `Cannot find package 'fuzzysort'` 限制
 
