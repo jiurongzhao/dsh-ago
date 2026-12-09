@@ -579,3 +579,26 @@ cmdline 是 `.../files/runtime-2.3-alpha.5/bin/node .../vendor-current/.../lib/b
 - 每次更新后 **页面需要刷新**（node 重启会断开页面 WebSocket）；bridge 文件会写到新 runtime 目录，
   `/__dshago/bridge.json` 仍 200。
 - 修复后的最终 APK：**261,710,741 B，sha256 `817751da9bf98cb7fdd69d54b1e0d00b2acc35e548733c0a3175ab5e3958d5e1`**。
+
+### 11.5 为什么官方「当前版本」和我们的「运行环境」差一版（2026-12-10）
+
+真机上看到：我们的行写 `运行环境 0.2.3-alpha.5`，官方行写 `当前版本：0.2.3-alpha.4`。**这不是更新失败**：
+
+- 官方那行是**前端 bundle 的构建期常量**：`dsh-client-ui-settings-general/lib/client.js` 里
+  `const version=\`0.2.3-alpha.4\``（由构建时注入），它代表「构建这版 Web UI 时的版本」，不是运行时实时值；
+- 我们的行读的是 `RuntimeUpdater.localVersion()`（`files/runtime.version` / 包内 `@deepseek-ai/dsh/package.json`），
+  更新后确实是 `0.2.3-alpha.5`；
+- 本轮的 alpha.5 是**合成测试载荷**：只把 `@deepseek-ai/dsh/package.json` 的 version 改成 alpha.5，
+  **没有重建前端 bundle**，所以 bundle 里的常量仍是 alpha.4 → 两边差一版；
+- 真实上游发版会用新版本重新构建整套 bundle，两个数字会一致；若手工拼 runtime 不重建 bundle，
+  这个差值会一直存在（只影响显示，不影响 node/vendor 实际版本与功能）。
+
+复现证据：
+
+```bash
+grep -o 'const version=`[^`]*`' <runtime>/vendor-current/node_modules/@deepseek-ai/dsh-client-ui-settings-general/lib/client.js
+# → const version=`0.2.3-alpha.4`
+
+cat /data/user/0/com.dshago/files/runtime.version
+# → 0.2.3-alpha.5
+```
