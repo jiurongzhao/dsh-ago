@@ -116,7 +116,7 @@ agent 耗尽上下文 → 任务停在 in_progress → 后续 agent claim 不了
 | first-run | 首启自动初始化 | ✅ |
 | bionic-node | bionic node 获取 | ✅ |
 | tar-packer | 零损失 tar.gz | ✅ |
-| runtime-updater | App 内更新 | ✅（未端到端） |
+| runtime-updater | App 内更新 | ✅（2026-12-09 真机 e2e，见 RUNTIME-UPDATE.md） |
 | onboarding / login-home / no-login | 登录页（后被删除） | ✅（方向废弃） |
 | official-term | 改用官方终端 | ✅ |
 | self-contained | targetSdk 28 + bionic | ✅（定位阻断点） |

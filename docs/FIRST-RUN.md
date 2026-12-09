@@ -1,5 +1,9 @@
 # 首次启动自动初始化（装完即用）
 
+> **2026-12-09 注**：本文写于首启流程刚落地时；其中「未验证」的项，现已被 `HANDOFF.md`、
+> `KERNEL-UPDATE.md`（§5）、`STARTUP-LEVERS.md`（§9.6）、`RUNTIME-UPDATE.md`（真机记录）的实测取代。
+> 当前实现已改为「私有 runtime 直接 exec node（App uid）」，本文提到的 /data/local/tmp 同步与 root 启动已停用。
+
 本文档描述 `com.dshago` APK 从「首次点开图标」到「WebView 就绪」的完整流程、每一步的失败降级、
 无 root 场景用户需要做什么，以及真实体积代价与未验证项。
 

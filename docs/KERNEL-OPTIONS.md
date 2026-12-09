@@ -350,7 +350,8 @@ wv.loadUrl("http://127.0.0.1:8080")
 
 1. **包名常量**：`ChromiumProvisioner.PKG`（`ChromiumProvisioner.kt:17`）必须等于实际 APK 的 `applicationId`。用 Cromite 就要改成 `org.cromite.cromite`（本次**不改代码**，仅记录）。`docs/BUILD.md:89` 已有同样警告。
 2. **体积**：选 Cromite ChromePublic（308.8 MiB）后，release APK 会到 `docs/BUILD.md:26` 描述的 300–400 MB 量级。
-3. **ActivityView 兼容性（未验证）**：`ActivityView`（VirtualDisplay 内启动第三方 Activity）对第三方浏览器是否稳定渲染需要实测；Chromium 系 Activity 对 secondary display / 多实例有额外假设，现有代码已用 `FLAG_ACTIVITY_MULTIPLE_TASK` 规避，但仍属未验证风险。
+3. **ActivityView 兼容性**：`ActivityView`（VirtualDisplay 内启动第三方 Activity）对第三方浏览器是否稳定渲染需要实测；
+   **（2026-12-09 实测：Cromite 153 在 ActivityView 内正常渲染，`dumpsys display` 见 Display 16，截图见 KERNEL-UPDATE.md §5）**；Chromium 系 Activity 对 secondary display / 多实例有额外假设，现有代码已用 `FLAG_ACTIVITY_MULTIPLE_TASK` 规避，但仍属未验证风险。
 4. **降级路径仍然存在**：没有 browser.apk 时走系统 WebView（125），这条路径在真机上已验证可用（`docs/VERIFY.md` 记录）。
 
 ---
