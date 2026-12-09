@@ -69,14 +69,22 @@ fi
 # 2. Gradle 工程
 # ---------------------------------------------------------------------------
 [ -d "$APP_DIR" ] || fail "找不到 app/ 工程目录：$APP_DIR"
-if [ -x "$APP_DIR/gradlew" ]; then
-	GRADLEW="$APP_DIR/gradlew"
-	GRADLE_CWD="$APP_DIR"
-elif [ -x "$REPO_ROOT/gradlew" ]; then
-	GRADLEW="$REPO_ROOT/gradlew"
-	GRADLE_CWD="$REPO_ROOT"
+# Gradle 工程根：本仓库的 settings.gradle.kts / gradle.properties 在仓库根，
+# 其中 include(":app")，所以 wrapper 应该在仓库根运行；同时兼容把工程根放在 app/ 的布局。
+if [ -f "$REPO_ROOT/settings.gradle.kts" ] || [ -f "$REPO_ROOT/settings.gradle" ]; then
+	GRADLE_ROOT="$REPO_ROOT"
+elif [ -f "$APP_DIR/settings.gradle.kts" ] || [ -f "$APP_DIR/settings.gradle" ]; then
+	GRADLE_ROOT="$APP_DIR"
 else
-	fail "找不到 gradlew。app/ 是 Gradle 工程根，请在工程根生成 wrapper：cd app && gradle wrapper --gradle-version 8.1.1（需要本机已装 gradle），生成 gradlew 与 gradle/wrapper/ 后再运行本脚本。"
+	fail "找不到 settings.gradle.kts：仓库根与 app/ 下都没有。请确认工程完整。"
+fi
+GRADLEW="$GRADLE_ROOT/gradlew"
+if [ ! -x "$GRADLEW" ]; then
+	fail "找不到可执行的 gradlew：$GRADLEW
+
+请在 Gradle 工程根生成 wrapper（需要本机已装 gradle）：
+  cd $GRADLE_ROOT && gradle wrapper --gradle-version 8.1.1
+生成 gradlew、gradlew.bat 与 gradle/wrapper/ 之后重跑本脚本。"
 fi
 echo "[2/6] Gradle wrapper：$GRADLEW"
 
@@ -154,13 +162,26 @@ case "$ELF_MACHINE" in
 esac
 
 # ---------------------------------------------------------------------------
-# 5. 设备侧运行时资产（vendor / server / node_modules）
+# 5. 设备侧运行时资产（entry / vendor / server / node_modules）
 # ---------------------------------------------------------------------------
 # 这些是「打包进 assets、由 App 释放到 /data/local/tmp/dsh-ago」的内容。
 # vendor 与 node_modules 的最终放置方式见 docs/BUILD.md 步骤⑤；
 # 缺失时只告警不退出，因为 init-root.sh 能在设备上补出 vendor 软链接。
+#
+# 入口位置没有唯一答案，取决于 App 实际怎么拉起（见 docs/BUILD.md 步骤⑤的说明）：
+#   app/RootNodeLauncher.kt 当前执行的是「cd $DIR && nohup ./node start.js」，
+#   即需要 assets/runtime/start.js（由 server/start.js 改名而来）；
+#   若把 App 改成 node server/start.js，则需要 assets/runtime/server/start.js。
+# 两种都接受，只要有一个存在即告警通过。
 echo "[5/6] 运行时资产检查"
-for REL in runtime/vendor runtime/server runtime/node_modules; do
+if [ -f "$ASSETS_DIR/runtime/start.js" ]; then
+	echo "         存在：assets/runtime/start.js（App 当前命令 ./node start.js 需要的入口）"
+elif [ -f "$ASSETS_DIR/runtime/server/start.js" ]; then
+	echo "         存在：assets/runtime/server/start.js（对应 App 改为 './node server/start.js' 的入口）"
+else
+	echo "         缺失：assets/runtime/start.js 与 assets/runtime/server/start.js（见 docs/BUILD.md 步骤⑤）"
+fi
+for REL in runtime/vendor runtime/static runtime/node_modules; do
 	if [ -e "$ASSETS_DIR/$REL" ]; then
 		echo "         存在：assets/$REL"
 	else
@@ -179,11 +200,12 @@ fi
 TASK="assembleRelease"
 [ "$MODE" = "debug" ] && TASK="assembleDebug"
 
-echo "[6/6] 执行：cd $GRADLE_CWD && ./gradlew $TASK"
-echo "        提示：release 变体若配置了签名，需要 app/keystore.properties 或环境变量；"
-echo "        未配置签名的 release APK 无法直接 adb install，只能改测 debug 变体。"
+echo "[6/6] 执行：cd $GRADLE_ROOT && ./gradlew $TASK"
+echo "        提示：当前 app/build.gradle.kts 没有配置 signingConfig，release 产物是"
+echo "        app-release-unsigned.apk，无法直接 adb install，需要按 docs/BUILD.md 步骤⑥自行签名"
+echo "        （或先用 --debug 验证流程）。"
 (
-	cd "$GRADLE_CWD"
+	cd "$GRADLE_ROOT"
 	./gradlew "$TASK"
 )
 
