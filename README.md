@@ -17,8 +17,10 @@ DSH 全部已发布包，以及构建脚本与文档。
 ## 目录结构
 
 ```text
+settings.gradle.kts      Gradle 工程根（include(":app")；gradlew 需自行生成）
+gradle.properties        Gradle 配置
 app/                     Android 工程（Kotlin，包名 com.dshago，minSdk 29）
-  src/main/assets/        运行时资产：node 二进制、vendor、server、依赖
+  src/main/assets/        运行时资产：node 二进制、入口脚本、static、vendor、依赖
   src/main/assets/chromium/browser.apk   内嵌 Chromium（外部产物，需自备）
 server/                  Node 服务端
   start.js                 反向代理 + HTML 注入 + root PTY（WebSocket）
@@ -30,6 +32,7 @@ scripts/                 脚本
 docs/                    文档
   BUILD.md                 从零到 APK 的完整步骤与验证清单
   KNOWN-LIMITS.md          诚实列出的代价与限制（**上手前必读**）
+  VERIFY.md                `server/` 链路的离线冒烟记录（8/8，假上游）
 vendor/deepseek-ai/      370 个 DSH 已发布包（MIT，约 103 MB）
 LICENSE                  MIT（第三方代码的许可证全文）
 NOTICE                   来源、版本、复制日期与非官方声明
@@ -44,8 +47,10 @@ NOTICE                   来源、版本、复制日期与非官方声明
 | DSH Web 服务（内部） | `127.0.0.1:7070` |
 | 反向代理（App 加载它） | `http://127.0.0.1:8080` |
 | 终端 PTY WebSocket | `ws://127.0.0.1:8081/term`（需 token） |
-| 服务端入口 | `server/start.js` |
+| 服务端入口（仓库内） | `server/start.js` |
+| 服务端入口（设备上） | `/data/local/tmp/dsh-ago/start.js`（由 `server/start.js` 平铺而来） |
 | DSH 本体入口 | `vendor/deepseek-ai/dsh/lib/bin.js` |
+| Gradle 工程根 | 仓库根（`settings.gradle.kts` 里 `include(":app")`） |
 
 ## 快速开始
 
@@ -107,6 +112,9 @@ vendor/deepseek-ai/
 - 云手机厂商的后台清理无法用白名单彻底对抗，实例重置会清掉工作目录；
 - 内嵌的 Chromium APK **许可需自行核对**，本仓库不作任何声明；
 - 依赖预装与 `pm install` 静默安装都**依赖 root**，多用户/工作资料场景不成立。
+- 仓库内部还有三处**已核对到的不一致**（`DSH_VENDOR` 少一层、设备上入口路径、
+  内嵌 Chromium 的写死包名），会让「装上了但跑不起来」；当前可行的绕过方式与修法都写在
+  [docs/KNOWN-LIMITS.md](docs/KNOWN-LIMITS.md) 第 5 节。
 
 ## 许可证与来源
 

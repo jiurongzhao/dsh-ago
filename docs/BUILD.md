@@ -15,6 +15,10 @@
 `node_modules` 布局，需要一层软链接才能在设备上被 Node 解析；它们还依赖 **58 个未随仓库
 附带的外部包**（`zod`、`yaml`、`koffi` 等）。缺任何一个都会让服务端起不来。
 
+已经验证过的部分只有 `server/` 的离线冒烟（反代注入 + token 校验 + root PTY，
+8/8 通过，用假上游模拟 dsh），见 [VERIFY](VERIFY.md)；**本文档描述的其余环节都还没有被
+端到端验证过**，第一次做请按第 9 节的验证清单逐项确认。
+
 ---
 
 ## 0. 产物与运行时拓扑
@@ -48,10 +52,17 @@ App 内置 Chromium/WebView ──加载──> http://127.0.0.1:8080   （serve
 
 - **x86_64 Linux**（ARM 主机不行：Android SDK 的 `aapt2`/`d8` 与 Chromium 预编译产物按
   x86_64 提供，交叉构建会失败）。`scripts/build-apk.sh` 会先检查这一条。
+  注意本仓库的编写环境是 **Android aarch64 + root**（不是构建机）：
+  在那台机器上跑 `scripts/build-apk.sh` 会在第 1 步就报「必须是 x86_64 Linux」并退出，
+  这是预期行为——请换一台 x86_64 Linux，或另备一台 x86_64 构建机。
 - **Android SDK**：`platform-tools`、`platforms;android-34`、`build-tools;34.0.0`。
 - **JDK 17**。
-- **Gradle wrapper**：`app/` 是 Gradle 工程根；若仓库里没有 `app/gradlew`，先生成一次：
-  `cd app && gradle wrapper --gradle-version 8.1.1`。
+- **Gradle wrapper**：**仓库根就是 Gradle 工程根**（`settings.gradle.kts` 里
+  `include(":app")`，`gradle.properties` 也在根目录），但仓库里没有提交 wrapper；
+  先在这里生成一次：
+  `cd <仓库根> && gradle wrapper --gradle-version 8.1.1`。
+  产物目录仍然是 `app/build/outputs/apk/<变体>/`。
+  （`scripts/build-apk.sh` 优先在仓库根找 `gradlew`，也兼容把工程根放在 `app/` 的布局。）
 - 磁盘：只做打包约需 10 GB；**若自己编译 Chromium 另需约 100 GB 与 2-4 小时**。
 - 目标设备：**已 root**（Magisk 或 KernelSU）、Android 10+（API 29+，需要 `ActivityView`）。
 
@@ -74,6 +85,15 @@ adb version
 `app/src/main/assets/chromium/browser.apk`：App 首次启动会把它复制到 `cacheDir`，
 再用 `su` 执行 `pm install -r --user 0` 静默安装，然后用 `ActivityView` 把这个独立的
 Chromium 拉进 VirtualDisplay 渲染 Web UI。三种来源：
+
+> **硬性约束（很容易踩）**：`app/src/main/java/com/dshago/ChromiumProvisioner.kt` 里写死了
+> `PKG = "org.chromium.chrome.browser"`，安装后通过
+> `getLaunchIntentForPackage(PKG)` 判断「装好了没有」。
+> 因此你放进 assets 的 APK **必须**是 applicationId 为
+> `org.chromium.chrome.browser` 的 Chromium 构建；换成一个改了包名的 FOSS 构建，
+> 判断会永远为 false —— 表现是每次启动都重复静默安装，并且 `ActivityView` 找不到
+> Activity 而回落系统 WebView。要么用包名匹配的构建，要么同时改
+> `ChromiumProvisioner.PKG`（`EmbeddedChromium` 复用同一个常量，改一处即可）。
 
 ### 来源 A：自编 Chromium（`chrome_public_apk`）
 
@@ -264,7 +284,17 @@ ls node_modules | head
   ```
 - **`node-pty` 没有 Android 预编译产物**，这是本工程最硬的一处风险：
   `server/start.js` 在**文件顶层** `require('node-pty')`，加载失败会让**整个服务端**起不来
-  （不是只少一个终端面板）。可选的应对（按成本排序）：
+  （不是只少一个终端面板）。**已知一个有效的编译技巧**：node-gyp 默认会去下载 node 头文件，
+  在离线/容器环境里常报 `make: No rule to make target ... include/node/common.gypi`；
+  用本机 node 的头文件即可绕开（`server/` 的离线冒烟就是这么编出来的，见
+  [VERIFY](VERIFY.md)）：
+
+  ```bash
+  # 用当前 node 安装目录里的头文件编译原生模块（node 直呼其版本需要匹配）
+  npm_config_nodedir=/path/to/node-v24.22.3-linux-arm64 npm install node-pty@^1.0.0
+  ```
+
+  其余应对（按成本排序）：
   1. **在设备上编译**（需要有 python3、make、g++ 或 NDK 工具链，用与设备同版本的 node headers）：
      ```bash
      # 设备上，root；把 npm 也随 assets 带上时才用得上
@@ -327,6 +357,15 @@ cp fit-package/lib/xterm-addon-fit.js /path/to/dsh-ago/server/static/fit.js
 把步骤①-④ 的产物按下面的布局放好。App 的资产释放器会把
 `assets/runtime/` 下的内容**原样**释放到 `/data/local/tmp/dsh-ago/`：
 
+> **入口放哪里，取决于 App 怎么拉起 node（这里必须先对齐）**：
+> `app/src/main/java/com/dshago/RootNodeLauncher.kt` 当前执行的命令是
+> `cd /data/local/tmp/dsh-ago && nohup ./node start.js ...`，即它要的是
+> **工作目录根下的 `start.js`**；而 `server/start.js` 里 `STATIC_DIR`、`PANEL_PATH`
+> 都是相对 `__dirname` 定位的，所以 `static/` 与 `panel.js` 也必须平铺在同一个目录。
+> 下面的命令按**当前 App 的实际命令**放；若你把 App 改成
+> `./node server/start.js`，则保留 `runtime/server/` 子目录结构即可（两者不会同时生效，
+> 见第 10 节的排错表）。
+
 ```bash
 cd /path/to/dsh-ago
 mkdir -p app/src/main/assets/runtime
@@ -336,10 +375,16 @@ cp /path/to/node-v24.22.3-linux-arm64/bin/node app/src/main/assets/runtime/node
 mkdir -p app/src/main/assets/chromium
 cp /path/to/ChromePublic.apk app/src/main/assets/chromium/browser.apk
 
-# vendor 与 server（原样拷贝）
-rm -rf app/src/main/assets/runtime/vendor app/src/main/assets/runtime/server
+# server：按 App 的 `./node start.js` 平铺放到 runtime 根
+rm -rf app/src/main/assets/runtime/start.js app/src/main/assets/runtime/panel.js \
+       app/src/main/assets/runtime/static app/src/main/assets/runtime/server
+cp server/start.js   app/src/main/assets/runtime/start.js
+cp server/panel.js   app/src/main/assets/runtime/panel.js
+cp -a server/static  app/src/main/assets/runtime/static
+
+# vendor（原样拷贝）
+rm -rf app/src/main/assets/runtime/vendor
 cp -a vendor app/src/main/assets/runtime/vendor
-cp -a server app/src/main/assets/runtime/server
 
 # 外部依赖 + server 依赖（步骤④，注意不要拷 @deepseek-ai 目录：那由 init-root.sh 在设备上链接）
 rm -rf app/src/main/assets/runtime/node_modules
@@ -356,17 +401,16 @@ cp -a scripts/init-root.sh app/src/main/assets/runtime/scripts/
 app/src/main/assets/                        ->（释放后）设备路径
   chromium/browser.apk                      -> 首次启动静默安装的 Chromium APK（不进工作目录）
   runtime/node                              -> /data/local/tmp/dsh-ago/node
+  runtime/start.js                          -> /data/local/tmp/dsh-ago/start.js（= server/start.js）
+  runtime/panel.js                          -> /data/local/tmp/dsh-ago/panel.js（= server/panel.js）
+  runtime/static/{xterm.js,xterm.css,fit.js} -> /data/local/tmp/dsh-ago/static/...
   runtime/vendor/deepseek-ai/<370 个包>      -> /data/local/tmp/dsh-ago/vendor/deepseek-ai/...
-  runtime/server/start.js                   -> /data/local/tmp/dsh-ago/server/start.js
-  runtime/server/panel.js                   -> /data/local/tmp/dsh-ago/server/panel.js
-  runtime/server/static/{xterm.js,xterm.css,fit.js}
-                                            -> /data/local/tmp/dsh-ago/server/static/...
   runtime/node_modules/<58 个外部包 + ws/node-pty/http-proxy>
                                             -> /data/local/tmp/dsh-ago/node_modules/...
   runtime/scripts/init-root.sh              -> /data/local/tmp/dsh-ago/scripts/init-root.sh
 ```
 
-两点必须注意：
+三点必须注意：
 
 1. **`node_modules/@deepseek-ai/` 不要放进 assets**：符号链接进不了 assets，复制真实目录会白白
    增加约 103 MB。这一层由 `scripts/init-root.sh` 在设备上建立（幂等，可重复执行）。
@@ -374,6 +418,8 @@ app/src/main/assets/                        ->（释放后）设备路径
    无法提交**。这是有意为之（依赖不该进版本库）：每次干净检出后都要**重新执行步骤④**
    再构建，否则打出来的 APK 会在设备上因缺依赖而起不来。APK 构建读的是工作区文件，
    未提交不影响构建，只影响复现。
+3. **`app/` 里已经有两个 `.gitkeep`**（`assets/chromium/.gitkeep`、`assets/runtime/.gitkeep`）
+   用来保住空目录，不需要删。
 
 ---
 
@@ -382,22 +428,22 @@ app/src/main/assets/                        ->（释放后）设备路径
 ```bash
 cd /path/to/dsh-ago
 scripts/build-apk.sh --check-only   # 先预检：架构/SDK/JDK/gradlew/两个外部产物
-scripts/build-apk.sh                # 预检通过后执行 app/gradlew assembleRelease
+scripts/build-apk.sh                # 预检通过后在工程根执行 ./gradlew assembleRelease
 ```
 
 脚本会检查并明确报错的内容：构建机架构、`ANDROID_HOME`（或 `app/local.properties` 的
-`sdk.dir`）、JDK、`app/gradlew`、`assets/chromium/browser.apk`、
+`sdk.dir`）、JDK、`gradlew`（仓库根优先）、`assets/chromium/browser.apk`、
 `assets/runtime/node` 的 ELF 架构（183=AArch64 / 62=x86_64）。
 
 手动等价命令：
 
 ```bash
-cd app
+cd /path/to/dsh-ago            # 仓库根就是 Gradle 工程根（include(":app")）
 ./gradlew assembleRelease      # 或 ./gradlew assembleDebug 做快速验证
-ls -lh build/outputs/apk/release/
+ls -lh app/build/outputs/apk/release/
 ```
 
-**签名**：若 `app/build.gradle.kts` 没有配置 `signingConfig`，Release 变体产出的是
+**签名**：`app/build.gradle.kts` 当前**没有**配置 `signingConfig`，所以 Release 变体产出的是
 `app-release-unsigned.apk`，**无法直接 `adb install`**。自用签名可以这样补：
 
 ```bash
@@ -453,15 +499,16 @@ adb shell su -c 'sh /data/local/tmp/dsh-ago/scripts/init-root.sh'
 adb shell su -c 'id'                                  # 期望 uid=0(root) gid=0(root)
 adb shell su -c 'getenforce'                          # 期望 Permissive（init-root.sh 已 setenforce 0）
 adb shell su -c 'ls -ld /data/local/tmp/dsh-ago'      # 期望存在，权限 drwxrwxrwx
-adb shell su -c 'ls /data/local/tmp/dsh-ago'          # 期望有 node、server、vendor
+adb shell su -c 'ls /data/local/tmp/dsh-ago'          # 期望有 node、start.js、panel.js、static、vendor
 ```
 
 ### 9.2 内嵌 Chromium 是否装上
 
 ```bash
 # ChromiumProvisioner 会把 assets 里的 browser.apk 复制到 cacheDir 再 pm install -r --user 0
-adb shell su -c 'pm list packages | grep -i -E "chromium|chrome"'   # 期望看到 Chromium 包名
-adb shell su -c 'ls -l /data/local/tmp/dsh-ago/logs'                # 安装/启动日志在这里
+# 期望看到 org.chromium.chrome.browser（包的 applicationId 必须与 ChromiumProvisioner.PKG 一致）
+adb shell su -c 'pm list packages | grep -i -E "chromium|chrome"'
+adb shell su -c 'cmd package resolve-activity --brief org.chromium.chrome.browser'
 ```
 
 若这一步失败，App 会降级为系统 WebView（见步骤①来源 C），界面仍然可用，
@@ -470,9 +517,13 @@ adb shell su -c 'ls -l /data/local/tmp/dsh-ago/logs'                # 安装/启
 ### 9.3 服务端起来了吗
 
 ```bash
-adb shell su -c 'pgrep -f server/start.js'                 # 期望有 pid
+adb shell su -c 'pgrep -f start.js'                        # 期望有 pid（App 与 init-root.sh 都用这个匹配）
 adb shell su -c 'netstat -tlnp 2>/dev/null | grep -E "7070|8080|8081"'
 #   期望：三个监听都在 127.0.0.1（不得是 0.0.0.0）
+# 日志分两处，看哪一处取决于谁启动了服务：
+#   * App 自己拉起的（RootNodeLauncher.kt）：/data/local/tmp/dsh-ago/dsh.log 与 dsh.pid
+#   * init-root.sh 预启动的：            /data/local/tmp/dsh-ago/logs/server.log
+adb shell su -c 'tail -30 /data/local/tmp/dsh-ago/dsh.log'
 adb shell su -c 'tail -30 /data/local/tmp/dsh-ago/logs/server.log'
 #   期望看到「反向代理已监听」「PTY WebSocket 已监听」两行
 ```
@@ -545,7 +596,10 @@ adb shell su -c 'dumpsys deviceidle whitelist' | grep -i dshago
 | `cannot execute binary file` / `Invalid ELF` | 放了 x86_64 或 musl 版 node | 用 `od` 校验 `e_machine=183`，并确认是 glibc 版 |
 | `error while loading shared libraries` | node 用了 musl 版本 | 换官方 linux-arm64 glibc 版 |
 | `Cannot find module 'node-pty'` / 原生模块报错 | node-pty 没有 Android 预编译，且它在 `start.js` 顶层被 require | 见 5.2 的三种应对；这时**整个服务端**都起不来 |
-| 页面 502 Bad Gateway | dsh 子进程没起来，或 `DSH_VENDOR` 指错 | 看 `logs/server.log`；注意当前 `start.js` 是 `DSH_VENDOR + lib/bin.js`，因此 `DSH_VENDOR` 必须指向 `.../vendor/deepseek-ai/dsh`（`scripts/init-root.sh` 已按这个值设置） |
+| 页面 502 Bad Gateway | dsh 子进程没起来 | 看 `dsh.log` / `logs/server.log` 里 dsh 子进程的报错 |
+| dsh 子进程 ENOENT，或日志里出现 `.../vendor/deepseek-ai/lib/bin.js` | **App 启动 node 时没有设置 `DSH_VENDOR`**，`server/start.js` 用默认值拼出了少一层 `/dsh` 的路径 | 用 `scripts/init-root.sh` 预启动（它会传正确的 `DSH_VENDOR=.../vendor/deepseek-ai/dsh`，App 随后因 `pgrep -f start.js` 命中而跳过自己那次启动）；长期修法是把 `RootNodeLauncher` 加上该环境变量，或让 `start.js` 拼接 `dsh/lib/bin.js` |
+| 日志报找不到 `start.js` 或入口 | 入口放置与 App 的命令不匹配 | App 当前执行 `./node start.js`，需要 `assets/runtime/start.js`；若你保留了 `runtime/server/start.js`，请把 App 改成 `./node server/start.js`（见步骤⑤） |
+| 每次启动都重新静默安装 Chromium，`ActivityView` 仍回落 WebView | 内置 APK 的 applicationId 不是 `org.chromium.chrome.browser` | 换包名匹配的 Chromium 构建，或改 `ChromiumProvisioner.PKG`（见步骤①的硬性约束） |
 | 端口被占用 | 7070/8080/8081 被别的进程占了 | `pgrep -f start.js` 后 kill，或改端口（改端口要同时改 `start.js` 与应用侧约定） |
 | 待机一段时间后终端断开 | 云手机/厂商后台清理 | 见 [KNOWN-LIMITS](KNOWN-LIMITS.md)，白名单 + 厂商后台白名单 |
 
@@ -559,7 +613,9 @@ scripts/build-apk.sh     构建机侧预检 + gradlew 封装
 docs/BUILD.md            本文
 docs/KNOWN-LIMITS.md     诚实的代价与限制清单
 app/                     Android 工程（Kotlin，包名 com.dshago）
+  src/main/assets/         runtime 资产（node/start.js/static/vendor/node_modules）
 server/                  Node 服务端（start.js 反代+注入、panel.js 终端面板）
 vendor/deepseek-ai/      370 个 DSH 已发布包（MIT）
+settings.gradle.kts       Gradle 工程根（include(":app")），gradlew 需自行生成
 LICENSE / NOTICE         第三方代码许可证与来源声明
 ```

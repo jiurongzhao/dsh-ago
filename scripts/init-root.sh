@@ -31,7 +31,15 @@ PKG="${PKG:-com.dshago}"
 PRESTART="${PRESTART:-1}"
 
 NODE_BIN="$APP_DIR/node"
-START_JS="$APP_DIR/server/start.js"
+# 服务端入口的位置取决于 App 怎么拉起（两者并存时优先 server/start.js）：
+#   * $APP_DIR/start.js        —— app/RootNodeLauncher.kt 当前执行 `./node start.js`
+#                                 （打包时把 server/start.js 放到 runtime 根）
+#   * $APP_DIR/server/start.js —— 若 App 改为 `./node server/start.js`
+if [ -f "$APP_DIR/server/start.js" ]; then
+	START_JS="$APP_DIR/server/start.js"
+else
+	START_JS="$APP_DIR/start.js"
+fi
 VENDOR_DIR="$APP_DIR/vendor"
 # 注意这两个名字不一样，别写混：
 #   VENDOR_SUBDIR 是仓库里的目录名（vendor/deepseek-ai）
@@ -134,6 +142,13 @@ link_vendor || log "警告：vendor 链接步骤出错（继续）"
 # 预启动只是省掉「打开 App 才拉起服务」的等待；App 侧 RootNodeLauncher.kt 有 pgrep 幂等保护，
 # 重复启动会被它跳过，所以两边都做是安全的。
 #
+# 为什么「预启动」在本工程里不只是优化：app/RootNodeLauncher.kt 启动 node 时
+# **没有**设置 DSH_VENDOR，于是 server/start.js 用默认值
+# /data/local/tmp/dsh-ago/vendor/deepseek-ai 去拼 `lib/bin.js`，
+# 拼出来是 .../vendor/deepseek-ai/lib/bin.js（少了 /dsh 一层，不存在）→ 子进程 spawn 失败。
+# 本脚本在预启动时显式传入正确的 DSH_VENDOR，App 随后会因为 pgrep 命中而跳过它自己那次启动。
+# 也就是说：**保持 PRESTART=1 才是当前唯一能跑通的启动路径**，直到 app 或 server 修好这个不一致。
+#
 # DSH_VENDOR 的取值要与 server/start.js 的拼法一致：当前 start.js 是
 #   path.join(DSH_VENDOR, 'lib', 'bin.js')
 # 所以它必须指向 dsh 包目录本身（.../vendor/deepseek-ai/dsh），
@@ -146,7 +161,9 @@ if [ ! -f "$DSH_VENDOR_ABS/lib/bin.js" ]; then
 fi
 
 if [ "$PRESTART" = "1" ] && [ -x "$NODE_BIN" ] && [ -f "$START_JS" ]; then
-	if pgrep -f "server/start.js" >/dev/null 2>&1; then
+	# 用宽泛的 "start.js" 匹配，与 app/RootNodeLauncher.kt 的 pgrep -f 'start.js' 保持一致，
+	# 这样两边互为幂等，不会重复抢 7070/8080/8081 端口。
+	if pgrep -f "start.js" >/dev/null 2>&1; then
 		log "Node 服务端已在运行，跳过预启动"
 	else
 		cd "$APP_DIR"

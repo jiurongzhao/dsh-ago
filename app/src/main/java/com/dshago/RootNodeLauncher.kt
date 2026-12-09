@@ -35,9 +35,11 @@ object RootNodeLauncher {
         // 2) 已在跑就不重复启动
         if (RootBootstrap.suOut("pgrep -f 'start.js'").isNotBlank()) return@Thread
 
-        // 3) root 守护进程启动：入口是 server/start.js（随 runtime 释放到 DIR）
+        // 3) root 守护进程启动：入口是 DIR/server/start.js（assets/runtime/server/ 释放而来）；
+        // DSH_VENDOR 必须指到 dsh 包本身（其入口是 lib/bin.js），否则 spawn 必失败。
         val cmd = "cd $DIR && " +
-            "nohup ./node start.js --port $DSH_PORT --term-port $TERM_PORT " +
+            "DSH_VENDOR=$DIR/vendor/deepseek-ai/dsh " +
+            "nohup ./node server/start.js --port $DSH_PORT --term-port $TERM_PORT " +
             ">> $DIR/dsh.log 2>&1 & echo \$! > $DIR/dsh.pid"
         RootBootstrap.su(cmd)
 

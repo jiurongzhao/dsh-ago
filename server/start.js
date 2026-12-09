@@ -14,13 +14,24 @@ const httpProxy = require('http-proxy');
 const pty = require('node-pty');
 const { WebSocketServer } = require('ws');
 
-const DSH_VENDOR = process.env.DSH_VENDOR || '/data/local/tmp/dsh-ago/vendor/deepseek-ai';
+// 注意：dsh 的入口是 <包目录>/lib/bin.js，所以默认值必须指到 dsh 包本身，
+// 而不是 @deepseek-ai 这一层的父目录（子智能体复查时发现的真实缺陷）。
+const DSH_VENDOR = process.env.DSH_VENDOR || '/data/local/tmp/dsh-ago/vendor/deepseek-ai/dsh';
+
+/** 从 argv 读 `--name value`，缺省用 fallback。 */
+function argValue(name, fallback) {
+  const index = process.argv.indexOf(name);
+  if (index < 0) return fallback;
+  const raw = process.argv[index + 1];
+  const value = Number.parseInt(raw ?? '', 10);
+  return Number.isInteger(value) && value > 0 ? value : fallback;
+}
 const STATIC_DIR = path.join(__dirname, 'static');
 const PANEL_PATH = path.join(__dirname, 'panel.js');
 const TERM_TOKEN = process.env.TERM_TOKEN || crypto.randomBytes(32).toString('hex');
-const DSH_PORT = 7070;
-const PROXY_PORT = 8080;
-const PTY_PORT = 8081;
+const DSH_PORT = argValue('--port', 7070);
+const PROXY_PORT = argValue('--proxy-port', 8080);
+const PTY_PORT = argValue('--term-port', 8081);
 const HOST = '127.0.0.1';
 
 const ptyProcesses = new Set();
@@ -33,7 +44,7 @@ let shuttingDown = false;
 // 启动 DSH Web 服务，仅监听本机回环地址。
 dshChild = spawn(
   process.execPath,
-  [path.join(DSH_VENDOR, 'lib', 'bin.js'), 'web', '--port', '7070', '--host', '127.0.0.1'],
+  [path.join(DSH_VENDOR, 'lib', 'bin.js'), 'web', '--port', String(DSH_PORT), '--host', '127.0.0.1'],
   { cwd: DSH_VENDOR, env: process.env, stdio: 'inherit' }
 );
 

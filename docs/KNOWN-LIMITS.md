@@ -147,10 +147,37 @@ adb shell su -c 'curl -s http://127.0.0.1:8080/ | grep -c "__TERM_TOKEN__"'
    同一份提交在不同时间构建，依赖版本可能不同。
 5. **本机网络可能不可用**：需要联网取 node tarball、npm 依赖、Chromium 产物。
    本工程不提供也无法提供这些产物的镜像或转存。
-6. **未验证**：本仓库没有构建机与真机环境，上述流程（尤其是
-   `--cpu=arm64 --os=linux` 装出来的原生模块、设备上编译 `node-pty`）
-   **没有经过端到端实测**。请在第一次构建时按 [BUILD](BUILD.md) 的验证清单逐项确认，
+6. **未验证**：本仓库的编写环境是 Android arm64（**不是 x86_64 构建机**），
+   上面这套流程（尤其是 `--cpu=arm64 --os=linux` 装出来的原生模块、
+   在设备上编译 `node-pty`、整个 APK 的构建与安装）
+   **没有经过端到端实测**；唯一实测过的是 `server/` 的离线冒烟（见 [VERIFY](VERIFY.md)）。
+   请在第一次构建时按 [BUILD](BUILD.md) 的验证清单逐项确认，
    并把结果当作你自己的实测结论。
+
+此外，仓库内部目前还有 **三处已核对到的不一致**（都会直接导致「装上了但跑不起来」，
+它们分别属于 `app/` 与 `server/` 的范围，本文档只做记录，不改动那些目录）：
+
+7. **`DSH_VENDOR` 缺一层**：`server/start.js` 用
+   `path.join(DSH_VENDOR, 'lib', 'bin.js')` 找 dsh 入口，默认值却是
+   `/data/local/tmp/dsh-ago/vendor/deepseek-ai`（少了 `/dsh`），拼出来是不存在的路径；
+   而 `app/RootNodeLauncher.kt` 启动 node 时**没有设置**这个环境变量。
+   后果：由 App 拉起时 dsh 子进程必然 spawn 失败（页面 502）。
+   当前可行的绕过方式是让 `scripts/init-root.sh` 预启动（`PRESTART=1`，
+   它显式传 `DSH_VENDOR=/data/local/tmp/dsh-ago/vendor/deepseek-ai/dsh`），
+   App 随后因 `pgrep -f start.js` 命中而跳过自己那次启动。
+   **真正的修法是改其中一侧**：给 `RootNodeLauncher` 加上该环境变量，
+   或让 `start.js` 拼接 `dsh/lib/bin.js`。
+8. **入口路径不一致**：`RootNodeLauncher.kt` 执行的是
+   `cd /data/local/tmp/dsh-ago && nohup ./node start.js ...`（工作目录根下的 `start.js`），
+   而仓库里服务端位于 `server/start.js`。打包时必须把 `server/start.js` 平铺成
+   `assets/runtime/start.js`（`panel.js` 与 `static/` 同理，因为 `start.js` 用
+   `__dirname` 定位它们），否则 App 启动时找不到入口。
+   `scripts/init-root.sh` 与 [BUILD](BUILD.md) 已按 App 的实际命令对齐，
+   但更干净的做法是让 App 改为 `./node server/start.js`。
+9. **内嵌 Chromium 的包名是写死的**：`ChromiumProvisioner.PKG` 为
+   `org.chromium.chrome.browser`，并用 `getLaunchIntentForPackage` 判断是否已安装。
+   放进 assets 的 APK 若不是这个 applicationId，判断永远为 false：
+   每次启动都会重复静默安装，且 `ActivityView` 找不到 Activity 而回落系统 WebView。
 
 ---
 
@@ -231,10 +258,15 @@ adb shell su -c 'curl -s http://127.0.0.1:8080/ | grep -c "__TERM_TOKEN__"'
 
 以下是**本仓库当前状态下的未验证点**，不是"应该没问题"：
 
-- 没有任何构建机/真机实测记录：`app/` 工程、`server/` 服务端、本套脚本
-  均**未经端到端构建与运行验证**。
+- **已经验证的部分只有一层**：`server/` 的反代注入与 PTY 通道做过离线冒烟
+  （8/8 通过，用假上游模拟 dsh，见 [VERIFY](VERIFY.md)）。这**不能**推断出其余部分可用。
+- **仍未验证**：`app/` 工程从未编译过（需要 x86_64 构建机 + Android SDK，本仓库环境是
+  Android arm64）；真实 `dsh web` 上游从未跑通（需要先装齐 `vendor` 的 58 个外部依赖）；
+  本套 `scripts/` 没有在真机上执行过；APK 从未产出过，也从未安装过。
 - `--cpu=arm64 --os=linux` 安装出的原生模块（`koffi` 等）是否真为可用 arm64 产物，未实测。
-- 设备上编译 `node-pty` 是否可行（工具链、node headers 版本匹配），未实测。
+- 设备上编译 `node-pty` 是否可行：**在类 Unix 主机上**已确认用
+  `npm_config_nodedir=<node 安装目录>` 可以编过（见 [VERIFY](VERIFY.md)），
+  但**在 Android 设备上**用 NDK/设备工具链编译，未实测。
 - 内嵌 Chromium 经 `ActivityView` + `pm install -r --user 0` 的实际行为（不同 ROM/云手机），未实测。
 - `setenforce 0`、`cmd deviceidle whitelist`、`pm grant` 在各类云手机 root 环境下的成功率，未实测。
 - 300-400 MB 的 APK 在具体云手机实例上的安装成功率与启动耗时，未实测。
