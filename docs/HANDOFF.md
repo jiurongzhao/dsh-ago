@@ -115,7 +115,7 @@ docs/                   全部文档（见下）
 | `KERNEL-OPTIONS.md` / **`KERNEL-UPDATE.md`** | 内核方案 / **本轮 `--apply` 真机实测记录（含 App 侧接入）** |
 | `UPDATE.md` / `UPDATE-DRILL.md` / **`RUNTIME-UPDATE.md`** | 三条更新管线 / **App 内更新真机 e2e 记录** |
 | `NODE.md` / `NODE-UPDATE.md` | node 升级到 26.14.0 与成对更新 |
-| `CONTROL-INVENTORY.md` / `DATA-MEMBRANE.md` / `SECCOMP-SHIM.md` / `MODULE-HOOK.md` | 控制面 |
+| **`CONTROL-ATOMS.md`** / `CONTROL-INVENTORY.md` / `DATA-MEMBRANE.md` / `SECCOMP-SHIM.md` / `MODULE-HOOK.md` | 控制面（**原子总表：d0–d3 深度 × 15 个优先点 × 策略/审计 schema**） |
 | `PERMISSIONS.md` / `CONTAINER.md` / `CLEANUP.md` | 权限层 / 容器模式 / 单版本清理 |
 | **`REASONING-ULTRA.md`** | **官方推理档位新增 `ultra`（vendor 补丁 + 打包集成 + 真机/UI 验收）** |
 | **`KNOWN-LIMITS.md`** | 已知边界与代价（**新增第 12 节：输入注入、服务端 cookie、部署形态、FRE、curl 事实**） |
