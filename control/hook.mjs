@@ -30,9 +30,20 @@
 // and `attachments.get(session)` checks across the code base). Re-assigning a
 // class's prototype methods (or a mutable module binding) keeps object identity
 // intact and only changes the single call path we care about.
+//
+// 刀 B — generic D0 wrapping (opt-in, env-gated):
+//   MEMBRANE_GENERIC=1        enable generic wrapping driven by control/atoms.json
+//   MEMBRANE_SAMPLE=N         audit 1 call in N per atom (default 50)
+//   MEMBRANE_ATOMS=<path>     override the atom registry (default control/atoms.json)
+//   MEMBRANE_GENERIC_STATS=<path>  write a JSON snapshot of what got wrapped
+//   Only registry rows with status === "wrappable" and kind function/class/var-let
+//   are wrapped. `const` / `const-object` / `forwarded` / needs-source-rewrite rows
+//   are skipped. Bindings already wrapped by WRAP_TABLE are never wrapped twice.
+//   Atom IDs follow the registry: d0.export.<pkg>.<export>[.<method>].
+//   With MEMBRANE_GENERIC unset nothing in this section runs (zero overhead).
 
 import { registerHooks } from 'node:module'
-import { appendFileSync, readFileSync, existsSync, watch } from 'node:fs'
+import { appendFileSync, readFileSync, existsSync, watch, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -98,6 +109,133 @@ const WRAP_TABLE = {
 }
 
 // ---------------------------------------------------------------------------
+// 刀 B — generic D0 wrapping: atom registry (control/atoms.json) driven.
+// ---------------------------------------------------------------------------
+
+const GENERIC_ENABLED = process.env.MEMBRANE_GENERIC === '1'
+const GENERIC_SAMPLE = (() => {
+  const n = Number(process.env.MEMBRANE_SAMPLE ?? 50)
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 50
+})()
+const ATOMS_PATH = process.env.MEMBRANE_ATOMS ?? join(HOOK_DIR, 'atoms.json')
+const GENERIC_STATS_PATH = process.env.MEMBRANE_GENERIC_STATS ?? null
+const GENERIC_KINDS = new Set(['function', 'class', 'var-let'])
+
+// Bindings/methods already owned by the fixed WRAP_TABLE — never re-wrap them.
+const FIXED_KEYS = new Set()
+for (const [moduleName, entries] of Object.entries(WRAP_TABLE)) {
+  for (const entry of entries) {
+    if (entry.kind === 'function') FIXED_KEYS.add(`${moduleName}\u0000${entry.binding}`)
+    else for (const method of entry.methods ?? []) FIXED_KEYS.add(`${moduleName}\u0000${entry.binding}.${method}`)
+  }
+}
+
+// `${package}\u0000${moduleFile}` → [{ export, kind, atom }]
+let genericIndex = new Map()
+const genericStats = {
+  registryAtoms: 0, registryModules: 0,
+  skippedFixedBinding: 0, skippedAlreadyWrapped: 0, skippedField: 0,
+  bindings: 0, classes: 0, functions: 0, varLets: 0,
+  methods: 0, modulesWrapped: 0,
+  calls: 0, samples: 0,
+}
+const wrappedAtoms = new Set()
+// Registry atom ids that resolved to a wrappable local binding (any module), and
+// those that were looked at but did not resolve in the module that declared them.
+const resolvedAtomIds = new Set()
+const missedAtomIds = new Set()
+const perModule = new Map()
+
+function unresolvedAtoms() {
+  return [...missedAtomIds].filter((id) => !resolvedAtomIds.has(id)).sort()
+}
+
+function countPerModule(moduleName, field) {
+  let row = perModule.get(moduleName)
+  if (row === undefined) {
+    row = { bindings: 0, methods: 0 }
+    perModule.set(moduleName, row)
+  }
+  row[field]++
+}
+
+function writeGenericStats() {
+  if (GENERIC_STATS_PATH === null) return
+  try {
+    writeFileSync(GENERIC_STATS_PATH, JSON.stringify({
+      ts: Date.now(),
+      enabled: GENERIC_ENABLED,
+      sample: GENERIC_SAMPLE,
+      registryAtoms: genericStats.registryAtoms,
+      registryModules: genericStats.registryModules,
+      bindings: genericStats.bindings,
+      classes: genericStats.classes,
+      functions: genericStats.functions,
+      varLets: genericStats.varLets,
+      methods: genericStats.methods,
+      wrappedAtoms: wrappedAtoms.size,
+      resolvedAtoms: resolvedAtomIds.size,
+      unresolved: unresolvedAtoms().length,
+      unresolvedAtoms: unresolvedAtoms(),
+      skippedFixedBinding: genericStats.skippedFixedBinding,
+      skippedAlreadyWrapped: genericStats.skippedAlreadyWrapped,
+      skippedField: genericStats.skippedField,
+      modulesWrapped: genericStats.modulesWrapped,
+      calls: genericStats.calls,
+      samples: genericStats.samples,
+      perModule: Object.fromEntries([...perModule.entries()].map(([k, v]) => [k, v])),
+      atoms: [...wrappedAtoms].sort(),
+    }, null, 1) + '\n')
+  } catch (error) {
+    diag(`generic stats write failed: ${error && error.message}`)
+  }
+}
+
+// Reads control/atoms.json once. Never throws: a broken/missing registry simply
+// leaves generic wrapping disabled (pure pass-through).
+function loadGenericIndex() {
+  if (!GENERIC_ENABLED) return
+  if (!existsSync(ATOMS_PATH)) {
+    diag(`generic: atom registry not found at ${ATOMS_PATH}; generic wrapping disabled`)
+    return
+  }
+  let rows
+  try {
+    rows = JSON.parse(readFileSync(ATOMS_PATH, 'utf8'))
+  } catch (error) {
+    diag(`generic: atom registry unreadable (${error && error.message}); generic wrapping disabled`)
+    return
+  }
+  if (!Array.isArray(rows)) {
+    diag('generic: atom registry is not an array; generic wrapping disabled')
+    return
+  }
+  const index = new Map()
+  for (const row of rows) {
+    if (!row || row.status !== 'wrappable') continue
+    if (!GENERIC_KINDS.has(row.kind)) continue
+    if (typeof row.package !== 'string' || typeof row.module !== 'string' || typeof row.export !== 'string') continue
+    const item = { export: row.export, kind: row.kind, atom: typeof row.atom === 'string' ? row.atom : `d0.export.${row.package}.${row.export}` }
+    const keys = [`${row.package}\u0000${row.module}`]
+    // 28 of the 560 rows are declared in a rollup chunk and only re-exported by the
+    // entry module (`definition_module`). The appended snippet runs in the module
+    // that owns the binding, so index those rows under their definition module too.
+    if (typeof row.definition_module === 'string' && row.definition_module !== '' && row.definition_module !== row.module) {
+      keys.push(`${row.package}\u0000${row.definition_module}`)
+    }
+    for (const key of keys) {
+      const list = index.get(key)
+      if (list) list.push(item)
+      else index.set(key, [item])
+    }
+    genericStats.registryAtoms++
+  }
+  genericIndex = index
+  genericStats.registryModules = index.size
+  diag(`generic: ${genericStats.registryAtoms} wrappable atom(s) / ${index.size} module(s); sample=1/${GENERIC_SAMPLE}; audit=${auditPath}`)
+}
+
+// ---------------------------------------------------------------------------
 // Policy state — hot-reloaded from control/policy.json via fs.watch.
 // ---------------------------------------------------------------------------
 
@@ -116,6 +254,71 @@ function declared(source, name) {
     `(?:async\\s+function\\s+${n}\\s*\\(|function\\s*\\*\\s*${n}\\s*\\(|function\\s+${n}\\s*\\(|class\\s+${n}\\b|(?:var|let)\\s+${n}\\s*=)`,
   )
   return re.test(source)
+}
+
+// Exported name → local top-level binding name, from `export { Local as Exported }`
+// blocks and `export default class Name`. The atom registry records the *export*
+// name; the appended snippet can only re-bind the *local* identifier.
+function localBindings(source) {
+  const map = new Map()
+  const re = /^export\s*\{([^}]*)\}/gm
+  let m
+  while ((m = re.exec(source)) !== null) {
+    for (const raw of m[1].split(',')) {
+      const part = raw.trim()
+      if (!part) continue
+      const mm = /^([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?$/.exec(part)
+      if (mm === null) continue
+      const local = mm[1]
+      const exported = mm[2] ?? local
+      if (!map.has(exported)) map.set(exported, local)
+    }
+  }
+  const def = /export\s+default\s+(?:async\s+)?(?:class|function\s*\*?)\s+([A-Za-z_$][\w$]*)/.exec(source)
+  if (def !== null && !map.has('default')) map.set('default', def[1])
+  return map
+}
+
+// Registry atoms for one module file → the concrete bindings to wrap, deduped by
+// local binding (a class exported both named and as `default` is ONE binding).
+function genericEntriesFor(pkg, moduleFile, source) {
+  const atoms = genericIndex.get(`${pkg}\u0000${moduleFile}`)
+  if (atoms === undefined || atoms.length === 0) return []
+  const locals = localBindings(source)
+  const byLocal = new Map()
+  for (const atom of atoms) {
+    const mapped = locals.get(atom.export)
+    const local = mapped !== undefined ? mapped : (declared(source, atom.export) ? atom.export : null)
+    if (local === null || !declared(source, local)) {
+      missedAtomIds.add(atom.atom)
+      continue
+    }
+    resolvedAtomIds.add(atom.atom)
+    const group = byLocal.get(local)
+    if (group === undefined) byLocal.set(local, { atoms: [atom] })
+    else group.atoms.push(atom)
+  }
+  const moduleName = `@deepseek-ai/${pkg}`
+  const out = []
+  for (const [local, group] of byLocal) {
+    if (FIXED_KEYS.has(`${moduleName}\u0000${local}`)) {
+      genericStats.skippedFixedBinding++
+      continue
+    }
+    // Prefer the named export over `default`: same binding, stable atom id.
+    const primary = group.atoms.find((a) => a.export !== 'default') ?? group.atoms[0]
+    if (primary.kind === 'class') {
+      out.push({
+        kind: 'generic-class', binding: local, export: primary.export, atom: primary.atom,
+      })
+    } else {
+      out.push({
+        kind: 'generic-fn', binding: local, export: primary.export, atom: primary.atom,
+        atomKind: primary.kind,
+      })
+    }
+  }
+  return out
 }
 
 function normalizeRules(rules) {
@@ -311,11 +514,35 @@ function settle(base, result, t0) {
   return result
 }
 
-function call(spec, orig, thisArg, args) {
-  const key = `${spec.module}\u0000${spec.export}`
-  const candidates = ruleIndex.get(key)
-  // Fast path: no rule targets this export — zero behaviour change.
-  if (!candidates || candidates.length === 0) return Reflect.apply(orig, thisArg, args)
+function invokeWith(orig, thisArg, args, newTarget) {
+  return newTarget ? Reflect.construct(orig, args, newTarget) : Reflect.apply(orig, thisArg, args)
+}
+
+function call(spec, orig, thisArg, args, newTarget) {
+  // `key` is precomputed when the spec is built: no string concat on the hot path.
+  const candidates = ruleIndex.get(spec.key ?? `${spec.module}\u0000${spec.export}`)
+  // Fast path: no policy rule targets this export.
+  if (!candidates || candidates.length === 0) {
+    if (!spec.generic) return invokeWith(orig, thisArg, args, newTarget)
+    // 刀 B: generic D0 wrapping — audit 1 call in `spec.sample` per atom.
+    spec.hits = (spec.hits ?? 0) + 1
+    genericStats.calls++
+    if (GENERIC_STATS_PATH !== null && genericStats.calls % 4096 === 0) writeGenericStats()
+    if (spec.sample > 1 && (spec.hits % spec.sample) !== 0) return invokeWith(orig, thisArg, args, newTarget)
+    genericStats.samples++
+    const gt0 = Date.now()
+    return settle(
+      {
+        ts: gt0, event: 'audit', generic: true, atom: spec.atom,
+        sample: spec.sample, sampleIndex: spec.hits,
+        module: spec.module, export: spec.export,
+        ...(spec.member !== undefined ? { member: spec.member } : {}),
+        args: summarize(args),
+      },
+      invokeWith(orig, thisArg, args, newTarget),
+      gt0,
+    )
+  }
 
   const argsSummary = summarize(args)
   let rule = null
@@ -327,10 +554,11 @@ function call(spec, orig, thisArg, args) {
     rule = r
     break
   }
-  if (!rule) return Reflect.apply(orig, thisArg, args)
+  if (!rule) return invokeWith(orig, thisArg, args, newTarget)
 
   const t0 = Date.now()
   const base = { ts: t0, module: spec.module, export: spec.export, action: rule.action, args: argsSummary }
+  if (spec.atom !== undefined) base.atom = spec.atom
 
   if (rule.action === 'deny') {
     if (spec.denyReturn !== undefined) {
@@ -338,18 +566,174 @@ function call(spec, orig, thisArg, args) {
       return spec.denyReturn
     }
     // No safe deny return exists for this export: record the intent, pass through.
-    return settle({ ...base, action: 'deny-unsupported', note: 'no safe deny return; passed through' }, Reflect.apply(orig, thisArg, args), t0)
+    return settle({ ...base, action: 'deny-unsupported', note: 'no safe deny return; passed through' }, invokeWith(orig, thisArg, args, newTarget), t0)
   }
 
   if (rule.action === 'redact') {
     if (spec.redactArgIndexes) {
       const actual = redactArgs(spec, args, rule.pattern)
-      return settle({ ...base, event: 'redact', argsRedacted: summarize(actual) }, Reflect.apply(orig, thisArg, actual), t0)
+      return settle({ ...base, event: 'redact', argsRedacted: summarize(actual) }, invokeWith(orig, thisArg, actual, newTarget), t0)
     }
-    return settle({ ...base, action: 'redact-unsupported', note: 'no redact target; passed through' }, Reflect.apply(orig, thisArg, args), t0)
+    return settle({ ...base, action: 'redact-unsupported', note: 'no redact target; passed through' }, invokeWith(orig, thisArg, args, newTarget), t0)
   }
 
-  return settle({ ...base, event: 'audit' }, Reflect.apply(orig, thisArg, args), t0)
+  return settle({ ...base, event: 'audit' }, invokeWith(orig, thisArg, args, newTarget), t0)
+}
+
+// ---------------------------------------------------------------------------
+// 刀 B runtime — wrap a mutable module binding / a class's own methods.
+// ---------------------------------------------------------------------------
+
+const WRAPPED = Symbol.for('dsh.membrane.wrapped')
+
+// Stamps a wrapper so the generic pass can tell "already wrapped (fixed table)"
+// from "untouched" and never wraps a binding twice.
+function markWrapped(fn, id) {
+  try { fn[WRAPPED] = id } catch { /* frozen function: nothing to do */ }
+}
+
+// Same rule cordis uses (`isConstructor`): a callback without `.prototype`, or a
+// generator/async-generator, must NOT be wrapped in something constructible —
+// otherwise `new wrapped(...)` is attempted on an async function and DSH startup
+// dies with "is not a constructor".
+function isConstructorLike(fn) {
+  if (fn.prototype === undefined) return false
+  if (fn instanceof (function* () {}).constructor) return false
+  if (fn instanceof (async function* () {}).constructor) return false
+  return true
+}
+
+// Tells a class method (`confine(x) {…}`) from a function-valued *field*
+// (`static Config = z.object(…)`, `static helper = () => {}`). DSH classes declare
+// their config schema as a callable static field; wrapping it removes the
+// Standard-Schema hooks and breaks config validation at startup.
+function looksLikeClassMethod(fn) {
+  let src
+  try { src = Function.prototype.toString.call(fn).trimStart() } catch { return false }
+  if (/^(?:async\s+)?function\b/.test(src)) return false
+  if (/^class\b/.test(src)) return false
+  if (/^(?:async\s+)?\(/.test(src)) return false
+  return /^(?:async\s+)?(?:\*\s*)?(?:get\s+|set\s+)?[A-Za-z_$#][\w$]*\s*\(/.test(src)
+}
+
+// Copies the original's own properties (plugin metadata such as `inject` /
+// `apply.inject` lives there) onto the wrapper, then points `prototype` at the
+// original's so `instanceof` / prototype mutation keep working.
+function mirrorFunction(wrapper, orig) {
+  for (const key of Reflect.ownKeys(orig)) {
+    if (key === 'name' || key === 'length' || key === 'prototype' || key === 'caller' || key === 'arguments') continue
+    try {
+      const d = Object.getOwnPropertyDescriptor(orig, key)
+      if (d !== undefined) Object.defineProperty(wrapper, key, d)
+    } catch { /* non-configurable / non-writable: keep the wrapper's own */ }
+  }
+  try {
+    Object.defineProperty(wrapper, 'name', { value: orig.name, configurable: true })
+  } catch { /* ignore */ }
+  if (orig.prototype !== undefined) {
+    try {
+      Object.defineProperty(wrapper, 'prototype', { value: orig.prototype, writable: true, enumerable: false, configurable: false })
+    } catch { /* ignore */ }
+  }
+}
+
+// Re-binds one module-level binding. Non-function values (a `let` holding an
+// object instance, …) are passed straight through — never wrapped.
+function wrapNamed(spec, orig) {
+  if (typeof orig !== 'function') {
+    diag(`generic skip ${spec.atom}: binding is ${typeof orig}, not a function`)
+    return orig
+  }
+  if (orig[WRAPPED]) {
+    genericStats.skippedAlreadyWrapped++
+    return orig
+  }
+  const wrapper = isConstructorLike(orig)
+    ? function (...args) {
+      if (new.target) return call(spec, orig, this, args, new.target === wrapper ? orig : new.target)
+      return call(spec, orig, this, args, undefined)
+    }
+    // Method shorthand = non-constructible but still `this`-aware, so cordis &
+    // friends keep calling async/arrow plugin functions without `new`.
+    : { genericWrapper(...args) { return call(spec, orig, this, args, undefined) } }.genericWrapper
+  mirrorFunction(wrapper, orig)
+  try { wrapper[WRAPPED] = spec.atom } catch { /* ignore */ }
+  wrappedAtoms.add(spec.atom)
+  genericStats.bindings++
+  if (spec.atomKind === 'var-let') genericStats.varLets++
+  else genericStats.functions++
+  countPerModule(spec.module, 'bindings')
+  return wrapper
+}
+
+// Wraps a class's own prototype methods (constructor/accessors/symbols skipped)
+// and its own static methods, in place — class identity is preserved.
+function wrapClass(spec, cls) {
+  if (typeof cls !== 'function' || cls.prototype === undefined || cls.prototype === null) {
+    diag(`generic skip ${spec.atom}: not a class`)
+    return 0
+  }
+  let methods = 0
+  const wrapOne = (target, name, isStatic) => {
+    if (name === 'constructor') return
+    let d
+    try { d = Object.getOwnPropertyDescriptor(target, name) } catch { return }
+    if (d === undefined || typeof d.value !== 'function' || d.get !== undefined || d.set !== undefined || d.writable !== true) return
+    const orig = d.value
+    if (orig[WRAPPED]) {
+      genericStats.skippedAlreadyWrapped++
+      return
+    }
+    if (!looksLikeClassMethod(d.value)) {
+      genericStats.skippedField++
+      return
+    }
+    const mspec = {
+      module: spec.module,
+      export: `${spec.export}.${name}`,
+      atom: `${spec.atom}.${name}`,
+      key: `${spec.module}\u0000${spec.export}.${name}`,
+      generic: true,
+      sample: spec.sample,
+      member: isStatic ? 'static' : 'prototype',
+    }
+    const wrapper = isConstructorLike(orig)
+      ? function (...args) { return call(mspec, orig, this, args, undefined) }
+      : { genericWrapper(...args) { return call(mspec, orig, this, args, undefined) } }.genericWrapper
+    mirrorFunction(wrapper, orig)
+    try { wrapper[WRAPPED] = mspec.atom } catch { /* ignore */ }
+    try {
+      target[name] = wrapper
+    } catch {
+      return
+    }
+    methods++
+    wrappedAtoms.add(mspec.atom)
+    genericStats.methods++
+    countPerModule(spec.module, 'methods')
+  }
+  let names = []
+  try { names = Object.getOwnPropertyNames(cls.prototype) } catch { /* ignore */ }
+  for (const name of names) wrapOne(cls.prototype, name, false)
+  names = []
+  try { names = Object.getOwnPropertyNames(cls) } catch { /* ignore */ }
+  for (const name of names) {
+    if (name === 'prototype' || name === 'length' || name === 'name' || name === 'caller' || name === 'arguments') continue
+    wrapOne(cls, name, true)
+  }
+  wrappedAtoms.add(spec.atom)
+  genericStats.bindings++
+  genericStats.classes++
+  countPerModule(spec.module, 'bindings')
+  return methods
+}
+
+function flushModule(moduleName) {
+  const row = perModule.get(moduleName)
+  const bindings = row === undefined ? 0 : row.bindings
+  const methods = row === undefined ? 0 : row.methods
+  if (bindings > 0) genericStats.modulesWrapped++
+  diag(`generic ${moduleName}: ${bindings} binding(s), ${methods} method(s)`)
 }
 
 const membrane = {
@@ -357,6 +741,26 @@ const membrane = {
     diag(`${level} ${module} ${name}: ${message}`)
   },
   call,
+  mark: markWrapped,
+  wrapNamed,
+  wrapClass,
+  flushModule,
+  stats() {
+    return {
+      enabled: GENERIC_ENABLED, sample: GENERIC_SAMPLE,
+      registryAtoms: genericStats.registryAtoms, registryModules: genericStats.registryModules,
+      bindings: genericStats.bindings, classes: genericStats.classes,
+      functions: genericStats.functions, varLets: genericStats.varLets,
+      methods: genericStats.methods, wrappedAtoms: wrappedAtoms.size,
+      resolvedAtoms: resolvedAtomIds.size, unresolved: unresolvedAtoms().length,
+      unresolvedAtoms: unresolvedAtoms(),
+      skippedFixedBinding: genericStats.skippedFixedBinding,
+      skippedAlreadyWrapped: genericStats.skippedAlreadyWrapped,
+      skippedField: genericStats.skippedField,
+      modulesWrapped: genericStats.modulesWrapped,
+      calls: genericStats.calls, samples: genericStats.samples,
+    }
+  },
 }
 
 globalThis.__dshMembrane = membrane
@@ -367,20 +771,27 @@ globalThis.__dshMembrane = membrane
 // ---------------------------------------------------------------------------
 
 function specFor(module, exportName, denyReturn, redactArgIndexes) {
-  const spec = { module, export: exportName }
+  const spec = { module, export: exportName, key: `${module}\u0000${exportName}` }
   if (denyReturn !== undefined) spec.denyReturn = denyReturn
   if (redactArgIndexes) spec.redactArgIndexes = redactArgIndexes
   return JSON.stringify(spec)
 }
 
-function buildSnippet(moduleName, entries) {
+function genericSpecFor(moduleName, entry) {
+  const spec = { module: moduleName, export: entry.export, atom: entry.atom, generic: true, sample: GENERIC_SAMPLE, key: `${moduleName}\u0000${entry.export}` }
+  if (entry.atomKind !== undefined) spec.atomKind = entry.atomKind
+  return JSON.stringify(spec)
+}
+
+function buildSnippet(moduleName, entries, genericEntries = []) {
   const parts = [';{/* data-membrane L2 */ const __m = globalThis.__dshMembrane; if (__m) {']
   for (const entry of entries) {
     if (entry.kind === 'function') {
       const spec = specFor(moduleName, entry.binding, entry.denyReturn, entry.redactArgIndexes)
       parts.push(
         `try{const __o=(typeof ${entry.binding}==="undefined"?void 0:${entry.binding});if(__o){` +
-        `${entry.binding}=function(...__a){return __m.call(${spec},__o,this,__a)};}}` +
+        `${entry.binding}=function(...__a){return __m.call(${spec},__o,this,__a)};` +
+        `__m.mark(${entry.binding},"fixed:${moduleName}:${entry.binding}");}}` +
         `catch(__e){__m.log("wrap-error","${moduleName}","${entry.binding}",String(__e&&__e.message));}`,
       )
     } else {
@@ -388,7 +799,8 @@ function buildSnippet(moduleName, entries) {
         const spec = specFor(moduleName, `${entry.binding}.${method}`, entry.denyReturn, entry.redactArgIndexes)
         return (
           `{const __o=__p[${JSON.stringify(method)}];if(typeof __o==="function"){` +
-          `__p[${JSON.stringify(method)}]=function(...__a){return __m.call(${spec},__o,this,__a)};}}`
+          `__p[${JSON.stringify(method)}]=function(...__a){return __m.call(${spec},__o,this,__a)};` +
+          `__m.mark(__p[${JSON.stringify(method)}],"fixed:${moduleName}:${entry.binding}.${method}");}}`
         )
       }).join('')
       parts.push(
@@ -398,6 +810,22 @@ function buildSnippet(moduleName, entries) {
       )
     }
   }
+  for (const entry of genericEntries) {
+    const spec = genericSpecFor(moduleName, entry)
+    if (entry.kind === 'generic-class') {
+      parts.push(
+        `try{const __c=(typeof ${entry.binding}==="undefined"?void 0:${entry.binding});if(__c){__m.wrapClass(${spec},__c);}}` +
+        `catch(__e){__m.log("wrap-error","${moduleName}","${entry.binding}",String(__e&&__e.message));}`,
+      )
+    } else {
+      parts.push(
+        `try{const __o=(typeof ${entry.binding}==="undefined"?void 0:${entry.binding});if(__o!==void 0){` +
+        `${entry.binding}=__m.wrapNamed(${spec},__o);}}` +
+        `catch(__e){__m.log("wrap-error","${moduleName}","${entry.binding}",String(__e&&__e.message));}`,
+      )
+    }
+  }
+  if (genericEntries.length > 0) parts.push(`__m.flushModule(${JSON.stringify(moduleName)});`)
   parts.push('}}')
   return parts.join('')
 }
@@ -410,24 +838,41 @@ function resolveHook(specifier, context, nextResolve) {
   return nextResolve(specifier, context)
 }
 
+// "…/node_modules/@deepseek-ai/<pkg>/<module-file>" → { package, module }.
+// Anchored on the LAST such segment (pnpm keeps packages in .pnpm/<pkg>/node_modules/…).
+function aiPackageOf(url) {
+  const clean = url.split('?')[0].split('#')[0]
+  const re = /node_modules\/@deepseek-ai\/([^/]+)\//g
+  let m
+  let last = null
+  while ((m = re.exec(clean)) !== null) last = m
+  if (last === null) return null
+  return { package: last[1], module: clean.slice(last.index + last[0].length) }
+}
+
 function loadHook(url, context, nextLoad) {
-  const match = /node_modules\/@deepseek-ai\/([^/]+)\//.exec(url)
-  if (match === null) return nextLoad(url, context)
-  const moduleName = `@deepseek-ai/${match[1]}`
+  const info = aiPackageOf(url)
+  if (info === null) return nextLoad(url, context)
+  const moduleName = `@deepseek-ai/${info.package}`
   const entries = WRAP_TABLE[moduleName]
-  if (!entries) return nextLoad(url, context)
+  const hasGenericAtoms = GENERIC_ENABLED && genericIndex.has(`${info.package}\u0000${info.module}`)
+  if ((!entries || entries.length === 0) && !hasGenericAtoms) return nextLoad(url, context)
 
   const result = nextLoad(url, context)
   const source = result.source
   const text = typeof source === 'string' ? source : (source ? source.toString('utf8') : '')
 
-  const matched = entries.filter((entry) => declared(text, entry.binding))
-  if (matched.length === 0) return result
+  const matched = (entries ?? []).filter((entry) => declared(text, entry.binding))
+  const generics = hasGenericAtoms ? genericEntriesFor(info.package, info.module, text) : []
+  if (matched.length === 0 && generics.length === 0) return result
 
-  const snippet = buildSnippet(moduleName, matched)
+  const snippet = buildSnippet(moduleName, matched, generics)
   for (const entry of matched) {
     const targets = entry.kind === 'function' ? [entry.binding] : (entry.methods ?? []).map((m) => `${entry.binding}.${m}`)
     diag(`wrapping ${moduleName}: ${targets.join(', ')} (${url})`)
+  }
+  if (process.env.MEMBRANE_GENERIC_VERBOSE === '1') {
+    for (const entry of generics) diag(`generic wrapping ${moduleName}: ${entry.atom} ← ${entry.binding} (${url})`)
   }
   return { ...result, source: text + snippet }
 }
@@ -437,6 +882,20 @@ function loadHook(url, context, nextLoad) {
 // ---------------------------------------------------------------------------
 
 applyPolicy(readPolicyFile(), 'startup')
+loadGenericIndex()
+if (GENERIC_ENABLED && GENERIC_STATS_PATH !== null) {
+  // Snapshot on normal exit; long-lived servers also snapshot periodically in call().
+  process.on('exit', writeGenericStats)
+  for (const signal of ['SIGTERM', 'SIGINT']) {
+    // Snapshot, then re-raise so the process still dies with default semantics
+    // (installing a bare handler would otherwise swallow the signal).
+    process.on(signal, () => {
+      writeGenericStats()
+      process.removeAllListeners(signal)
+      process.kill(process.pid, signal)
+    })
+  }
+}
 
 let reloadTimer = null
 function scheduleReload() {

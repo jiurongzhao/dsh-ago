@@ -1,0 +1,30 @@
+{
+  "name": "@dshago/dshago-reasoning-modes",
+  "version": "1.0.0",
+  "private": true,
+  "description": "「推理模型」四档位（即时/思考/专业/深度研究）：官方设置页选择器，选择持久化到 control/profile.json。",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings-general"
+      ]
+    }
+  }
+}

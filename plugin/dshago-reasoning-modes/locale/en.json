@@ -1,0 +1,17 @@
+{
+  "title": "Reasoning model",
+  "recommendedHint": "Recommended reasoning effort: {effort} (a hint only; the official effort is never changed)",
+  "recommended": "Recommended {effort}",
+  "saved": "Saved: {name}",
+  "saveFailed": "Could not save",
+  "unavailable": "Persistence service not ready (/__dshago/mode unavailable); this choice will not be saved.",
+  "noticeDefault": "First run: defaulting to Thinking.",
+  "tier.instant.name": "Instant",
+  "tier.instant.control": "Audit only (D0): records arguments, paths and network access; nothing is blocked.",
+  "tier.thinking.name": "Thinking",
+  "tier.thinking.control": "Argument- and path-level rules (D0): audit, and deny when a rule matches.",
+  "tier.pro.name": "Pro",
+  "tier.pro.control": "Process-level control (D1/D2): Node Permission Model fs allowlist + LD_PRELOAD path/host binding.",
+  "tier.deep-research.name": "Deep Research",
+  "tier.deep-research.control": "Kernel-level control (D3): cgroup/rlimit limits + seccomp + ptrace/FUSE."
+}

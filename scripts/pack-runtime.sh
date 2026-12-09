@@ -22,8 +22,10 @@
 #   server/                 ← start.js、package.json、node_modules（含 http-proxy/node-pty/ws）
 #                             （panel.js 与 static/ 已于 2026-12-09 删除：终端改用 dsh 官方内置插件）
 #   vendor-current/         ← node_modules + deepseek-ai + package.json + package-lock.json + tree.json
-#   plugin/dshago-updates/  ← 官方设置页「版本与更新」入口插件（client 插件，见 docs/HANDOFF.md §5.1）
-#   node_modules/@dshago/dshago-updates/ ← 同一插件的包名副本：runtime 以 DSH_HOME=<root>/.dsh 启动，
+#   plugin/<name>/          ← plugin/ 下**所有** @dshago 插件（含 cordis.patch.yml 的目录），
+#                             目前是 dshago-updates（官方设置页「版本与更新」入口）与
+#                             dshago-reasoning-modes（「推理模型」四档位选择器）
+#   node_modules/@dshago/<name>/ ← 同一批插件的包名副本：runtime 以 DSH_HOME=<root>/.dsh 启动，
 #                             profile 目录的祖先链包含 <root>/node_modules，patch 里的包名才解析得到
 #   container-bootstrap.sh  ← 无 root 容器兜底脚本（复制自 scripts/container-bootstrap.sh）
 #   scripts/container-run.sh← 兜底脚本依赖
@@ -149,9 +151,18 @@ SERVER_SRC="$REPO/server"
 VENDOR_SRC="$(resolve "$REPO/vendor-current")"
 BOOT_SRC="$REPO/scripts/container-bootstrap.sh"
 RUNNER_SRC="$REPO/scripts/container-run.sh"
-PLUGIN_SRC="$REPO/plugin/dshago-updates"
-
-[ -d "$PLUGIN_SRC" ] || { echo "错误：缺 $PLUGIN_SRC（官方设置页更新入口插件）" >&2; exit 1; }
+# 插件不再硬编码：plugin/ 下所有带 cordis.patch.yml 的目录都打进 runtime（启动器会逐个 --patch，
+# profile 祖先链上的 node_modules/@dshago/<name> 让 patch 里的包名解析得到）。目录名排序固定。
+PLUGIN_ROOT="$REPO/plugin"
+PLUGIN_NAMES=()
+while IFS= read -r name; do
+  [ -n "$name" ] || continue
+  [ -f "$PLUGIN_ROOT/$name/cordis.patch.yml" ] || continue
+  PLUGIN_NAMES+=("$name")
+done < <(ls -1 "$PLUGIN_ROOT" 2>/dev/null | sort)
+[ "${#PLUGIN_NAMES[@]}" -gt 0 ] || {
+  echo "错误：$PLUGIN_ROOT 下没有含 cordis.patch.yml 的插件（官方设置页入口会消失）" >&2; exit 1;
+}
 
 NODE_BYTES=$(dir_bytes "$NODE_SRC")
 if [ "$BIONIC_LAYOUT" = 1 ]; then
@@ -167,7 +178,10 @@ SERVER_BYTES=$(( $(dir_bytes "$SERVER_SRC/start.js") \
 VENDOR_BYTES=$(dir_bytes "$VENDOR_SRC")
 BOOT_BYTES=$(dir_bytes "$BOOT_SRC")
 RUNNER_BYTES=$(dir_bytes "$RUNNER_SRC")
-PLUGIN_BYTES=$(dir_bytes "$PLUGIN_SRC")
+PLUGIN_BYTES=0
+for name in "${PLUGIN_NAMES[@]}"; do
+  PLUGIN_BYTES=$((PLUGIN_BYTES + $(dir_bytes "$PLUGIN_ROOT/$name")))
+done
 TOTAL_BYTES=$((NODE_BYTES + LIB_BYTES + ETC_BYTES + SERVER_BYTES + VENDOR_BYTES + BOOT_BYTES + RUNNER_BYTES + PLUGIN_BYTES * 2))
 
 echo "=== dsh-ago runtime 体积（全量，不缩水）==="
@@ -178,7 +192,7 @@ if [ "$BIONIC_LAYOUT" = 1 ]; then
 fi
 echo "server         : $(human "$SERVER_BYTES")  (start.js + node_modules)"
 echo "vendor-current : $(human "$VENDOR_BYTES")  (node_modules + deepseek-ai 审计树，全保留)"
-echo "plugin         : $(human $((PLUGIN_BYTES * 2)))  (plugin/dshago-updates + node_modules/@dshago 包名副本)"
+echo "plugin         : $(human $((PLUGIN_BYTES * 2)))  (plugin/{${PLUGIN_NAMES[*]}} + node_modules/@dshago 包名副本)"
 echo "兜底脚本       : $(human $((BOOT_BYTES + RUNNER_BYTES)))"
 echo "----------------------------------------"
 echo "runtime 原始体积 : $(human "$TOTAL_BYTES")"
@@ -216,34 +230,17 @@ build_stage() {
   echo "==> 复制 vendor-current/（解析顶层软链，内部 .bin 软链与点文件全保留）"
   cp -a "$VENDOR_SRC" "$STAGE/vendor-current"
 
-  # ---------------------------------------------------------------- 官方推理档位 ultra（vendor 补丁）
-  # 用户定案：走「官方 vendor 补丁」路径给 DeepSeek adapter 加 ultra 档位（UI 自动出现 "Ultra"，
-  #   选中后会话 model/selection 记 reasoningEffort:"ultra"，发往 provider 时映射成 max）。
-  # 只打 staged 副本：仓库里的 vendor-current/ 必须保持 pristine，update-vendor 才不会反过来污染。
-  # runtime 更新后补丁不能丢：打包前断言三处关键落点都在，缺一处直接 fail。
-  ULTRA_PATCH="$REPO/scripts/apply-ultra-patch.sh"
-  [ -f "$ULTRA_PATCH" ] || { echo "错误：缺 $ULTRA_PATCH（ultra 推理档位补丁脚本）" >&2; exit 1; }
-  bash "$ULTRA_PATCH" "$STAGE"
-  ULTRA_ADAPTER="$STAGE/vendor-current/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/index.js"
-  [ -f "$ULTRA_ADAPTER" ] || { echo "错误：staged runtime 缺 $ULTRA_ADAPTER" >&2; exit 1; }
-  grep -qF -- 'const ULTRA_REASONING_EFFORT = brandString("ultra");' "$ULTRA_ADAPTER" \
-    || { echo "错误：ultra 补丁缺失：ULTRA_REASONING_EFFORT 常量" >&2; exit 1; }
-  grep -qF -- 'id: ULTRA_REASONING_EFFORT' "$ULTRA_ADAPTER" \
-    || { echo "错误：ultra 补丁缺失：REASONING_EFFORTS 的 Ultra 条目" >&2; exit 1; }
-  grep -qzP -- '"max",\n\t\t"ultra"\n\t\].includes\(effort\)' "$ULTRA_ADAPTER" \
-    || { echo "错误：ultra 补丁缺失：请求校验数组不含 \"ultra\"" >&2; exit 1; }
-  grep -qF -- 'effort === "ultra" ? "max" : effort' "$ULTRA_ADAPTER" \
-    || { echo "错误：ultra 补丁缺失：wire 未把 ultra 映射成 max" >&2; exit 1; }
-
-  # 官方设置页「版本与更新」入口：client 插件随 runtime 交付。
-  #   plugin/                       → start.js 用它作为 --patch 叠加（cordis.patch.yml 就在包目录里）
+  # 官方设置页插件随 runtime 交付（plugin/ 下所有 @dshago 插件）。
+  #   plugin/                       → start.js 遍历它作为多个 --patch 叠加（cordis.patch.yml 就在包目录里）
   #   node_modules/@dshago/<name>   → patch 行写的是包名；runtime 以 DSH_HOME=<root>/.dsh 启动，
   #                                   profile 目录（<root>/.dsh/profiles/web）的祖先链包含 <root>，
   #                                   所以 Node 的祖先 node_modules 查找能命中这一份。
-  echo "==> 复制 plugin/dshago-updates/（官方设置页更新入口，client 插件）"
+  echo "==> 复制 plugin/{${PLUGIN_NAMES[*]}}（官方设置页插件）"
   mkdir -p "$STAGE/plugin" "$STAGE/node_modules/@dshago"
-  cp -a "$PLUGIN_SRC" "$STAGE/plugin/dshago-updates"
-  cp -a "$PLUGIN_SRC" "$STAGE/node_modules/@dshago/dshago-updates"
+  for name in "${PLUGIN_NAMES[@]}"; do
+    cp -a "$PLUGIN_ROOT/$name" "$STAGE/plugin/$name"
+    cp -a "$PLUGIN_ROOT/$name" "$STAGE/node_modules/@dshago/$name"
+  done
 
   echo "==> 复制容器兜底脚本"
   cp -a "$BOOT_SRC" "$STAGE/container-bootstrap.sh"
@@ -295,7 +292,7 @@ tar_stats() {
   links=$(tar "${TAR_OPTS[@]}" -tvf "$t" | awk '$1 ~ /^l/ {c++} END {print c+0}')
   echo "   总条目     : $total（文件 $files / 目录 $dirs / 软链 $links）"
   echo "   压缩后体积 : $(human "$(stat -c %s "$t")") $( [ "$ZSTD" = 1 ] && echo '(zstd)' || echo '(gzip)' )"
-  echo "   更新入口插件条目 : $(tar "${TAR_OPTS[@]}" -tf "$t" | grep -cE '^(plugin/dshago-updates|node_modules/@dshago/dshago-updates)/' || true)"
+  echo "    插件条目   : $(tar "${TAR_OPTS[@]}" -tf "$t" | grep -cE '^(plugin|node_modules/@dshago)/' || true)"
 }
 
 # ---------------------------------------------------------------- 松散模式（旧行为）
@@ -322,8 +319,10 @@ do_loose() {
   done
   cp -aL "$VENDOR_SRC" "$LOOSE_DIR/vendor-current"
   mkdir -p "$LOOSE_DIR/plugin" "$LOOSE_DIR/node_modules/@dshago"
-  cp -aL "$PLUGIN_SRC" "$LOOSE_DIR/plugin/dshago-updates"
-  cp -aL "$PLUGIN_SRC" "$LOOSE_DIR/node_modules/@dshago/dshago-updates"
+  for name in "${PLUGIN_NAMES[@]}"; do
+    cp -aL "$PLUGIN_ROOT/$name" "$LOOSE_DIR/plugin/$name"
+    cp -aL "$PLUGIN_ROOT/$name" "$LOOSE_DIR/node_modules/@dshago/$name"
+  done
   cp -a "$BOOT_SRC" "$LOOSE_DIR/container-bootstrap.sh"
   mkdir -p "$LOOSE_DIR/scripts"
   cp -a "$RUNNER_SRC" "$LOOSE_DIR/scripts/container-run.sh"

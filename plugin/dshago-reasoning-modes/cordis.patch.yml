@@ -1,0 +1,14 @@
+# DSH AGO "推理模型" bundle: the row this package contributes is a Client row
+# (declared by "dsh.client" in package.json). The Host row below only makes the
+# package a Loader entry so its Client module is served to the page; it applies
+# no Host behaviour of its own.
+#
+# The name is the package name installed into the profile (plugin_manager links
+# this directory into the profile's node_modules; the runtime carries a copy at
+# node_modules/@dshago/dshago-reasoning-modes). For a standalone
+# `dsh web --patch <file>` run, use a patch overlay that points at
+# <this directory>/index.js instead, because that overlay resolves names
+# relative to the profile it boots.
+- insert:
+    - id: dshago-reasoning-modes
+      name: '@dshago/dshago-reasoning-modes'

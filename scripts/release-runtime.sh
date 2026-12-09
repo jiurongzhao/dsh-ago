@@ -6,8 +6,8 @@
 #   1. 把当前仓库的 runtime（node + server/ + vendor-current/ + 兜底脚本）打成单个
 #      runtime-<ver>.tar.gz（tar 保留路径/权限/软链/点文件，与首启解压用的
 #      app/src/main/assets/runtime.tar.gz 同构）
-#      也必须带上 plugin/dshago-updates/（官方设置页更新入口）与 node_modules/@dshago/ 包名副本，
-#      否则 App 内更新后设置页的更新入口会消失。
+#      也必须带上 plugin/ 下**所有** @dshago 插件（含 cordis.patch.yml 的目录）与
+#      node_modules/@dshago/ 包名副本，否则 App 内更新后设置页的更新入口/推理模型选择器会消失。
 #   2. 真实计算 size 与 sha256（sha256sum）
 #   3. 生成/更新 runtime/manifest.json（App 侧 RuntimeUpdater.check() 拉取的那份清单），
 #      写完立刻用 tar.gz 实际值反查一遍，不一致直接非零退出
@@ -206,8 +206,15 @@ SERVER_SRC="$REPO/server"
 [ -f "$SERVER_SRC/start.js" ]  || die "缺 $SERVER_SRC/start.js"
 VENDOR_SRC="$(readlink -f "$REPO/vendor-current")"
 [ -d "$VENDOR_SRC" ]           || die "vendor-current 解析失败：$VENDOR_SRC"
-PLUGIN_SRC="$REPO/plugin/dshago-updates"
-[ -d "$PLUGIN_SRC" ]           || die "缺 $PLUGIN_SRC（官方设置页更新入口插件）"
+# 插件不硬编码：plugin/ 下所有带 cordis.patch.yml 的目录都进 runtime（启动器逐个 --patch）。
+PLUGIN_ROOT="$REPO/plugin"
+PLUGIN_NAMES=()
+while IFS= read -r name; do
+  [ -n "$name" ] || continue
+  [ -f "$PLUGIN_ROOT/$name/cordis.patch.yml" ] || continue
+  PLUGIN_NAMES+=("$name")
+done < <(ls -1 "$PLUGIN_ROOT" 2>/dev/null | sort)
+[ "${#PLUGIN_NAMES[@]}" -gt 0 ] || die "缺 $PLUGIN_ROOT/*/cordis.patch.yml（官方设置页插件）"
 KEYFILE="$VENDOR_SRC/node_modules/@deepseek-ai/dsh/lib/bin.js"
 [ -f "$KEYFILE" ]              || die "vendor 内缺关键文件：$KEYFILE（App 侧会用同一条路径做切换前校验）"
 
@@ -233,6 +240,7 @@ info "清单       : $MANIFEST"
 info "清单 url   : $URL"
 info "node       : ${NODE_SRC:-（不打入）}"
 info "vendor     : $VENDOR_SRC"
+info "插件       : ${PLUGIN_NAMES[*]}"
 
 if [ "$DRY_RUN" = 1 ]; then
   info
@@ -258,28 +266,14 @@ build_stage() {
   done
   # 顶层 vendor-current 在仓库里是软链，这里解析后 cp -a（内部 .bin 软链原样保留）
   cp -a "$VENDOR_SRC" "$STAGE/vendor-current"
-  # ---------------------------------------------------------------- 官方推理档位 ultra（vendor 补丁）
-  # 用户定案：走「官方 vendor 补丁」路径给 DeepSeek adapter 加 ultra 档位（UI 自动出现 "Ultra"，
-  #   选中后会话 model/selection 记 reasoningEffort:"ultra"，发往 provider 时映射成 max）。
-  # 只打 staged 副本（仓库 vendor-current/ 保持 pristine），并断言三处关键落点都在，缺一 fail。
-  local ultra_patch="$REPO/scripts/apply-ultra-patch.sh"
-  [ -f "$ultra_patch" ] || die "缺 $ultra_patch（ultra 推理档位补丁脚本）"
-  bash "$ultra_patch" "$STAGE"
-  local ultra_adapter="$STAGE/vendor-current/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/index.js"
-  [ -f "$ultra_adapter" ] || die "staged runtime 缺 $ultra_adapter"
-  grep -qF -- 'const ULTRA_REASONING_EFFORT = brandString("ultra");' "$ultra_adapter" \
-    || die "ultra 补丁缺失：ULTRA_REASONING_EFFORT 常量"
-  grep -qF -- 'id: ULTRA_REASONING_EFFORT' "$ultra_adapter" \
-    || die "ultra 补丁缺失：REASONING_EFFORTS 的 Ultra 条目"
-  grep -qzP -- '"max",\n\t\t"ultra"\n\t\].includes\(effort\)' "$ultra_adapter" \
-    || die 'ultra 补丁缺失：请求校验数组不含 "ultra"'
-  grep -qF -- 'effort === "ultra" ? "max" : effort' "$ultra_adapter" \
-    || die "ultra 补丁缺失：wire 未把 ultra 映射成 max"
-  # 官方设置页「版本与更新」入口：plugin/ 供 start.js 的 --patch 使用；
+  # 官方设置页插件：plugin/ 供 start.js 遍历多个 --patch 使用；
   # node_modules/@dshago/ 让 patch 里的包名在 profile 祖先链上解析得到。
   mkdir -p "$STAGE/plugin" "$STAGE/node_modules/@dshago"
-  cp -a "$PLUGIN_SRC" "$STAGE/plugin/dshago-updates"
-  cp -a "$PLUGIN_SRC" "$STAGE/node_modules/@dshago/dshago-updates"
+  local name
+  for name in "${PLUGIN_NAMES[@]}"; do
+    cp -a "$PLUGIN_ROOT/$name" "$STAGE/plugin/$name"
+    cp -a "$PLUGIN_ROOT/$name" "$STAGE/node_modules/@dshago/$name"
+  done
   if [ -f "$BOOT_SRC" ]; then cp -a "$BOOT_SRC" "$STAGE/container-bootstrap.sh"; fi
   mkdir -p "$STAGE/scripts"
   if [ -f "$RUNNER_SRC" ]; then cp -a "$RUNNER_SRC" "$STAGE/scripts/container-run.sh"; fi
@@ -340,6 +334,14 @@ info "    需预留 : $(human "$REQUIRED")（压缩包 + 解压产物 + 10%）"
 [ -n "$NODE_VER" ] && info "    node   : $NODE_VER"
 
 # ---------------------------------------------------------------- 写清单
+# 清单的 contents 只做自描述/审计用途，按实际打包的插件目录生成，避免再硬编码 dshago-updates。
+PLUGIN_CONTENTS=""
+for name in "${PLUGIN_NAMES[@]}"; do
+  PLUGIN_CONTENTS="${PLUGIN_CONTENTS}    \"plugin/${name}/cordis.patch.yml\",
+    \"node_modules/@dshago/${name}/index.js\",
+"
+done
+
 write_manifest() { # write_manifest <url>
   local url="$1" tmp="${MANIFEST}.tmp"
   mkdir -p "$(dirname "$MANIFEST")"
@@ -361,9 +363,7 @@ write_manifest() { # write_manifest <url>
     "server/start.js",
     "server/node_modules",
     "vendor-current/node_modules/@deepseek-ai/dsh/lib/bin.js",
-    "plugin/dshago-updates/cordis.patch.yml",
-    "node_modules/@dshago/dshago-updates/index.js",
-    "container-bootstrap.sh",
+${PLUGIN_CONTENTS}    "container-bootstrap.sh",
     "scripts/container-run.sh"
   ],
   "generatedAt": "$GENERATED_AT",

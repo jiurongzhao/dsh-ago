@@ -30,3 +30,6 @@ app/src/main/assets/runtime.tar.gz
 native/zstd-android/build/
 # 首启资产（zstd -9，约 249MB；由 scripts/pack-runtime.sh --zstd --zstd-level 9 生成）
 app/src/main/assets/runtime.tar.zst
+
+# 运行期「推理模型」档位状态（由 server/start.js 的 /__dshago/mode 写入；删文件回默认档）
+control/profile.json

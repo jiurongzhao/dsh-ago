@@ -331,17 +331,59 @@ if (process.argv.includes('--update-check-only') || process.env.DSH_UPDATE_CHECK
 }
 void checkUpdates();
 
-// 启动 DSH Web 服务，仅监听本机回环地址。
-// 官方设置页「版本与更新」入口插件随 runtime 交付：存在 plugin/dshago-updates/cordis.patch.yml
-// 时用启动器的 --patch 叠加它。--patch 必须放在 profile 名之前 —— 启动器把首个未知参数之后的
-// token 原样交给 web 应用，`web --port ... --patch` 会被 web 当成未知选项报错。
-const PLUGIN_PATCH = path.join(DSH_ROOT, 'plugin', 'dshago-updates', 'cordis.patch.yml');
-const dshArgs = [path.join(DSH_VENDOR, 'lib', 'bin.js'), '--profile', 'web'];
-if (fs.existsSync(PLUGIN_PATCH)) {
-  dshArgs.push('--patch', PLUGIN_PATCH);
-  console.log(`[start] 更新入口插件已启用（--patch ${PLUGIN_PATCH}）`);
+// 启动 DSH Web 服务。默认仅监听本机回环地址；若 <DSH_ROOT>/web-access.json 存在，
+// 则按其中的 host / publicUrl / trustedHosts / tls 配置监听与公布地址（官方远程连接需要
+// 非 loopback 的公布地址 + trusted host；这里只透传 flag，不修改官方后端）。
+/** 读取可选的 web-access.json（App/runtime 根目录优先，其次仓库根目录）。 */
+function readWebAccess() {
+  const candidates = [
+    path.join(DSH_ROOT, 'web-access.json'),
+    path.join(path.resolve(__dirname, '..'), 'web-access.json'),
+  ];
+  for (const file of candidates) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (parsed && typeof parsed === 'object') return parsed;
+    } catch { /* 缺文件/坏 JSON：保持默认 loopback */ }
+  }
+  return {};
 }
-dshArgs.push('--port', String(DSH_PORT), '--host', '127.0.0.1', '--no-open');
+// 官方设置页插件随 runtime 交付：plugin/<name>/cordis.patch.yml 逐个用启动器的 --patch 叠加。
+// 早期这里只硬编码 dshago-updates；现在遍历 plugin/ 下所有带 cordis.patch.yml 的插件目录
+// （dshago-updates 的「版本与更新」入口、dshago-reasoning-modes 的「推理模型」选择器 …），
+// 新增插件不需要再改启动器。--patch 的位置沿用既有写法（profile 名之后、--port 之前）——
+// 该顺序已在 7085/7087 实例上实测可用，且 dsh 接受重复的 --patch。
+/** 本实例要叠加的所有插件 patch 文件（按目录名排序，保证启动顺序可复现）。 */
+function pluginPatchFiles() {
+  const roots = [DSH_ROOT, path.resolve(__dirname, '..')];
+  for (const root of roots) {
+    const dir = path.join(root, 'plugin');
+    let names;
+    try { names = fs.readdirSync(dir).sort(); } catch { continue; }
+    const files = names
+      .map((name) => path.join(dir, name, 'cordis.patch.yml'))
+      .filter((file) => fs.existsSync(file));
+    if (files.length > 0) return files;
+  }
+  return [];
+}
+const dshArgs = [path.join(DSH_VENDOR, 'lib', 'bin.js'), '--profile', 'web'];
+for (const patch of pluginPatchFiles()) {
+  dshArgs.push('--patch', patch);
+  console.log(`[start] 插件已启用（--patch ${patch}）`);
+}
+const webAccess = readWebAccess();
+const webHost = typeof webAccess.host === 'string' && webAccess.host.length > 0 ? webAccess.host : '127.0.0.1';
+dshArgs.push('--port', String(DSH_PORT), '--host', webHost, '--no-open');
+if (typeof webAccess.publicUrl === 'string' && webAccess.publicUrl.length > 0) {
+  dshArgs.push('--public-url', webAccess.publicUrl);
+}
+for (const trusted of Array.isArray(webAccess.trustedHosts) ? webAccess.trustedHosts : []) {
+  if (typeof trusted === 'string' && trusted.length > 0) dshArgs.push('--trusted-host', trusted);
+}
+if (typeof webAccess.tlsCert === 'string' && webAccess.tlsCert.length > 0) dshArgs.push('--tls-cert', webAccess.tlsCert);
+if (typeof webAccess.tlsKey === 'string' && webAccess.tlsKey.length > 0) dshArgs.push('--tls-key', webAccess.tlsKey);
+console.log(`[start] dsh 监听 host=${webHost}${webAccess.publicUrl ? ` publicUrl=${webAccess.publicUrl}` : ''}`);
 dshChild = spawn(
   process.execPath,
   dshArgs,
@@ -430,7 +472,7 @@ function handshakeOnce() {
     let settled = false;
     const settle = (value) => { if (!settled) { settled = true; resolve(value); } };
     const request = http.request({
-      host: HOST,
+      host: webHost,
       port: DSH_PORT,
       method: 'GET',
       path: `/?token=${encodeURIComponent(upstreamToken)}`,
@@ -546,7 +588,7 @@ function relayResponse(res, upstreamRes) {
 function forwardHttp(req, res, targetUrl, attempt, cleanUrl) {
   const headers = forwardHeaders(req);
   const upstreamReq = http.request({
-    host: HOST,
+    host: webHost,
     port: DSH_PORT,
     method: req.method,
     path: targetUrl,
@@ -603,7 +645,7 @@ function forwardHttp(req, res, targetUrl, attempt, cleanUrl) {
 
 // WebSocket 升级仍交给 http-proxy（只需在调用前改好 Host / cookie 头）。
 proxy = httpProxy.createProxyServer({
-  target: `http://${HOST}:${DSH_PORT}`,
+  target: `http://${webHost}:${DSH_PORT}`,
   ws: true
 });
 proxy.on('error', (error, req, res) => {
@@ -674,6 +716,145 @@ function serveBridgeJson(req, res) {
   res.end(body);
 }
 
+// ------------------------------------------------- 推理模型档位（官方设置页选择器）
+// 官方设置页「推理模型」行由 plugin/dshago-reasoning-modes 的 client 模块渲染（官方
+// SegmentedControl 原语），它用**同源**请求读写这里，不依赖 dsh 的 typert remote 协议
+// （Host 侧要暴露 Remote 命名空间需要 remote-client 类型生成，代价远超一个选择器）：
+//   GET  /__dshago/mode                      → { ok, tier, recommendedEffort, updatedAt, exists }
+//   POST /__dshago/mode  {"tier":"thinking"} → 原子写 control/profile.json 后返回同一形状
+// 落盘位置默认 <DSH_ROOT>/control/profile.json（DSHAGO_PROFILE_FILE 可覆盖）；DSH_ROOT 指向
+// 部署 runtime 时，这就是 control/hook.mjs 与深控启动器读的那份文件。
+// 档位表必须与 plugin/dshago-reasoning-modes/client.js 的 TIERS 保持一致（Host 为权威）。
+const MODE_ROUTE = '/__dshago/mode';
+const MODE_TIERS = [
+  { id: 'instant', recommendedEffort: 'low' },
+  { id: 'thinking', recommendedEffort: 'high' },
+  { id: 'pro', recommendedEffort: 'max' },
+  { id: 'deep-research', recommendedEffort: 'max' },
+];
+const MODE_DEFAULT_TIER = 'thinking';
+const MODE_BODY_LIMIT = 4096;
+
+/** 档位档案文件：显式覆盖优先，否则落在部署目录的 control/ 下。 */
+function modeProfileFile() {
+  return process.env.DSHAGO_PROFILE_FILE
+    ? path.resolve(process.env.DSHAGO_PROFILE_FILE)
+    : path.join(DSH_ROOT, 'control', 'profile.json');
+}
+
+/** 档位 → 推荐推理等级；未知档位返回 null（调用方据此判非法）。 */
+function modeRecommendedEffort(tier) {
+  const entry = MODE_TIERS.find((candidate) => candidate.id === tier);
+  return entry === undefined ? null : entry.recommendedEffort;
+}
+
+/**
+ * 读已存档位。文件缺失/坏 JSON/档位非法都落回默认档并报 exists:false ——
+ * 页面首次打开时仍能拿到一个可用档位，不需要区分「没写过」和「写坏了」。
+ */
+function readModeProfile() {
+  const doc = readJsonQuiet(modeProfileFile());
+  const storedTier = doc && typeof doc.tier === 'string' && modeRecommendedEffort(doc.tier) !== null
+    ? doc.tier
+    : null;
+  const tier = storedTier ?? MODE_DEFAULT_TIER;
+  return {
+    schema: 1,
+    tier,
+    recommendedEffort: modeRecommendedEffort(tier),
+    updatedAt: storedTier !== null && typeof doc.updatedAt === 'string' ? doc.updatedAt : null,
+    exists: storedTier !== null,
+  };
+}
+
+/** 原子落盘（临时文件 + rename）：读到的永远是完整 JSON。 */
+function writeModeProfile(tier) {
+  const file = modeProfileFile();
+  const payload = {
+    schema: 1,
+    tier,
+    recommendedEffort: modeRecommendedEffort(tier),
+    updatedAt: new Date().toISOString(),
+  };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmp, file);
+  return { ...payload, exists: true };
+}
+
+/** 统一 JSON 响应（一律 no-store：档位是可写状态）。 */
+function sendModeJson(res, status, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+/** 收请求体（带上限；超限直接 reject，不让异常穿到代理逻辑）。 */
+function readRequestBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(new Error('body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+/** GET/HEAD 读档位，POST 存档位；其它方法 405。 */
+function serveMode(req, res) {
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    sendModeJson(res, 200, { ok: true, ...readModeProfile() });
+    return;
+  }
+  if (req.method !== 'POST') {
+    res.writeHead(405, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Allow: 'GET, HEAD, POST',
+    });
+    res.end(JSON.stringify({ ok: false, error: 'method not allowed' }));
+    return;
+  }
+  readRequestBody(req, MODE_BODY_LIMIT).then((text) => {
+    let doc = null;
+    try { doc = JSON.parse(text); } catch { doc = null; }
+    const tier = doc !== null && typeof doc.tier === 'string' ? doc.tier : '';
+    if (modeRecommendedEffort(tier) === null) {
+      sendModeJson(res, 400, {
+        ok: false,
+        error: `tier 必须是 ${MODE_TIERS.map((entry) => entry.id).join(' / ')}`,
+      });
+      return;
+    }
+    let saved;
+    try {
+      saved = writeModeProfile(tier);
+    } catch (error) {
+      console.error('推理模型档位写入失败：', error.message);
+      sendModeJson(res, 500, { ok: false, error: 'write failed' });
+      return;
+    }
+    console.log(`[mode] 推理模型档位 → ${saved.tier}（推荐 ${saved.recommendedEffort}，${modeProfileFile()}）`);
+    sendModeJson(res, 200, { ok: true, ...saved });
+  }).catch(() => {
+    if (!res.headersSent) sendModeJson(res, 400, { ok: false, error: 'invalid body' });
+    else if (!res.destroyed) res.destroy();
+  });
+}
+
 proxyServer = http.createServer((req, res) => {
   let url;
   try {
@@ -681,6 +862,11 @@ proxyServer = http.createServer((req, res) => {
   } catch (error) {
     res.writeHead(400);
     res.end('Bad Request');
+    return;
+  }
+  // 推理模型档位：官方设置页选择器用同源请求读写，不依赖上游 dsh，也不碰 cookie 逻辑。
+  if (url.pathname === MODE_ROUTE) {
+    serveMode(req, res);
     return;
   }
   // App 更新控制服务的 bridge 信息：必须在等待 dsh token 之前返回 —— 页面可能在 dsh 子进程

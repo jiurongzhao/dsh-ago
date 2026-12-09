@@ -1,0 +1,17 @@
+{
+  "title": "推理模型",
+  "recommendedHint": "推荐推理等级：{effort}（仅提示，不自动改写官方推理等级）",
+  "recommended": "推荐 {effort}",
+  "saved": "已保存：{name}",
+  "saveFailed": "保存失败",
+  "unavailable": "持久化服务未就绪（/__dshago/mode 不可用），本次选择不会保存。",
+  "noticeDefault": "首次使用，默认「思考」档。",
+  "tier.instant.name": "即时",
+  "tier.instant.control": "仅审计（D0）：记录参数、路径与网络访问，不拦截。",
+  "tier.thinking.name": "思考",
+  "tier.thinking.control": "参数级 + 路径规则（D0）：审计，命中规则时拒绝。",
+  "tier.pro.name": "专业",
+  "tier.pro.control": "进程级深控（D1/D2）：Node 权限模型 fs 白名单 + LD_PRELOAD 路径/host 绑定。",
+  "tier.deep-research.name": "深度研究",
+  "tier.deep-research.control": "内核级深控（D3）：cgroup/rlimit 资源限制 + seccomp + ptrace/FUSE。"
+}

@@ -229,3 +229,20 @@ AgentCgroup（资源）、minijail（seccomp/rlimit）、ptrace 沙箱、sandbox
 - 口径差异：全量 308 模块 1458 个导出名、exports 暴露 165 个入口 940 名；doc 860 只计 108 个声明入口，差 80 个来自 57 个同包辅助模块（类型/typert/client/runner），报告 §0 可复算，未硬凑。
 
 复现：`node scripts/gen-atoms.mjs`（只读扫描，不执行 vendor 模块；跑两次产物 sha 不变）。
+
+
+---
+
+## 12. 实测：刀 B（通用 D0 包装）与刀 C1/C2（深绑定）— 2026-12-10
+
+- **刀 B**（`control/generic-report.md`）：`MEMBRANE_GENERIC=1` 把 `control/atoms.json` 的 560 个 🟢 原子做成通用包装，
+  实际 524 绑定（class 133 / function 383 / var-let 8）+ 562 类方法 = **1086 个原子 ID**；108/108 入口模块导入 0 失败；
+  纯包装开销 **+23–52 ns/call（+75%–137%）**；默认 1/50 采样审计 +333–380 ns/call，boot 3.0→9.7 s；
+  26 例行为等价逐字节一致；3081 实例 boot 200。建议生产 `MEMBRANE_SAMPLE>=1000` 或审计落 tmpfs。
+- **刀 C1**（`control/node-pm-report.md`）：Node Permission Model 启动器 `scripts/deep-node-pm.sh`；
+  越界读/写、spawn、worker、dlopen 全部 `ERR_ACCESS_DENIED`；3083 实例 boot 200（基线 2916 ms → PM 3318 ms，**+14%**）；
+  **边界**：Node 子进程继承 PM，但 `bash` 子进程与 `env -u NODE_OPTIONS node` 可逃逸。
+- **刀 C2**（`control/cgroup-report.md`）：`scripts/deep-cgroup.sh` + prlimit；pids.max=8 → fork EAGAIN；
+  memory+memsw 64M → OOM 137（只限 memory 会被 swap 吸收）；cpu 50% → wall/CPU=1.98；nofile=64 → EMFILE；
+  nproc=16 → 首个 fork 即拒；`--as 128M` malloc NULL。整棵进程树（含 bash 子进程）入组。
+- 三份报告都给出复现命令、环境限制与清理方式；`control/` 全开放不变。

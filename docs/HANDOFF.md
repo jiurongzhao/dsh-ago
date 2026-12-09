@@ -64,7 +64,11 @@ Android APK（com.dshago）
 | 反代（无 cookie） | **200 / 0 重定向**；WS `/api/remote.mux` → **101** | `docs/RUNTIME-UPDATE.md`、`KNOWN-LIMITS` 12.2 |
 | 嵌入式内核 | `dumpsys display` 见 `Display 16`；截图显示 DSH UI | `docs/KERNEL-UPDATE.md` §5 |
 | 控制面开销 | +105ms（噪声级） | `docs/DATA-MEMBRANE.md` |
-| 官方推理档位 ultra | 官方 Effort 菜单自动出现 Ultra（Low/High/Max/Ultra）；选中记 `reasoningEffort:"ultra"`；wire 映射 `max`；APK 261,710,741 B sha `b194574f…` | `docs/REASONING-ULTRA.md` |
+| 推理模型四档（新） | 设置页「推理模型」即时/思考/专业/深度研究 → `control/profile.json`；官方 Effort 菜单仍 Off/Low/High/Max（无 Ultra） | `docs/REASONING-MODES.md` |
+| 官方远程连接 | `web-access.json` → `--host/--public-url/--trusted-host` 透传；真机配对：码 `FNE4 92ZM`、来源 IP、批准后自动登录 | `docs/REMOTE-ACCESS.md` |
+| 刀 B 通用 D0 包装 | 1086 个原子 ID（524 绑定 + 562 类方法）；纯包装 +23–52 ns/call；26 例等价；boot 3.0→9.7s（采样 50） | `control/generic-report.md` |
+| 刀 C1 Node PM | 越界读写/spawn/worker/dlopen 全拒；3083 boot 200（+14%，+402ms）；bash 子进程逃逸（边界） | `control/node-pm-report.md` |
+| 刀 C2 cgroup/rlimit | pids.max=8 → EAGAIN；mem 64M → OOM(137)；cpu 50% → 1.98×；nofile/nproc/as 全生效 | `control/cgroup-report.md` |
 
 ---
 
@@ -117,7 +121,8 @@ docs/                   全部文档（见下）
 | `NODE.md` / `NODE-UPDATE.md` | node 升级到 26.14.0 与成对更新 |
 | **`CONTROL-ATOMS.md`** / `CONTROL-INVENTORY.md` / `DATA-MEMBRANE.md` / `SECCOMP-SHIM.md` / `MODULE-HOOK.md` | 控制面（**原子总表：d0–d3 深度 × 15 个优先点 × 策略/审计 schema**） |
 | `PERMISSIONS.md` / `CONTAINER.md` / `CLEANUP.md` | 权限层 / 容器模式 / 单版本清理 |
-| **`REASONING-ULTRA.md`** | **官方推理档位新增 `ultra`（vendor 补丁 + 打包集成 + 真机/UI 验收）** |
+| **`REASONING-MODES.md`** | **「推理模型」四档位（控制细腻度轴，与官方推理等级分离；插件式、零改后端）** |
+| **`REMOTE-ACCESS.md`** | **官方远程连接（QR/配对/Token）与本机 `web-access.json` 透传；真机配对实测** |
 | **`KNOWN-LIMITS.md`** | 已知边界与代价（**新增第 12 节：输入注入、服务端 cookie、部署形态、FRE、curl 事实**） |
 | `AGENT-TEAM.md` | 子智能体派活经验（成功率/模板/五条经验） |
 
