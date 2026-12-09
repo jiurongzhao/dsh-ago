@@ -1,12 +1,12 @@
 package com.dshago
 
 import android.annotation.SuppressLint
-import android.app.ActivityView
+import android.app.Activity
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.View
 import android.webkit.WebView
-import androidx.appcompat.app.AppCompatActivity
 
 /**
  * 主容器：全屏加载本地 DSH Web 界面。
@@ -15,14 +15,17 @@ import androidx.appcompat.app.AppCompatActivity
  * - 主路径（API 29+）：ActivityView 把内置 Chromium 渲染进我们的窗口（最新内核、无系统 WebView 依赖）；
  * - 降级路径：系统 WebView（仅在 ActivityView 不可用/黑屏时）。
  *
+ * 注意：android.app.ActivityView 是 @hide API，不在公开 android.jar 里（Gradle 也无法直接 import），
+ * 因此这里通过反射访问，失败时自动降级到系统 WebView。
+ *
  * 快捷键：不拦截任何按键（onKeyDown 只做透传判断），由 Chromium/WebView 自行处理。
  */
-class MainActivity : AppCompatActivity() {
+class MainActivity : Activity() {
 
-    private var activityView: ActivityView? = null
+    private var activityView: View? = null
     private var fallbackWebView: WebView? = null
 
-    @SuppressLint("NewApi")
+    @SuppressLint("NewApi", "PrivateApi")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -38,28 +41,52 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    @SuppressLint("NewApi")
+    /** 反射构造 @hide 的 android.app.ActivityView；任何异常都降级到 WebView。 */
+    @SuppressLint("NewApi", "PrivateApi")
     private fun setupActivityView() {
-        val view = ActivityView(this)
-        setContentView(view)
-        activityView = view
-        // VirtualDisplay 就绪后再拉起 Chromium，否则 displayId 无效
-        view.post {
-            val displayId = view.virtualDisplay.display.displayId
-            if (EmbeddedChromium.isAvailable(this)) {
-                EmbeddedChromium.launch(this, displayId, URL)
-            } else {
-                // Chromium 尚未装好：稍后重试一次，仍失败则降级
-                view.postDelayed({
-                    if (EmbeddedChromium.isAvailable(this)) {
-                        EmbeddedChromium.launch(this, displayId, URL)
-                    } else {
-                        activityView?.release()
-                        activityView = null
-                        setupWebView()
-                    }
-                }, 3000)
+        try {
+            val cls = Class.forName("android.app.ActivityView")
+            val view = cls.getConstructor(android.content.Context::class.java)
+                .newInstance(this) as View
+            setContentView(view)
+            activityView = view
+
+            // VirtualDisplay 就绪后再拉起 Chromium，否则 displayId 无效
+            view.post {
+                val displayId = runCatching {
+                    val vd = cls.getMethod("getVirtualDisplay").invoke(view)
+                        as android.hardware.display.VirtualDisplay
+                    vd.display.displayId
+                }.getOrDefault(0)
+
+                if (EmbeddedChromium.isAvailable(this)) {
+                    EmbeddedChromium.launch(this, displayId, URL)
+                } else {
+                    // Chromium 尚未装好：稍后重试一次，仍失败则降级
+                    view.postDelayed({
+                        if (EmbeddedChromium.isAvailable(this)) {
+                            EmbeddedChromium.launch(this, displayId, URL)
+                        } else {
+                            releaseActivityView()
+                            activityView = null
+                            setupWebView()
+                        }
+                    }, 3000)
+                }
             }
+        } catch (t: Throwable) {
+            // ActivityView 是 @hide API，普通应用常抛 SecurityException / ClassNotFoundException
+            releaseActivityView()
+            activityView = null
+            setupWebView()
+        }
+    }
+
+    private fun releaseActivityView() {
+        val v = activityView ?: return
+        runCatching {
+            Class.forName("android.app.ActivityView")
+                .getMethod("release").invoke(v)
         }
     }
 
@@ -79,7 +106,7 @@ class MainActivity : AppCompatActivity() {
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean = super.onKeyDown(keyCode, event)
 
     override fun onDestroy() {
-        activityView?.release()
+        releaseActivityView()
         activityView = null
         fallbackWebView?.destroy()
         fallbackWebView = null

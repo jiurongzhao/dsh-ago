@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "channel": "stable",
+  "version": "153.0.8010.37",
+  "package": "org.cromite.cromite",
+  "url": "https://gh-proxy.com/https://github.com/uazo/cromite/releases/download/v153.0.8010.37-11507ac1061b5ea227806f5e84db5a57df6ccf6a/arm64_ChromePublic.apk",
+  "size": 323809949,
+  "sha256": "9db12af1af021f42b4371e76d0e9fe476a7085bbbbc76bc410a538d028bf6071",
+  "releaseTag": "v153.0.8010.37-11507ac1061b5ea227806f5e84db5a57df6ccf6a",
+  "releasedAt": "2026-09-15T11:51:14Z",
+  "upstream": "https://github.com/uazo/cromite",
+  "minimumTargetSdk": 29,
+  "distributed": false,
+  "artifacts": {
+    "arm64_ChromePublic.apk": {
+      "url": "https://github.com/uazo/cromite/releases/download/v153.0.8010.37-11507ac1061b5ea227806f5e84db5a57df6ccf6a/arm64_ChromePublic.apk",
+      "size": 323809949,
+      "sha256": "9db12af1af021f42b4371e76d0e9fe476a7085bbbbc76bc410a538d028bf6071",
+      "role": "浏览器内核 APK（ActivityView 宿主），包名 org.cromite.cromite"
+    },
+    "arm64_SystemWebView.apk": {
+      "url": "https://github.com/uazo/cromite/releases/download/v153.0.8010.37-11507ac1061b5ea227806f5e84db5a57df6ccf6a/arm64_SystemWebView.apk",
+      "size": 305322500,
+      "sha256": "dcb233a86d58ca922f8aa08dd4216c9158450866286d727a1358e502e935baa3",
+      "role": "SystemWebView 形态；替换系统 com.android.webview 需签名一致，通常必须先卸载原包（见 docs/KERNEL-UPDATE.md）"
+    }
+  },
+  "mirrors": [
+    "https://github.com/uazo/cromite/releases/download/v153.0.8010.37-11507ac1061b5ea227806f5e84db5a57df6ccf6a/arm64_ChromePublic.apk"
+  ],
+  "manifestUrl": "https://gitee.com/REPLACE_ME/dsh-ago/raw/main/kernel/manifest.json",
+  "manifestUrlAlt": "https://raw.githubusercontent.com/REPLACE_ME/dsh-ago/main/kernel/manifest.json",
+  "notes": [
+    "真实 APK 体积 305–324MB（本次清单指向的 arm64_ChromePublic.apk 为 323809949 字节），未随仓库分发（distributed=false），本仓库只托管这份清单与脚本。",
+    "version/size/sha256 取自 GitHub Release API assets[].size 与 assets[].digest（sha256: 前缀已去掉），2026-12-09 实测：tag=v153.0.8010.37-11507ac1061b5ea227806f5e84db5a57df6ccf6a，size 与 gh-proxy HEAD 返回的 Content-Length 一致。",
+    "sha256 字段留空字符串即跳过哈希校验（只校验 size）；填了就必须校验，不匹配一律拒绝安装。",
+    "manifestUrl/REPLACE_ME 是占位符：把本仓库推到自己的 gitee/GitHub 仓库后替换成真实 raw 地址，即可用 --remote 做在线检查；脚本会把含 REPLACE_ME 的地址视为未配置。"
+  ]
+}

@@ -36,6 +36,5 @@ android {
 }
 
 dependencies {
-    implementation("androidx.appcompat:appcompat:1.6.1")
-    implementation("androidx.core:core-ktx:1.12.0")
+    // androidx 已移除：MainActivity 改用 android.app.Activity + 系统 WebView 降级路径
 }
