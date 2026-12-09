@@ -40,7 +40,9 @@
         android:allowBackup="false"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
-        android:label="@string/app_name">
+        android:label="@string/app_name"
+        android:icon="@drawable/ic_launcher"
+        android:roundIcon="@drawable/ic_launcher">
 
         <!-- 唯一 launcher：初始化进度页（解压 → 轮询 8080 → 就绪进 MainActivity）。
              登录由 DSH 官方界面负责，本 APK 不采集凭据。 -->
