@@ -192,3 +192,27 @@ bash "$SCRIPT_DIR/prune-versions.sh" --keep 0
 - 删除需要父目录写权限；目录属主可能是 root（本机实测可写）。删除失败会保留现场并以 `exit 1` 结束。
 - 跨文件系统分别统计回收空间；本机 repo 与 `/opt` 同属 `/dev/nvme31n1`，df 只报一行。
 - `--dry-run` 只是「不调 rm」，仍会 `du` 遍历候选目录，目录很大时需要几秒。
+
+## 8. 自动清理钩子（2026-12-09 接入）
+
+`update-vendor.sh` 与 `update-node.sh` 在**切换 + 自检成功**后会自动调用
+`scripts/prune-versions.sh`，实现「平时只保留一个版本」：
+
+| 脚本 | 触发点 | 行为 |
+|---|---|---|
+| `update-vendor.sh` | 切换 vendor-current + smoke 8/8 通过之后 | 删除旧 `vendor-*` 目录，只留当前 |
+| `update-node.sh` | `--switch <ver>` 成功后 | 删除旧 `/opt/node*` 目录，只留当前 |
+
+**回滚分支绝不调用清理**——否则会删掉回滚所需的旧版本。
+
+需要临时保留旧版本（例如手动验证回滚）时：
+
+```bash
+KEEP_OLD=1 bash scripts/update-vendor.sh --to 0.2.3-alpha.4
+KEEP_OLD=1 bash scripts/update-node.sh --switch 26
+```
+
+清理失败不会影响更新结果（只打印警告），可事后手动运行 `scripts/prune-versions.sh`。
+
+当前状态（2026-12-09 执行清理后）：只剩 `vendor-0.2.3-alpha.4` 与 `/opt/node26`，
+`prune-versions.sh --dry-run` 输出「待删目录：无（已是最简状态）」，即幂等。

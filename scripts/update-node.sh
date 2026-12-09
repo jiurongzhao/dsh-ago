@@ -379,7 +379,17 @@ do_switch() { # ver
   fi
   info "已切换：$CURRENT_LINK → $dest（$(node_ver_of "$CURRENT_LINK/bin/node")，ABI=$(abi_of "$CURRENT_LINK/bin/node")）"
   info "重启服务后生效：$CURRENT_LINK/bin/node $SERVER_DIR/start.js"
-  [ -n "$prev_ver" ] && info "如需回滚：scripts/update-node.sh --rollback（回 node $prev_ver）"
+  # 平时只保留当前版本：切换成功后清理旧 node 目录（KEEP_OLD=1 可保留回滚点）。
+  if [ "${KEEP_OLD:-0}" = "1" ]; then
+    info "KEEP_OLD=1：保留旧 node 版本${prev_ver:+（$prev_ver）}"
+  else
+    local pruner="$REPO_ROOT/scripts/prune-versions.sh"
+    if [ -f "$pruner" ]; then
+      info "自动清理旧版本（bash scripts/prune-versions.sh）"
+      bash "$pruner" >/dev/null 2>&1 && info "旧 node 版本已清理" \
+        || warn "自动清理失败（不影响切换结果），可手动运行 scripts/prune-versions.sh"
+    fi
+  fi
   return 0
 }
 

@@ -493,7 +493,24 @@ cmd_update() {
   log "运行自检：node server/test/smoke.mjs（独立端口 18080/18081/17070）"
   if run_smoke >>"$LOG_FILE" 2>&1; then
     log "自检通过（8/8）"
-    log "更新完成：$version（旧版本目录已保留，可手工切回）"
+    log "更新完成：$version"
+    # 平时只保留当前版本：切换+自检都成功后才清理旧版本目录。
+    # 回滚分支绝不调用（否则会删掉回滚所需的旧版）。
+    if [ "${KEEP_OLD:-0}" = "1" ]; then
+      log "KEEP_OLD=1：保留旧版本目录（可手工切回）"
+    else
+      local pruner="$ROOT/scripts/prune-versions.sh"
+      if [ -x "$pruner" ] || [ -f "$pruner" ]; then
+        log "自动清理旧版本（bash scripts/prune-versions.sh）"
+        if bash "$pruner" >>"$LOG_FILE" 2>&1; then
+          log "旧版本已清理：仅保留 vendor-$version"
+        else
+          log "警告：自动清理失败（不影响更新结果），可手动运行 scripts/prune-versions.sh"
+        fi
+      else
+        log "提示：未找到 scripts/prune-versions.sh，跳过自动清理"
+      fi
+    fi
     exit 0
   fi
 
