@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 静态快捷方式（res/xml/shortcuts.xml）标签。shortcut 的 label 必须是 string 资源引用，
+         不能写字面量（aapt2 会报 incompatible with attribute ... reference），故单独放一个文件，
+         不改动既有 strings.xml。 -->
+    <string name="shortcut_check_update_short">Check runtime update</string>
+    <string name="shortcut_check_update_long">Check and install DSH runtime update (no APK reinstall)</string>
+</resources>

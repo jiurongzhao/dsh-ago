@@ -1,52 +1,65 @@
 # 交接文档（HANDOFF）
 
-> 生成时间：2026-12-09 22:45（Asia/Shanghai）
+> 更新时间：2026-12-09 23:45（Asia/Shanghai）
 > 仓库：`https://gitee.com/zhao-jiurong/dsh-ago`（公开）
-> 当前 HEAD：见 `git log -1`
+> 当前 HEAD：见 `git log -1`（本轮之后会多一个 commit）
+> **必读顺序**：本文 → `docs/KNOWN-LIMITS.md`（尤其第 12 节，今天新增的边界）→ `docs/AGENT-TEAM.md`
 
 ## 0. 一句话概括
 
 **给 DeepSeek Harness 套一个 Android 壳：官方前端零修改、官方后端零修改，手机装完点开即用。**
+现在这条链在真机上**整条跑通**：装 APK → 首启自解压（zstd，4.8s）→ bionic node（App uid）→
+dsh web(7070) → 反代(8080，服务端持有 cookie) → 内嵌 Cromite/系统 WebView 显示官方 UI；
+支持 App 内更新 runtime、命令行更新内核（Cromite）。
 
 ---
 
-## 1. 最终架构
+## 1. 当前架构（2026-12-09 真机形态，和旧文档的差异已标出）
 
 ```
-Android APK（com.dshago，约 317MB）
- ├─ InitActivity      启动页：解压进度 → 启动服务 → 轮询 8080 → 就绪进 WebView
- ├─ MainActivity      WebView 加载 http://127.0.0.1:8080
- ├─ DshServerService  前台服务：常驻 node，被杀自动拉起（≤5s）
- ├─ 权限层            无障碍/悬浮窗/后台白名单/全文件
- └─ assets/runtime.tar.gz（316MB）
-      ├─ node（bionic，Termux 26.14.0，RUNPATH 重定位 $ORIGIN）
-      ├─ server/（外部反向代理 start.js：补 token + 转发 WS）
-      └─ vendor-current/（381 个 @deepseek-ai 包 + 第三方依赖）
-           └─ node-addon-require-builtin/…/require_builtin.node（自编 android-arm64）
+Android APK（com.dshago）
+ ├─ InitActivity       启动页：解压资产（zstd 优先）→ 起 node → 轮询 8080 → 就绪进 MainActivity
+ ├─ MainActivity       ActivityView 嵌入已装内核（Cromite 153），失败回退系统 WebView
+ ├─ UpdateActivity     App 内更新 UI（可以 intent 触发：--es action check|apply）
+ ├─ DshServerService   前台服务，5s 监控；node 挂了自动拉起
+ ├─ ChromiumProvisioner 动态解析已装内核包名 + 预置「跳过首次运行」prefs
+ └─ assets/runtime.tar.zst（249MB）   ← 首启解压成 files/runtime（1.01GB）
 
-运行时链路：
-  点图标 → 解压（首启 5.3s / 之后跳过）→ exec bionic node → dsh web(7070)
-         → 我们的反代(8080，补 token) → WebView 显示官方 UI
+运行时链路（实测）：
+点图标 → 解压 assets/runtime.tar.zst → files/runtime（4.8s，71,433 条目）
+      → bionic node（**App uid 子进程，从 files/runtime exec**；不再是 /data/local/tmp + root）
+      → dsh web 127.0.0.1:7070
+      → 反代 127.0.0.1:8080（**服务端自己持有 dsh 会话 cookie**，浏览器不需要 cookie）
+      → ActivityView 里的 Cromite（displayId=16 虚拟显示）/ 或系统 WebView
 ```
 
-**零修改验证**：
-- `git log --diff-filter=M -- vendor` 为空
-- 官方页面「响应体与上游逐字节一致」（smoke 断言）
-- 无 HTML 注入（`grep -c "__dsh/" server/start.js` = 0）
+**与旧文档的三处关键差异**（都以真机为准）：
+
+1. **node 不再是 root、也不在 /data/local/tmp**：从 `files/runtime` 以 App uid 子进程运行。
+   原因：`cp -a` 1.1GB 到 /data/local/tmp 实测 **64.8s > su 的 15s 超时**，旧路径必然失败。
+2. **反代不再让浏览器存 cookie**：反代内部握手后用服务端 cookie 访问 dsh，
+   浏览器（Cromite 默认不存 cookie）也能直接拿到已认证页面。代价见 `KNOWN-LIMITS.md` 12.2。
+3. **内核真的被用上了**：`update-kernel.sh` 装 Cromite 后，App 通过 ActivityView 嵌入显示；
+   前提是包名动态解析 + 预置 FRE prefs（都已实现）。
 
 ---
 
-## 2. 已达成的关键指标（全部真机实测）
+## 2. 已达成的关键指标（全部真机实测，2026-12-09）
 
 | 指标 | 数值 | 出处 |
 |---|---|---|
-| **装完即用** | 真·首启全自动（解压→起 node→进界面） | `docs/SELF-CONTAINED.md` |
-| 再次打开速度 | **328ms**（服务常驻，WebView 首绘） | `docs/WARM-START.md` |
-| 首启解压 | **5.3–6.1s**（71433 文件；优化前 10.9–13.2s） | `docs/EXTRACTOR-PERF.md` |
-| APK 体积 | ~317MB | — |
-| 服务自愈 | kill node 后 ≤5s 自动拉起 | `docs/WARM-START.md` |
+| 装完即用 | 真·首启全自动（解压→起 node→进界面） | `docs/SELF-CONTAINED.md` + 本次 fresh install |
+| 首启解压（gzip） | 6 轮中位 **6055.5 ms** | `docs/STARTUP-LEVERS.md` §9.6 |
+| 首启解压（zstd） | 6 轮中位 **3959.5 ms**（−34.6%，1.53×） | 同上 |
+| APK 体积 | gzip **332,268,436 B** / zstd **261,710,741 B**（−21.2%） | §9.5 / §9.7 |
+| 再次打开速度 | **328 ms**（服务常驻，WebView 首绘） | `docs/WARM-START.md` |
+| 服务自愈 | kill node 后 ≤5s 自动拉起（前台服务监控） | `docs/WARM-START.md` |
+| **内核 `--apply`（首次跑通）** | 323,809,949 B / 292MB 段 **218.5s（1.37 MB/s）** / sha256 通过 / `pm install Success` / 153.0.8010.37 | `docs/KERNEL-UPDATE.md` 实测记录 |
+| **App 内更新 e2e** | apply **25,900 ms**（331MB 本地源）/ 成功切换 alpha.5 / 8080=200 | `docs/RUNTIME-UPDATE.md` 真机记录 |
+| 更新失败路径 | sha256 不一致 **2.1s** 拒绝；runtime 不切换、服务不断 | 同上 |
+| 反代（无 cookie） | **200 / 0 重定向**；WS `/api/remote.mux` → **101** | `docs/RUNTIME-UPDATE.md`、`KNOWN-LIMITS` 12.2 |
+| 嵌入式内核 | `dumpsys display` 见 `Display 16`；截图显示 DSH UI | `docs/KERNEL-UPDATE.md` §5 |
 | 控制面开销 | +105ms（噪声级） | `docs/DATA-MEMBRANE.md` |
-| 更新增量 | 已是最新时 1/381 包变化 | `docs/RUNTIME-UPDATE.md` |
 
 ---
 
@@ -54,53 +67,64 @@ Android APK（com.dshago，约 317MB）
 
 ```
 app/                    Android 工程（Kotlin，无 androidx，手工 aapt2+kotlinc+d8 打包）
-server/                 外部反向代理（唯一的「我们的后端交互层」）
+  src/main/java/com/dshago/   InitActivity / MainActivity / UpdateActivity / RuntimeUpdater /
+                              RootNodeLauncher / ChromiumProvisioner / EmbeddedChromium /
+                              FirstRunInitializer / TarGzExtractor / ZstdNative …
+  src/main/jniLibs/arm64-v8a/libzstddsh.so   zstd 原生解码器（115,392 B）
+  src/main/assets/runtime.tar.zst            首启资产（249MB；gzip 版已移到 /tmp 备份）
+server/                 外部反向代理（补 token → 服务端持有 cookie + 转发 WS）
 vendor-current/         381 个官方包 + 依赖（运行时产物，不入库）
-scripts/                打包/更新/清理/构建工具链脚本
+scripts/                打包/更新/清理/构建/验收脚本（见下）
+native/zstd-android/    zstd 交叉编译源码/产物/README
+native/seccomp-shim/    seccomp 静态过滤器 addon
+kernel/                 内核更新清单（Cromite）
+runtime/                App 内更新清单（schema 1）
 control/                控制面（hook.mjs + policy.json + audit.jsonl）
-native/seccomp-shim/    seccomp 静态过滤器 addon（含 android-arm64 产物）
-kernel/                 内核更新清单
-runtime/                应用内更新清单（schema 2：registry / scope / channel）
-plugin/                 数据膜插件（可选形态；收敛后主用 control/ 三文件）
+plugin/                 数据膜插件（可选形态）
 docs/                   全部文档（见下）
 ```
+
+本轮新增脚本：
+
+| 脚本 | 用途 |
+|---|---|
+| `scripts/e2e-runtime-update.sh` | 真机端到端验收：安装 APK / 触发 check / apply / 坏 sha 失败路径 / 打印设备状态 |
+| `scripts/make-test-runtime.sh` | 造「App 内更新」测试载荷（合成版本 + 支持 Range 的本地清单源） |
+| `scripts/zstd-ab.sh` | 首启解压 A/B（清状态 → 冷启 → 抓 logcat → 取中位） |
+| `scripts/build-zstd-android.sh` | 交叉编译 `libzstddsh.so` + 独立解码器（可复现） |
+
+---
 
 ## 4. 文档索引
 
 | 文档 | 内容 |
 |---|---|
-| `BUILD.md` | 从零到 APK 的完整步骤 |
-| `MANUAL-BUILD.md` | 绕过 Gradle 的手工打包（含踩坑） |
-| `TOOLCHAIN.md` | 本机工具链实测（JDK/sdkmanager/aapt2 arm64/Gradle 不可用） |
-| `SELF-CONTAINED.md` | targetSdk 28 + bionic node 自包含（含上游阻断点） |
-| `ANDROID-ADDON-BUILD.md` | 交叉编译 android-arm64 原生扩展（NDK r27c + bionic sysroot） |
+| `BUILD.md` / `MANUAL-BUILD.md` | 从零到 APK / 绕过 Gradle 的手工打包（含踩坑） |
+| `TOOLCHAIN.md` | 本机工具链实测（JDK/aapt2 arm64/Gradle 不可用） |
+| `SELF-CONTAINED.md` | targetSdk 28 + bionic node 自包含 |
+| `ANDROID-ADDON-BUILD.md` | 交叉编译 android-arm64 原生扩展（本轮 zstd 也走这条链） |
 | `BIONIC-NODE.md` | Termux node 获取与 $ORIGIN 重定位 |
-| `WARM-START.md` | 秒开：常驻服务 + 快路径（含 NetworkOnMainThread 坑） |
+| `WARM-START.md` | 秒开：常驻服务 + 快路径 |
 | `EXTRACTOR-PERF.md` | 解压器流水线优化（10.9s→6.0s） |
-| `STARTUP-LEVERS.md` | ART/zstd/snapshot 实测（zstd 采用，ART 与快照不采用） |
-| `KERNEL-OPTIONS.md` / `KERNEL-UPDATE.md` | 内核方案调研与清单驱动更新 |
-| `UPDATE.md` / `UPDATE-DRILL.md` / `RUNTIME-UPDATE.md` | 三条更新管线与实战演练 |
+| `STARTUP-LEVERS.md` | ART/zstd/snapshot 实测；**§9 是本轮 zstd App 侧落地 + A/B 实测** |
+| `KERNEL-OPTIONS.md` / **`KERNEL-UPDATE.md`** | 内核方案 / **本轮 `--apply` 真机实测记录（含 App 侧接入）** |
+| `UPDATE.md` / `UPDATE-DRILL.md` / **`RUNTIME-UPDATE.md`** | 三条更新管线 / **App 内更新真机 e2e 记录** |
 | `NODE.md` / `NODE-UPDATE.md` | node 升级到 26.14.0 与成对更新 |
-| `CONTROL-INVENTORY.md` | 九域 860 个可包装导出点盘点 |
-| `PLUGIN-CONTROL.md`（如存在）/ `DATA-MEMBRANE.md` | 控制面：L2 数据膜 |
-| `SECCOMP-SHIM.md` | 控制面：L4 syscall 级阻断 |
-| `MODULE-HOOK.md` | L2 模块钩子 PoC |
-| `PERMISSIONS.md` | 权限层与 SDK 版本矩阵 |
-| `CONTAINER.md` | 容器模式（备选路径） |
-| `CLEANUP.md` | 单版本清理（prune） |
-| `KNOWN-LIMITS.md` | 已知边界与代价（**必读**） |
-| `AGENT-TEAM.md` | 子智能体实战手册（派活模板/成功率/35 个 agent 清单） |
+| `CONTROL-INVENTORY.md` / `DATA-MEMBRANE.md` / `SECCOMP-SHIM.md` / `MODULE-HOOK.md` | 控制面 |
+| `PERMISSIONS.md` / `CONTAINER.md` / `CLEANUP.md` | 权限层 / 容器模式 / 单版本清理 |
+| **`KNOWN-LIMITS.md`** | 已知边界与代价（**新增第 12 节：输入注入、服务端 cookie、部署形态、FRE、curl 事实**） |
+| `AGENT-TEAM.md` | 子智能体派活经验（成功率/模板/五条经验） |
 
 ---
 
-## 5. 三条更新管线（均已实测）
+## 5. 四条更新管线（现状，全部真机跑过）
 
 | 管线 | 命令 | 状态 |
 |---|---|---|
-| DSH 本体 | `scripts/update-vendor.sh --check / --to <ver>` | ✅ 370/370 sha512 校验、原子切换、失败回滚、自动 prune |
+| DSH 本体 | `scripts/update-vendor.sh --check / --to <ver>` | ✅（早些时候验证；上游最新就是 0.2.3-alpha.4） |
 | node | `scripts/update-node.sh --check / --switch / --rollback` | ✅ |
-| 内核 | `scripts/update-kernel.sh --check / --apply` | ⚠️ `--check` 可用，`--apply` 未真跑（305MB） |
-| App 内 runtime | `RuntimeUpdater.kt` + `runtime/manifest.json` | ⚠️ 设计为官方 npm 源 + 增量；**未端到端验证** |
+| 内核（Cromite） | `scripts/update-kernel.sh --check / --apply / --rollback` | ✅ `--apply` 本轮首次跑通（下载/校验/安装/复查 + 预置 FRE）；回滚未跑（无上一版） |
+| App 内 runtime | `UpdateActivity`（intent: `--es action check|apply`）+ `runtime/manifest.json` | ✅ 本轮端到端跑通（**载荷是合成版本 0.2.3-alpha.5**，上游无新版本） |
 
 启动检查：`server/start.js` 异步写 `update-check.json`（三线汇总 + 47 项自检），`DSH_UPDATE_CHECK=off` 可关。
 
@@ -115,15 +139,8 @@ L4 seccomp         → syscall 号级硬阻断（native/seccomp-shim，子进程
 L3 LD_PRELOAD      → 路径/地址级（PoC，未产品化）
 ```
 
-**两条维护性约束**（用户定调）：
-1. 审计**追加写**（`control/audit.jsonl`）
-2. **kill switch**：`rm control/policy.json` → 下一轮热更新即全放行
-
-**已知不可行**（官方明确禁止或内核限制）：
-- 改工具参数（`PreToolDecision` 注释 "Input rewriting is excluded"）
-- 改 loop 构建的 LLM 请求（deep-frozen）
-- **按路径字符串过滤 seccomp**（静态 BPF 不能解引用用户指针；本机 `seccomp(2)` 返回 ENOSYS）
-- eBPF（`unprivileged_bpf_disabled=2`）、FUSE mount（无 CAP_SYS_ADMIN）
+维护性约束：审计追加写（`control/audit.jsonl`）；kill switch = `rm control/policy.json`。
+已知不可行：改工具参数、改 loop 的 LLM 请求、按路径字符串过滤 seccomp、eBPF、FUSE mount。
 
 ---
 
@@ -131,34 +148,48 @@ L3 LD_PRELOAD      → 路径/地址级（PoC，未产品化）
 
 | 项 | 值 |
 |---|---|
-| 设备 | 云手机 SM-S711U1 / Android 10 / API 29 / arm64 |
-| 运行时 | Cortex Terminal（org.cortex.terminal v1.29.4.1）提供的 Ubuntu GLIBC 2.43 容器 |
-| 内核 | Linux 5.10.134 aarch64 |
-| node | `/opt/node26` = v26.14.0（glibc，容器内）；bionic node 在 `server/prebuilt/bionic-node/` |
-| root | 真 Android root 用 `tsu`；容器内 `su` 只是容器 root |
-| 构建 | **Gradle 不可用**（Cortex hook 破坏 glibc `remove()`）→ 手工 aapt2 + kotlinc + d8 + apksigner |
-| 已知坑 | `curl -o <路径>` 会被容器钩子吞（用 `>` 重定向）；`&` 起的进程随 bash 调用结束被杀 |
+| 设备 | 云手机 SM-S711U1 / Android 10 / API 29 / arm64；显示 720×1280（screencap 输出 1080×1920，1.5×） |
+| 运行时 | Cortex Terminal 容器（Ubuntu GLIBC 2.43）；容器与 device 同内核/同 CPU/同存储 |
+| root | 真 Android root 用 `tsu`；容器 `su` 只是容器 root |
+| **Magisk 放行 App** | `tsu -c 'magisk --sqlite "INSERT OR REPLACE INTO policies (uid,policy,until,logging,notification) VALUES (10102,2,0,1,1)"'`；不放行时 App 的 `su` 静默失败 |
+| **输入注入** | **不可用**：`input tap/swipe/keyevent` 退出码 0 但界面不变（对照 Settings 截图 md5 相同）→ 自动化只能用 intent |
+| **curl** | `/system/bin/curl`（Android bionic 7.64.1）：`-o` 写容器路径（/tmp、/home）**rc=23**；写 `/data/local/tmp` 正常。脚本一律用 `>` 重定向 |
+| 网络 | `raw.githubusercontent.com` 不可达；GitHub release 直连超时；可用镜像 `ghfast.top` ≈0.85–1.4 MB/s（`gh-proxy.com` 仅 ~90 KB/s） |
+| 构建 | Gradle 不可用（Cortex hook 破坏 glibc `remove()`）→ `bash scripts/manual-build.sh`（约 45–60s） |
+| 端口 | 7070=dsh、8080=反代、3080=**当前会话 DSH（不能杀）**、18080=本地测试清单源 |
+| 磁盘 | `/data` 约 19GB 可用；runtime 1.01GB；更新期需要约 1.5GB 临时空间 |
 
 ---
 
 ## 8. 已知问题 / 下一步
 
 ### P0（影响可用性）
-1. **App 内更新未端到端**：`RuntimeUpdater.kt` 设计为官方 npm 源 + 增量，但从未在设备上跑通（清单是 schema 2 源描述）。
-2. **内核 `--apply` 未实测**（305MB 下载 + pm install）。
+
+1. **「真实上游升级」未验证**：上游最新就是 0.2.3-alpha.4（= 设备版本），App 内更新只验证了
+   **合成版本 0.2.3-alpha.5**（内容相同、version +1）。通道、校验、切换、重启、回滚逻辑都真跑过，
+   但真实版本跨度的兼容性只能等上游发新版。
+2. **App 内更新的载荷格式是 gzip**（`RuntimeUpdater` 用内置 `GZIPInputStream`），
+   首启资产已经是 zstd；两条通道格式不统一，未做（见 `RUNTIME-UPDATE.md` §8）。
+3. **内核回滚未跑**：第一次 `--apply` 没有 `previous.apk`，`--rollback` 正确拒绝。
+   要验证回滚，需要先跑第二次 `--apply` 产生上一版。
 
 ### P1（体验）
-3. **zstd 未在 App 侧启用**：打包侧已有 `--zstd -9`（体积 −21%），但 Java 侧纯 Java zstd 无提速，native 需编 Android `.so`。
-4. **首启 6s**：gzip inflate 是硬下界，换 zstd 预计到 4.7–5.5s（估算未 A/B）。
-5. **图标**：当前矢量图（`res/drawable/ic_launcher.xml`）；AI 生图任务（Stable Horde）曾排队未取用。
+
+4. **浏览器 UI 交互未验证**：本机不接受合成输入，只能截图证明渲染；真人操作正常。
+5. **嵌入的 Cromite 带完整浏览器 UI（地址栏）**，没有隐藏/全屏开关。
+6. **图标**：仍是矢量图（`res/drawable/ic_launcher.xml`）；AI 生图任务（Stable Horde）未取用。
 
 ### P2（能力）
-6. **seccomp 按路径**：需 `SECCOMP_RET_USER_NOTIF` + supervisor，本机内核 `seccomp(2)` ENOSYS → 换设备才可能。
-7. **真实模型往返下的控制面**：第二实例无 API key，只验证到 `MISSING_CREDENTIAL`。
+
+7. **seccomp 按路径**：需 `SECCOMP_RET_USER_NOTIF` + supervisor；本机 `seccomp(2)` ENOSYS。
+8. **反代没有独立鉴权**：现在同机任意进程 GET 8080 就拿到已认证 UI（比旧文档更弱，见 KNOWN-LIMITS 12.2）。
+   缓解方向：App 私有 header/文件凭证、只接受内嵌 Chromium 的请求 —— 都未实现。
+9. **真实模型往返下的控制面**：第二实例无 API key，只验证到 `MISSING_CREDENTIAL`。
 
 ### 上游阻断（非我们能解）
-8. **`node-addon-require-builtin` 无 android-arm64 官方构建** —— 我们已自编（`docs/ANDROID-ADDON-BUILD.md`），但每次 DSH 升级若该包结构变化需重编。
-9. **`seccomp(2)` ENOSYS**：本机内核缺该 syscall。
+
+10. `node-addon-require-builtin` 无 android-arm64 官方构建（我们已自编，DSH 升级需重编）。
+11. `seccomp(2)` ENOSYS。
 
 ---
 
@@ -177,19 +208,36 @@ bash scripts/fetch-bionic-node.sh
 # 4. （可选）重编 android-arm64 原生扩展
 bash scripts/build-android-addon.sh /tmp/narb-src 26.14.0
 
-# 5. 打 runtime + APK
-bash scripts/pack-runtime.sh --with-node server/prebuilt/bionic-node/bin/node
-bash scripts/manual-build.sh
+# 5. 打 runtime + APK（先用 zstd；原生 zstd 库已在 app/src/main/jniLibs）
+bash scripts/pack-runtime.sh --zstd --zstd-level 9     # → assets/runtime.tar.zst（约 249MB）
+bash scripts/manual-build.sh                            # → /home/sfghhb/apkbuild/com.dshago.apk（约 262MB）
 
-# 6. 安装（注意先 cp 到 /data/local/tmp）
+# 6. 安装（先 cp 到 /data/local/tmp）并首次启动
 tsu -c 'cp /home/sfghhb/apkbuild/com.dshago.apk /data/local/tmp/a.apk && pm install -r --user 0 /data/local/tmp/a.apk'
 tsu -c 'am start -W -n com.dshago/.InitActivity'
+
+# 7. （可选）装内核 Cromite（305–324MB）
+bash scripts/update-kernel.sh --apply --url 'https://ghfast.top/https://github.com/uazo/cromite/releases/download/v153.0.8010.37-.../arm64_ChromePublic.apk'
+#   安装后脚本会自动预置「跳过首次运行」prefs；App 下次启动走 ActivityView 嵌入内核
+
+# 8. （可选）App 内更新端到端（本地合成载荷）
+bash scripts/make-test-runtime.sh --build --manifest --serve
+bash scripts/e2e-runtime-update.sh install
+bash scripts/e2e-runtime-update.sh check
+bash scripts/e2e-runtime-update.sh apply
+
+# 9. （可选）zstd 首启 A/B
+LABEL=gzip bash scripts/zstd-ab.sh 3
+LABEL=zstd bash scripts/zstd-ab.sh 3
 ```
 
 ---
 
 ## 10. 给接手者的三条建议
 
-1. **先读 `KNOWN-LIMITS.md`** —— 那里记录了所有代价与不可能项，避免重复踩坑。
-2. **改 Kotlin 前先跑 `bash scripts/manual-build.sh`** —— Gradle 不可用，手工链是唯一验证途径。
-3. **测试用独立 DSH_HOME + 不同端口** —— 不要 kill 正在用的实例（它可能就是别人的会话）。
+1. **先读 `KNOWN-LIMITS.md` 第 12 节** —— 今天新增的边界（输入注入不可用、服务端 cookie 让 8080
+   变成已认证通道、node 部署形态、FRE 预置、curl 是 bionic 版）会直接决定你怎么测。
+2. **改 Kotlin 后必须 `bash scripts/manual-build.sh`** —— Gradle 不可用；手工链是唯一验证途径。
+   构建目录用独立的 `BUILD_DIR`，不要覆盖别人正在用的 APK。
+3. **测试用独立 DSH_HOME + 不同端口；绝对不要 kill 3080**（那是当前会话）。
+   App 自己的 8080 实例在被测时可以被重启（更新/清数据都属于被测行为），但测完要让它恢复 200。

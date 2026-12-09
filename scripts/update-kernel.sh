@@ -307,6 +307,54 @@ install_apk() {
   return 0
 }
 
+# 预置「跳过首次运行」的浏览器 prefs。
+#
+# 为什么必须做：Cromite/Chromium 首次启动会进 FirstRunActivity（「Welcome to …」）；
+# 本工程的目标机（云手机）不接受合成输入（input tap/swipe 退出码 0 但界面不变），
+# 没法自动点掉。实测在 app_chrome / shared_prefs 全清的空状态下，先写
+#   shared_prefs/<pkg>_preferences.xml  +  <boolean name="first_run_flow" value="true"/>
+#   shared_prefs/ChromePrefs.xml         +  同上
+# 再启动，直接进 chrome.Main（不再出现 FRE）。
+seed_browser_first_run() {
+  local pkg="$1" helper out
+  helper="$CACHE_DIR/seed-browser-first-run.sh"
+  cat > "$helper" <<'EOS'
+#!/system/bin/sh
+# 由 update-kernel.sh 生成：给浏览器内核预置「跳过首次运行」的 SharedPreferences。
+set -u
+pkg="$1"
+data="/data/data/$pkg"
+prefs="$data/shared_prefs"
+command -v am >/dev/null 2>&1 && am force-stop "$pkg" 2>/dev/null
+mkdir -p "$prefs" 2>/dev/null || exit 2
+for f in "$prefs/${pkg}_preferences.xml" "$prefs/ChromePrefs.xml"; do
+  if [ -f "$f" ]; then
+    grep -q first_run_flow "$f" 2>/dev/null || \
+      sed -i 's#</map>#<boolean name="first_run_flow" value="true" /></map>#' "$f" 2>/dev/null
+  else
+    printf '%s\n' '<?xml version="1.0" encoding="utf-8" standalone="yes" ?>' \
+      '<map>' '    <boolean name="first_run_flow" value="true" />' '</map>' > "$f" || exit 3
+  fi
+done
+chown -R "$(stat -c %u "$data")":"$(stat -c %g "$data")" "$prefs" 2>/dev/null
+chmod 600 "$prefs/${pkg}_preferences.xml" "$prefs/ChromePrefs.xml" 2>/dev/null
+n1="$(grep -c first_run_flow "$prefs/${pkg}_preferences.xml" 2>/dev/null || echo 0)"
+n2="$(grep -c first_run_flow "$prefs/ChromePrefs.xml" 2>/dev/null || echo 0)"
+echo "$n1 $n2"
+[ "${n1:-0}" -ge 1 ] && [ "${n2:-0}" -ge 1 ]
+EOS
+  chmod 755 "$helper"
+  out="$("$ROOT_CMD" -c "sh '$helper' '$pkg'" 2>&1)"
+  local rc=$?
+  printf '%s\n' "$out" | sed 's/^/  [seed] /'
+  if [ "$rc" -eq 0 ]; then
+    log "已预置跳过首次运行：$pkg（first_run_flow 计数：$out）"
+    return 0
+  fi
+  warn "预置首次运行状态失败（$pkg，rc=$rc）——App 首次打开内核时仍会自己再试一次（需 root）"
+  return 1
+}
+
 # 安装前确认 Android 侧的 pm 能读到该文件（容器 /tmp、/home 不行）
 preflight_pm_readable() {
   local apk="$1" out
@@ -416,6 +464,9 @@ cmd_apply() {
   fi
 
   install_apk "$apk" "" || fail "安装失败：pm install 未成功（常见原因：与已装同名包签名不一致；换内核需先卸载旧包，见 docs/KERNEL-UPDATE.md）"
+
+  # 预置「跳过首次运行」：不预置的话，嵌入式浏览器会停在 Welcome 页且本机无法自动点击。
+  seed_browser_first_run "$PKG" || true
 
   # 复查
   line="$(installed_version)"

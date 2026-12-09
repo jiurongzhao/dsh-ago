@@ -38,7 +38,7 @@ typealias RuntimeProgress = (stage: String, percent: Int) -> Unit
  *
  * 与首启解压（assets/runtime.tar.gz → filesDir/runtime）的关系：
  *   - 首启是「内置版本落盘」，本类是「从远端清单拉一个新版本落盘并切换」；
- *   - 两者写同一批目标（filesDir/runtime、/data/local/tmp/dsh-ago），因此必须互斥（见 [LOCK] / [withSharedLock]）。
+ *   - 两者都写 filesDir 下的 runtime，因此必须互斥（见 [LOCK] / [withSharedLock]）。
  *
  * 清单驱动流程（check → apply）：
  *   1. check()：GET 远端 runtime/manifest.json（5s 超时），与本地 `filesDir/runtime.version` 比对；
@@ -46,20 +46,22 @@ typealias RuntimeProgress = (stage: String, percent: Int) -> Unit
  *      磁盘预检（压缩包 ×3 余量）→ 下载 tar.gz（Range 断点续传，分片落在 runtime-download/&lt;name&gt;.part）
  *      → 校验 size + sha256 → 用 TarGzExtractor 解压到 `filesDir/runtime-<ver>/`
  *      → 校验关键文件（node / server/start.js / vendor-current/.../lib/bin.js）
+ *      → 把当前 runtime 下的用户状态 `.dsh`（登录/配置）复制到新版本目录
  *      → 原子切换 `filesDir/runtime`（优先软链 rename(2)，退化两次 rename + journal）
- *      → 同步到 /data/local/tmp/dsh-ago（root 可执行目录）+ 重启 node
+ *      → 直接从私有新 runtime 重启 node（不复制 1GB 到 /data/local/tmp，见 [RootNodeLauncher.restartFromRuntimeDir]）
  *      → 健康检查 GET http://127.0.0.1:8080/（10s）→ 失败自动切回上一版并重启。
  *
  * 安全与风险（必须知道）：
  *   - runtime 里的 node 以 root 运行（见 FirstRunInitializer），所以清单 sha256 是唯一的供应链防线：
  *     清单缺 sha256、或校验不通过，一律中止，不做「先装上再说」。
- *   - 无 root 时无法重启服务、也写不进 /data/local/tmp 与 /sdcard：此时只切换私有目录并明确报「需在容器终端重启」。
+ *   - 当前部署形态下 node 是 App uid 子进程（从 filesDir/runtime 直接 exec），重启不需要 root：
+ *     停旧进程用 pid 文件 + /proc 校验，起新进程用 ProcessBuilder。
  *
  * 已知限制（本次未验证项，详见 docs/RUNTIME-UPDATE.md）：
  *   - [TarGzExtractor] 的公开入口只接受 assets 路径 `extract(ctx, assetPath, targetDir, cb)`，
  *     解不了磁盘上的下载文件；[extractTarball] 先用反射找「File/InputStream 版重载」（有就直接复用，
  *     目前没有），没有就走本文件内置的 [extractTarGzFile]（语义与它对齐，已用真实产物与 `tar -xzf` 逐字节比对）。
- *   - 真机端到端（下载 330MB → 切换 → 重启 → 回滚）未在设备上跑过；本文所有路径/命令与首启实现保持一致。
+ *   - 真机端到端（下载 → 切换 → .dsh 迁移 → 重启 → 回滚）由发布流程在设备上验证；路径与首启实现保持一致。
  */
 object RuntimeUpdater {
 
@@ -87,15 +89,18 @@ object RuntimeUpdater {
     /** 退化切换（两次 rename）用的日志文件，用于崩溃后恢复。 */
     const val SWITCH_JOURNAL = ".runtime.switch"
 
-    /** root 可执行目录与容器可读目录（与 FirstRunInitializer 的常量保持一致）。 */
+    /**
+     * 历史 root 可执行目录 / 容器共享目录（与 FirstRunInitializer 的常量保持一致）。
+     *
+     * 注意：应用内更新已不再往这两个目录复制 runtime —— 约 1.1GB 的 `cp -a` 实测 64.8s，
+     * 必然被 su 的 15s 超时打断；新版本直接从 filesDir 私有 runtime 重启（见
+     * [RootNodeLauncher.restartFromRuntimeDir]）。
+     */
     const val ROOT_DIR = "/data/local/tmp/dsh-ago"
     const val SDCARD_DIR = "/sdcard/dsh-ago"
 
     /** 反代健康检查地址（server/start.js 的 8080）。 */
     const val HEALTH_URL = "http://127.0.0.1:8080/"
-
-    /** runtime 顶层条目（与 scripts/pack-runtime.sh、scripts/release-runtime.sh 的产物一致）。 */
-    private val ENTRIES = arrayOf("bin", "lib", "etc", "server", "vendor-current", "container-bootstrap.sh", "scripts")
 
     /** 清单 URL 的 SharedPreferences 键 / 默认值（REPLACE_ME 需替换成自己的仓库，见 docs/RUNTIME-UPDATE.md）。 */
     const val MANIFEST_URL_KEY = "runtime.manifest.url"
@@ -117,9 +122,6 @@ object RuntimeUpdater {
     /** 健康检查：10s 超时、500ms 轮询。 */
     private const val HEALTH_TIMEOUT_MS = 10_000L
     private const val HEALTH_POLL_MS = 500L
-
-    /** 停服务等待上限。 */
-    private const val STOP_TIMEOUT_MS = 8_000L
 
     private const val BUF_SIZE = 256 * 1024
 
@@ -516,10 +518,15 @@ object RuntimeUpdater {
             return ApplyResult(false, null, false, false, "关键文件校验失败：${t.message}")
         }
 
-        // ⑥ 切换 + 重启 + 健康检查（失败回滚）
+        // ⑥ 切换前先带上用户状态：DSH 的登录态/配置就在 <runtime>/.dsh（运行中 node 的 DSH_HOME）。
+        // 每次更新都解压出全新的 runtime-<ver>/（里面没有 .dsh），不复制过去 = 更新后登录态全丢。
+        // 失败只记日志：状态丢了比「更新失败」可接受。
+        val stateSrc = activeRuntimeDir(ctx)
+        carryOverDshState(stateSrc, target)
+
+        // ⑦ 切换 + 重启 + 健康检查（失败回滚）
         val prevVersion = current
-        val serviceWasUp = isServiceUp() || nodeRunning()
-        val hasRoot = RootBootstrap.su("id")
+        val serviceWasUp = isServiceUp() || nodeRunning(ctx)
 
         onProgress("正在切换运行环境…", 88)
         val previous: File?
@@ -539,50 +546,33 @@ object RuntimeUpdater {
             return ApplyResult(false, m.version, false, false, "切换后 runtime 目录不可用（软链悬空？）")
         }
 
-        // 无 root：写不进 /data/local/tmp 与 /sdcard，只能提示容器侧重启
-        if (!hasRoot) {
-            onProgress("无 root：已切换到 runtime-${m.version}，等待容器侧重启服务", 96)
-            val shared = syncToSdcardDirect(activeDir)
-            if (shared) pruneOldVersions(ctx, keepPrevious = false)
-            return ApplyResult(
-                ok = shared,
-                version = m.version,
-                rolledBack = false,
-                restartNeeded = true,
-                error = if (shared) null else "无 root：无法同步到运行目录/共享目录，请在容器终端手动重启服务（新版本已落在 ${activeDir.name}）",
-            )
-        }
-
-        // ⑦ 同步到可执行目录 + 重启 node + 健康检查
-        onProgress("正在同步到运行目录（1GB+，需要一会儿）…", 90)
-        val synced = syncToRoot(activeDir, onProgress)
-        if (!synced) {
-            // 同步失败不动运行中的服务；新版本已就位，等下次同步
-            return ApplyResult(false, m.version, false, true, "已切换到 runtime-${m.version}，但同步到 $ROOT_DIR 失败；服务未重启（仍是旧版本）")
-        }
         if (!serviceWasUp) {
-            // 服务本来就没在跑：同步已完成，不做「重启 + 健康检查 + 回滚」——
+            // 服务本来就没在跑：不做「重启 + 健康检查 + 回滚」——
             // 否则会把一个没问题的版本误判成坏版本回滚掉。下次启动自然生效。
             pruneOldVersions(ctx, keepPrevious = false)
             onProgress("更新完成：runtime-${m.version}（服务当前未运行，下次启动生效）", 100)
             return ApplyResult(true, m.version, false, false, null)
         }
-        stopNode()
+
+        // ⑧ 重启 node：直接 exec 私有目录（filesDir/runtime）里的新 runtime。
+        // 不再走「cp -a 约 1.1GB → /data/local/tmp」：实测 64.8s，必然被 su 的 15s 超时打断，
+        // 旧实现因此把每次更新都判成「同步失败，服务未重启」。私有目录本身就是可执行目录。
         onProgress("正在重启服务…", 94)
-        startNode()
+        val dispatched = RootNodeLauncher.restartFromRuntimeDir(ctx, activeDir)
         onProgress("正在等待服务就绪（10s）…", 96)
-        if (waitHealthy(HEALTH_TIMEOUT_MS)) {
+        if (dispatched && waitHealthy(HEALTH_TIMEOUT_MS)) {
             onProgress("更新完成：runtime-${m.version} 已就绪", 100)
             val removed = pruneOldVersions(ctx, keepPrevious = false)
             log("健康检查通过；清理旧版本：${removed.joinToString(",").ifBlank { "无" }}")
             return ApplyResult(true, m.version, false, false, null)
         }
+        if (!dispatched) log("新 node 启动命令未下发成功，进入回滚")
 
-        // ⑧ 健康检查失败 → 切回上一版并重启
+        // ⑨ 健康检查失败 → 切回上一版并重启（回滚不反向复制 .dsh：上一版目录里的 .dsh 还在）
         log("健康检查失败，准备回滚到 ${previous?.name ?: "（无上一版）"}")
         onProgress("新版本未就绪，正在回滚…", 97)
         if (previous == null) {
-            return ApplyResult(false, m.version, false, true, "新版本健康检查失败，且没有可回滚的上一版；请手动检查 $ROOT_DIR/logs/server.log")
+            return ApplyResult(false, m.version, false, true, "新版本健康检查失败，且没有可回滚的上一版；请检查 App 日志 ${File(ctx.filesDir, "dsh.log").absolutePath}")
         }
         return try {
             switchActive(ctx, previous)
@@ -594,9 +584,7 @@ object RuntimeUpdater {
             deleteTree(File(ctx.filesDir, PREVIOUS_FILE))
             val restored = activeRuntimeDir(ctx)
             if (restored != null) {
-                syncToRoot(restored, { _, _ -> })
-                stopNode()
-                startNode()
+                RootNodeLauncher.restartFromRuntimeDir(ctx, restored)
             }
             val back = waitHealthy(HEALTH_TIMEOUT_MS)
             log("回滚完成：restored=${restored?.name} healthy=$back")
@@ -1257,7 +1245,14 @@ object RuntimeUpdater {
         0
     }
 
-    private fun nodeRunning(): Boolean = RootBootstrap.suOut("pgrep -f 'start.js'").isNotBlank()
+    /**
+     * 是否有 node 在跑。
+     *
+     * 绝不能用 `pgrep -f 'start.js'`：经 `su -c` 执行时 su/sh 包装进程自身的 cmdline 就含
+     * "start.js"，pgrep 会匹配到自己 → 永远「在跑」。改为 pid 文件 + /proc/<pid>/cmdline 校验
+     * （须同时含 "node" 与 "start.js"），实现在 [RootNodeLauncher.isNodeRunning]。
+     */
+    private fun nodeRunning(ctx: Context): Boolean = RootNodeLauncher.isNodeRunning(ctx)
 
     /**
      * 健康检查：轮询 8080 直到 2xx/3xx 或超时。
@@ -1272,99 +1267,42 @@ object RuntimeUpdater {
         return false
     }
 
-    /** 停 node（pkill + pid 文件），最多等 8s，必要时 -9。 */
-    private fun stopNode(): Boolean {
-        RootBootstrap.su("pkill -f 'start.js' 2>/dev/null")
-        RootBootstrap.su("kill \$(cat $ROOT_DIR/dsh.pid 2>/dev/null) 2>/dev/null")
-        val deadline = System.currentTimeMillis() + STOP_TIMEOUT_MS
-        while (System.currentTimeMillis() < deadline) {
-            if (!nodeRunning() && !isServiceUp()) return true
-            Thread.sleep(300L)
-        }
-        RootBootstrap.su("pkill -9 -f 'start.js' 2>/dev/null")
-        Thread.sleep(500L)
-        val stopped = !nodeRunning() && !isServiceUp()
-        if (!stopped) log("停 node 超时（可能被系统保护），继续尝试启动新版本")
-        return stopped
-    }
-
-    /** 启动 node（命令与 FirstRunInitializer 保持一致：--port 7070 --proxy-port 8080 --term-port 8081）。 */
-    private fun startNode(): Boolean {
-        RootBootstrap.su("mkdir -p $ROOT_DIR/logs")
-        val cmd = "cd $ROOT_DIR && " +
-            "DSH_HOME=$ROOT_DIR/.dsh " +
-            "nohup ./bin/node server/start.js --port 7070 --proxy-port 8080 --term-port 8081 " +
-            ">> $ROOT_DIR/logs/server.log 2>&1 & echo \$! > $ROOT_DIR/dsh.pid"
-        val ok = RootBootstrap.su(cmd)
-        log("启动命令下发：ok=$ok")
-        return ok
-    }
-
     /**
-     * 把新版 runtime 同步到 /data/local/tmp/dsh-ago（root 可执行目录）。
-     * 逐条目 `rm -rf` + `cp -a`，避免旧版本残留文件混进新版本。
+     * 把当前 runtime 下的用户状态目录 `.dsh` 复制到新版本目录 `target/.dsh`。
+     *
+     * 背景：DSH 的登录态/配置/会话就在 `<runtime>/.dsh`（运行中 node 的 DSH_HOME 指到这里），
+     * 而 apply 每次解压出全新的 `runtime-<ver>/`，里面没有 `.dsh` → 不带过去就等于更新后丢登录。
+     * 只复制 `.dsh`；`tmp/`、`update-check.json` 等不需要。任何异常只记日志，绝不让 apply 失败。
+     * 回滚不需要反向复制：上一版目录里的 `.dsh` 原样还在，切回去即恢复。
      */
-    private fun syncToRoot(srcDir: File, onProgress: RuntimeProgress): Boolean {
-        if (!RootBootstrap.su("id")) {
-            log("无 root，跳过 $ROOT_DIR 同步")
-            return false
+    private fun carryOverDshState(srcRuntime: File?, target: File) {
+        if (srcRuntime == null) {
+            log("没有当前 runtime 目录，跳过 .dsh 用户状态迁移")
+            return
         }
-        RootBootstrap.su("mkdir -p $ROOT_DIR")
-        var ok = true
-        var done = 0
-        for (entry in ENTRIES) {
-            val src = File(srcDir, entry)
-            if (!Files.exists(src.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-                log("源缺条目 $entry，跳过")
-                continue
-            }
-            RootBootstrap.su("rm -rf '$ROOT_DIR/$entry'")
-            val copied = RootBootstrap.su("cp -a '${src.absolutePath}' '$ROOT_DIR/' 2>/dev/null")
-            if (!copied) {
-                ok = false
-                log("复制 $entry 到 $ROOT_DIR 失败")
-            }
-            done++
-            onProgress("正在同步到运行目录（$done/${ENTRIES.size}：$entry）", 90 + done * 3 / ENTRIES.size)
+        val src = File(srcRuntime, ".dsh")
+        if (!src.isDirectory) {
+            log("当前 runtime 没有 .dsh 目录，跳过用户状态迁移")
+            return
         }
-        RootBootstrap.su("chmod 755 $ROOT_DIR/bin/node $ROOT_DIR/node 2>/dev/null")
-        RootBootstrap.su("find $ROOT_DIR -name '*.node' -exec chmod 755 {} \\; 2>/dev/null")
-        // /sdcard 只在原本就存在时才同步（root-only 设备不必建）
-        if (RootBootstrap.suOut("test -d $SDCARD_DIR && echo ok").isNotBlank()) {
-            for (entry in ENTRIES) {
-                val src = File(srcDir, entry)
-                if (!Files.exists(src.toPath(), LinkOption.NOFOLLOW_LINKS)) continue
-                RootBootstrap.su("rm -rf '$SDCARD_DIR/$entry'")
-                RootBootstrap.su("cp -a '${src.absolutePath}' '$SDCARD_DIR/' 2>/dev/null")
-            }
-            log("已同步到 $SDCARD_DIR")
+        val dst = File(target, ".dsh")
+        val srcPath = runCatching { src.canonicalPath }.getOrNull()
+        val dstPath = runCatching { dst.canonicalPath }.getOrNull()
+        if (srcPath != null && srcPath == dstPath) {
+            log("新旧 runtime 是同一目录，无需迁移 .dsh")
+            return
         }
-        return ok
+        try {
+            // 全新解压的 target 正常情况下没有 .dsh；先删是防「解压包自带旧状态」
+            deleteTree(dst)
+            copyTree(src, dst)
+            log("已迁移用户状态：${src.absolutePath} → ${dst.absolutePath}")
+        } catch (t: Throwable) {
+            log("迁移 .dsh 用户状态失败（更新继续，可能丢登录态）：${t.message}")
+        }
     }
 
-    /** 无 root 时尝试直接写 /sdcard/dsh-ago（依赖全文件访问权限），失败返回 false。 */
-    private fun syncToSdcardDirect(srcDir: File): Boolean = try {
-        val dst = File(SDCARD_DIR)
-        if (!dst.isDirectory && !dst.mkdirs()) {
-            log("无 root 且无法创建 $SDCARD_DIR，跳过")
-            false
-        } else {
-            for (entry in ENTRIES) {
-                val src = File(srcDir, entry)
-                if (!Files.exists(src.toPath(), LinkOption.NOFOLLOW_LINKS)) continue
-                val out = File(dst, entry)
-                deleteTree(out)
-                copyTree(src, out)
-            }
-            log("已直接同步到 $SDCARD_DIR（无 root 路径）")
-            true
-        }
-    } catch (t: Throwable) {
-        log("无 root 直写 $SDCARD_DIR 失败：${t.message}")
-        false
-    }
-
-    /** 递归复制（保留软链），供无 root 的 /sdcard 兜底使用。 */
+    /** 递归复制（保留软链与文件属性）；单个文件失败只记日志，不中断整体复制。 */
     private fun copyTree(src: File, dst: File) {
         if (Files.isSymbolicLink(src.toPath())) {
             dst.parentFile?.mkdirs()
@@ -1384,7 +1322,21 @@ object RuntimeUpdater {
             return
         }
         dst.parentFile?.mkdirs()
-        Files.copy(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        runCatching {
+            // COPY_ATTRIBUTES 保留权限/时间戳（同一 uid 下直接 Files.copy 即可）；
+            // 个别 fs 不支持属性复制时退化为纯内容复制。
+            try {
+                Files.copy(
+                    src.toPath(), dst.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES,
+                )
+            } catch (t: Throwable) {
+                Files.copy(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        }.onFailure {
+            // .dsh 里可能有 socket/正在写的文件：跳过单个条目，别让整个状态迁移失败
+            log("复制 ${src.absolutePath} 失败（跳过）：${it.message}")
+        }
     }
 
     // ---------------------------------------------------------------- 清理 / 展示

@@ -13,10 +13,19 @@ import java.util.concurrent.TimeUnit
  */
 object RootBootstrap {
 
+    /** 默认 su 超时（毫秒），与原语义一致：15s 强制返回 false。 */
+    private const val DEFAULT_SU_TIMEOUT_MS = 15_000L
+
     /** 执行 su 命令，返回是否成功（退出码 0）。超时 15s 强制返回 false。 */
-    fun su(cmd: String): Boolean = runCatching {
+    fun su(cmd: String): Boolean = su(cmd, DEFAULT_SU_TIMEOUT_MS)
+
+    /**
+     * 同上，但可指定超时（毫秒）。默认 15s 不变，只在单条命令明确更慢时显式放宽
+     * （例如大文件操作、等 root 授权弹窗确认），不改动其它调用方的既有语义。
+     */
+    fun su(cmd: String, timeoutMs: Long): Boolean = runCatching {
         val p = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
-        if (!p.waitFor(15, TimeUnit.SECONDS)) { p.destroy(); return false }
+        if (!p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) { p.destroy(); return false }
         p.exitValue() == 0
     }.getOrDefault(false)
 

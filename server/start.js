@@ -6,10 +6,14 @@
  * 本服务不做任何前端注入：终端能力全部来自 dsh 官方内置插件
  * （dsh-terminal / dsh-terminal-panel / dsh-client-ui-sidebar-terminal /
  * dsh-tool-terminal / dsh-api-terminal-controller，在 dsh-web-app 的
- * cordis.patch.yml 中默认启用）。我们只负责三件事：
+ * cordis.patch.yml 中默认启用）。我们只负责四件事：
  *   1. dsh 子进程管理；
- *   2. 捕获 dsh 打印的鉴权 token 并按需补到反代请求上；
- *   3. 反向代理转发（含 WebSocket 升级，官方终端面板走这条链路）。
+ *   2. 捕获 dsh 打印的鉴权 token，用它做一次内部握手、由反代在服务端持有 dsh 会话 cookie
+ *      （浏览器不存 cookie 也能用：剥掉浏览器带来的 dsh-auth-*，换成服务端持有的那一个）；
+ *   3. 反向代理转发（含 WebSocket 升级，官方终端面板走这条链路）；
+ *   4. 上游 401/303 时内部刷新 cookie 并重试一次，绝不把自跳转透给浏览器。
+ * 采用这个设计的原因：Cromite 等 Android 浏览器默认不落 cookie，旧实现里
+ * 「303 + Set-Cookie + Location: ./」的自跳转会让它们 ERR_TOO_MANY_REDIRECTS。
  */
 'use strict';
 
@@ -376,15 +380,229 @@ dshChild.on('exit', (code, signal) => {
   }
 });
 
+// ------------------------------------------------- 服务端持有的 dsh 会话 cookie（浏览器无需 cookie）
+// dsh web 的首页鉴权流程：URL 带 token → 303 + Set-Cookie + Location: ./ → 浏览器带 cookie
+// 再访问才是 200。Cromite 这类浏览器默认不存 cookie，会死在 303 自跳转上；所以反代替浏览器
+// 完成这次交换：token 就绪后做一次内部握手 GET /?token=...，抓住 dsh-auth-* 存到进程里；
+// 之后每个请求（含 WebSocket 升级）都剥掉浏览器带来的 dsh-auth-*、换上服务端 cookie 再转发。
+// 上游若回 401/303（cookie 过期、secret 轮换、回退模式补 token 后要换 cookie），内部刷新并
+// 重试一次原请求，不把自跳转透给浏览器。日志只打印状态，永不打印 token / cookie。
+const SESSION_COOKIE_PREFIX = 'dsh-auth-';
+// dsh 的 cookie 名是 `dsh-auth-` + base64url(sha256(authority))，authority 来自 Host 头
+// （HTTP 下是 host:port）。所以握手和转发都必须用浏览器看到的那个 authority，cookie 才对得上。
+const PROXY_AUTHORITY = `127.0.0.1:${PROXY_PORT}`;
+const HANDSHAKE_TIMEOUT = 5000;
+// 只透传端到端头；逐跳头必须自己重建（HTTP 转发、WS 升级两套头不能混用）。
+const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
+  'proxy-connection', 'te', 'trailer', 'trailers', 'transfer-encoding', 'upgrade']);
+// 浏览器主动断开（导航被取消、刷新、页面关闭）时上游请求会报这些错误，属正常现象，不打日志。
+const CLIENT_ABORT_CODES = new Set(['ECONNRESET', 'EPIPE', 'ECONNABORTED', 'ERR_STREAM_DESTROYED']);
+
+let sessionCookie = null; // `dsh-auth-<43 位>=<value>`；null 表示还没拿到（或回退模式）
+let sessionAttempt = null; // 进行中的握手 Promise：并发请求共用，不重复握手
+let sessionRetryAt = 0; // 握手失败后的冷却截止时间，避免每个请求都去撞一次
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** 从 Set-Cookie 里取 dsh 刚下发的会话 cookie（换 cookie 时只有主 cookie 带非空值）。 */
+function extractSessionCookie(setCookie) {
+  const lines = Array.isArray(setCookie) ? setCookie : setCookie ? [setCookie] : [];
+  for (const line of lines) {
+    const m = new RegExp(`^\\s*(${SESSION_COOKIE_PREFIX}[A-Za-z0-9_-]+)=([^;]*)`).exec(String(line));
+    if (m && m[2]) return `${m[1]}=${m[2]}`;
+  }
+  return null;
+}
+
+/** 单次内部握手：Host 用浏览器侧 authority 换 cookie；返回 null 表示网络层失败（可重试）。 */
+function handshakeOnce() {
+  return new Promise((resolve) => {
+    let settled = false;
+    const settle = (value) => { if (!settled) { settled = true; resolve(value); } };
+    const request = http.request({
+      host: HOST,
+      port: DSH_PORT,
+      method: 'GET',
+      path: `/?token=${encodeURIComponent(upstreamToken)}`,
+      headers: { host: PROXY_AUTHORITY, accept: 'text/html,application/xhtml+xml', connection: 'close' },
+      timeout: HANDSHAKE_TIMEOUT,
+    }, (response) => {
+      const cookie = extractSessionCookie(response.headers['set-cookie']);
+      response.resume(); // 303 无 body，也要排空
+      settle({ cookie, status: response.statusCode });
+    });
+    request.on('timeout', () => request.destroy(new Error('handshake timeout')));
+    request.on('error', () => settle(null));
+    request.end();
+  });
+}
+
+/** 内部握手并保存 cookie；失败返回 false（调用方回退为旧的「按需补 token」逻辑）。 */
+async function negotiateSessionCookie() {
+  if (!upstreamToken) return false;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const result = await handshakeOnce();
+    if (result === null) { await sleep(400); continue; } // dsh 监听建立中的竞态：重试
+    if (result.cookie) {
+      sessionCookie = result.cookie;
+      console.log('[start] 已由反代持有 dsh 会话 cookie（浏览器无需 cookie）');
+      return true;
+    }
+    break; // 上游有响应但没有下发 cookie：重试无意义
+  }
+  sessionRetryAt = Date.now() + 30000;
+  console.warn('[start] 服务端会话 cookie 握手失败，回退为浏览器补 token 模式');
+  return false;
+}
+
+/** 拿到（或强制刷新）服务端 cookie。force 用于上游明确说 cookie 失效时。 */
+function ensureSessionCookie(force = false) {
+  if (sessionCookie) return Promise.resolve(true);
+  if (sessionAttempt) return sessionAttempt;
+  if (!force && Date.now() < sessionRetryAt) return Promise.resolve(false);
+  const attempt = negotiateSessionCookie().catch(() => false);
+  attempt.finally(() => { if (sessionAttempt === attempt) sessionAttempt = null; });
+  sessionAttempt = attempt;
+  return attempt;
+}
+
+/** 剥掉浏览器侧所有 dsh-auth-*，换上服务端持有的那一个（其它 cookie 原样保留）。 */
+function rewriteCookieHeader(clientCookie) {
+  const kept = String(clientCookie ?? '')
+    .split(';')
+    .map((part) => part.trim())
+    .filter((part) => part && !part.startsWith(SESSION_COOKIE_PREFIX));
+  if (sessionCookie) kept.push(sessionCookie);
+  return kept.join('; ');
+}
+
+/** HTTP 转发头：去逐跳头、Host 归一到浏览器侧 authority、替换 cookie。 */
+function forwardHeaders(req) {
+  const headers = {};
+  for (const [name, value] of Object.entries(req.headers)) {
+    if (HOP_BY_HOP.has(name) || name === 'host') continue;
+    headers[name] = value;
+  }
+  headers.host = PROXY_AUTHORITY;
+  const cookie = rewriteCookieHeader(req.headers.cookie);
+  if (cookie) headers.cookie = cookie;
+  // dsh 的「浏览器信任栅栏」会拒绝 Sec-Fetch-Site: cross-site（防 DNS rebinding/CSRF）。
+  // 但从别的 App 用 VIEW intent 打开（本 App 的 WebView、Cromite 外部启动）时，顶层文档
+  // 导航也会被标成 cross-site，导致 403 forbidden。反代只监听 127.0.0.1 且把 Host 归一成本机
+  // authority，rebinding 已不可能；这里只把「无 Origin 的顶层文档导航」还原成 none ——
+  // 响应仍不可被跨源页面读取，带 Origin 的跨源 fetch / WebSocket 依旧会被 dsh 拦下。
+  if (headers['sec-fetch-site'] === 'cross-site'
+    && headers['sec-fetch-mode'] === 'navigate'
+    && headers['sec-fetch-dest'] === 'document'
+    && headers.origin === undefined) {
+    headers['sec-fetch-site'] = 'none';
+  }
+  return headers;
+}
+
+/** WS 升级头：connection/upgrade/sec-websocket-* 必须原样保留，只改 Host 和 cookie。 */
+function prepareUpgradeHeaders(req) {
+  const headers = { ...req.headers };
+  headers.host = PROXY_AUTHORITY;
+  const cookie = rewriteCookieHeader(headers.cookie);
+  if (cookie) headers.cookie = cookie;
+  else delete headers.cookie;
+  req.headers = headers;
+}
+
+/** 原样回传上游响应：不改写响应体，只重建逐跳头（流式/SSE 直接 pipe）。 */
+function relayResponse(res, upstreamRes) {
+  const headers = {};
+  for (const [name, value] of Object.entries(upstreamRes.headers)) {
+    if (HOP_BY_HOP.has(name)) continue;
+    headers[name] = value;
+  }
+  res.writeHead(upstreamRes.statusCode ?? 502, headers);
+  res.flushHeaders();
+  upstreamRes.pipe(res);
+  upstreamRes.on('error', () => { if (!res.destroyed) res.destroy(); });
+  res.on('close', () => { if (!upstreamRes.destroyed) upstreamRes.destroy(); });
+}
+
+/**
+ * 转发一个 HTTP 请求（不改写响应体）。
+ * targetUrl 是本次要发往上游的 URL；cleanUrl 是不含 token 的原始 URL（重试用）。
+ * attempt=0 时允许内部重试一次：
+ *   - 401 且我们发过服务端 cookie → cookie 过期/secret 轮换：重新握手；
+ *   - 303 且上游新下发 cookie（回退模式补 token 后）→ 抓新 cookie；
+ * 之后用 cleanUrl 重试，浏览器看到的是 200，而不是需要 cookie 才能继续的 303。
+ * 带 body 的请求无法重放，因此只在 GET/HEAD 上重试。
+ */
+function forwardHttp(req, res, targetUrl, attempt, cleanUrl) {
+  const headers = forwardHeaders(req);
+  const upstreamReq = http.request({
+    host: HOST,
+    port: DSH_PORT,
+    method: req.method,
+    path: targetUrl,
+    headers,
+  }, (upstreamRes) => {
+    const minted = extractSessionCookie(upstreamRes.headers['set-cookie']);
+    const replayable = (req.method === 'GET' || req.method === 'HEAD') && !res.headersSent;
+    const staleCookie = upstreamRes.statusCode === 401 && sessionCookie !== null;
+    const mintedRedirect = upstreamRes.statusCode === 303 && minted !== null;
+    if (attempt === 0 && replayable && (staleCookie || mintedRedirect)) {
+      upstreamRes.resume(); // 吃掉 303/401，绝不透给浏览器
+      let refresh;
+      if (minted) {
+        sessionCookie = minted;
+        sessionRetryAt = 0;
+        refresh = Promise.resolve(true);
+      } else {
+        sessionCookie = null; // 强制重新握手
+        refresh = ensureSessionCookie(true);
+      }
+      refresh.then((ready) => {
+        if (!ready) {
+          if (!res.headersSent) {
+            res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
+            res.end('Bad Gateway');
+          } else if (!res.destroyed) {
+            res.destroy();
+          }
+          return;
+        }
+        forwardHttp(req, res, cleanUrl, 1, cleanUrl);
+      });
+      return;
+    }
+    relayResponse(res, upstreamRes);
+  });
+  upstreamReq.on('error', (error) => {
+    if (res.writableEnded || res.destroyed) return;
+    if (CLIENT_ABORT_CODES.has(error.code)) return;
+    console.error('反向代理错误：', error.message);
+    if (!res.headersSent) {
+      res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Bad Gateway');
+    } else {
+      res.destroy();
+    }
+  });
+  req.on('aborted', () => { if (!upstreamReq.destroyed) upstreamReq.destroy(); });
+  req.on('error', () => { if (!upstreamReq.destroyed) upstreamReq.destroy(); });
+  res.on('close', () => { if (!res.writableEnded && !upstreamReq.destroyed) upstreamReq.destroy(); });
+  if (attempt === 0) req.pipe(upstreamReq);
+  else upstreamReq.end(); // 重试只发生在 GET/HEAD：原请求的 body 已消费完，直接空 body 重发
+}
+
+// WebSocket 升级仍交给 http-proxy（只需在调用前改好 Host / cookie 头）。
 proxy = httpProxy.createProxyServer({
   target: `http://${HOST}:${DSH_PORT}`,
   ws: true
 });
 proxy.on('error', (error, req, res) => {
-  console.error('反向代理错误：', error.message);
+  if (!CLIENT_ABORT_CODES.has(error.code)) console.error('反向代理错误：', error.message);
   if (res && res.writeHead && !res.headersSent) {
     res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Bad Gateway');
+  } else if (res && typeof res.destroy === 'function') {
+    res.destroy();
   }
 });
 
@@ -397,31 +615,48 @@ proxyServer = http.createServer((req, res) => {
     res.end('Bad Request');
     return;
   }
+  // cleanUrl：不含 token 的原始路径，供内部重试使用。
+  const cleanParams = new URLSearchParams(url.search);
+  cleanParams.delete('token');
+  const cleanSearch = cleanParams.toString();
+  const cleanUrl = `${url.pathname}${cleanSearch ? `?${cleanSearch}` : ''}`;
   // dsh web 需要 token 才能访问：启动早期先等它打印出 token，再放行。
   whenTokenReady()
-    .then(() => {
-      // 只在「还没有 dsh 鉴权 cookie」时补 token：
-      // dsh 见到 token 会 303 下发 cookie 并重定向，若每次都补 token 会无限 303。
-      const hasAuthCookie = String(req.headers.cookie ?? '').includes('dsh-auth-');
-      if (upstreamToken && !hasAuthCookie && !url.searchParams.has('token')) {
-        url.searchParams.set('token', upstreamToken);
-        req.url = `${url.pathname}${url.search}`;
+    .then(async () => {
+      const hasSession = await ensureSessionCookie();
+      if (hasSession) {
+        // 会话模式：浏览器不需要也不该看到 token；带来的旧 dsh-auth-* 由 forwardHeaders 剥掉。
+        if (url.searchParams.has('token')) {
+          url.searchParams.delete('token');
+          req.url = `${url.pathname}${url.search}`;
+        }
+      } else {
+        // 回退模式（握手失败）：保持旧的「浏览器没有 dsh-auth cookie 时补 token」行为。
+        const hasAuthCookie = String(req.headers.cookie ?? '').includes(SESSION_COOKIE_PREFIX);
+        if (upstreamToken && !hasAuthCookie && !url.searchParams.has('token')) {
+          url.searchParams.set('token', upstreamToken);
+          req.url = `${url.pathname}${url.search}`;
+        }
       }
-      dispatch(req, res);
+      forwardHttp(req, res, req.url, 0, cleanUrl);
     })
     .catch((error) => {
+      if (res.headersSent) { res.destroy(); return; }
       res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' });
       res.end(`dsh 尚未就绪：${error instanceof Error ? error.message : String(error)}`);
     });
 });
 
-/** 真正的分发逻辑（token 就绪后调用）：原样转发，不改写任何响应体。 */
-function dispatch(req, res) {
-  proxy.web(req, res);
-}
-// 转发 DSH 自身的 WebSocket 升级请求。
+// 转发 DSH 自身的 WebSocket 升级请求（同样换成服务端 cookie，浏览器无需 cookie）。
 proxyServer.on('upgrade', (req, socket, head) => {
-  proxy.ws(req, socket, head);
+  socket.on('error', () => { if (!socket.destroyed) socket.destroy(); });
+  whenTokenReady()
+    .then(async () => {
+      await ensureSessionCookie();
+      prepareUpgradeHeaders(req);
+      proxy.ws(req, socket, head);
+    })
+    .catch(() => { if (!socket.destroyed) socket.destroy(); });
 });
 proxyServer.listen(PROXY_PORT, HOST, () => {
   console.log(`反向代理已监听 http://${HOST}:${PROXY_PORT}`);

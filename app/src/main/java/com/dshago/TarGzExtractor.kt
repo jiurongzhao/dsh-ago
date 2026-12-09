@@ -19,7 +19,9 @@ import java.util.zip.GZIPInputStream
  * 改用 tar.gz 单文件后，aapt2 只看到一个普通文件，内部路径/权限/软链/点文件全部
  * 由 tar 自己保留，由本类在首启时完整还原。
  *
- * 用 `GZIPInputStream` 解 gzip，再手动解析 tar 头（512 字节块）。支持：
+ * 用 `GZIPInputStream` 解 gzip，再手动解析 tar 头（512 字节块）。`tar.zst` 容器则用
+ * 交叉编译的 `libzstddsh.so`（[ZstdNative] + [ZstdInputStreamNative]）解码后走同一条
+ * tar 解析流水线（见文件后半段「zstd 容器（native 解码）」）。支持：
  *   - 普通文件（typeflag '0' / '7' / '\0'）
  *   - 目录（'5'）
  *   - 符号链接（'2'，`java.nio.file.Files.createSymbolicLink`，API 26+）
@@ -418,48 +420,40 @@ object TarGzExtractor {
         return if (rel.isEmpty()) root else File(root, rel)
     }
 
-    // ================================================================ zstd 容器（task-33 新增）
+    // ================================================================ zstd 容器（native 解码）
     //
     // 背景：gzip/DEFLATE 是单流串行格式，inflate 无法并行，是首启解压的硬下界
     // （见 docs/EXTRACTOR-PERF.md：真机 5.3–6.1s ≈ 1.15GB / ~200MB/s）。zstd 帧可
     // 分块解码，同机实测解压吞吐高 2–3×（见 docs/STARTUP-LEVERS.md）。
     //
-    // 打包侧：scripts/pack-runtime.sh --zstd（zstd CLI，产物 assets/runtime.tar.zst）。
-    // 解码侧：本文件默认**不引入任何新依赖**（保持现有构建可用 + tar.gz 回退），
-    //   通过反射探测下列可选解码器；装上任一依赖即可工作，缺失时抛明确异常：
-    //     1. com.github.luben.zstd.ZstdInputStream                     （zstd-jni，Apache-2.0，流式）
-    //     2. org.apache.commons.compress.compressors.zstandard.ZstdCompressorInputStream
-    //        （Apache Commons Compress，Apache-2.0；运行时同样依赖 zstd-jni）
-    //     3. io.airlift.compress.v3.zstd.ZstdInputStream（Aircompressor 未来版本；当前
-    //        Aircompressor 只提供块式 ZstdDecompressor，需要已知解压后长度，不能直接
-    //        包成 tar 流，故仅作为候选探测）
+    // 打包侧：scripts/pack-runtime.sh --zstd（容器内 zstd CLI，产物 assets/runtime.tar.zst）。
+    // 解码侧：App 自带交叉编译的 libzstddsh.so（native/zstd-android/，仅解码器，
+    //   zstd 1.5.7，arm64-v8a，115,392 B），经 [ZstdNative] JNI 绑定 +
+    //   [ZstdInputStreamNative] 拉式 InputStream 接入本类的 tar 解析流水线；
+    //   extractStream/tar 解析完全复用，zstd 方案不复制任何解包逻辑。
+    //   不需要 zstd-jni / commons-compress（Maven 无 Android 原生产物，见
+    //   native/zstd-android/README.md），也不再做反射探测。
     //
-    // 调用方接入（属于 InitActivity/FirstRunInitializer 的改动，本任务不改）：
-    //   TarGzExtractor.extractAuto(ctx, "runtime.tar.gz", dir, cb)   // 按 magic 自动识别
+    // 调用方：TarGzExtractor.extractAuto(ctx, "runtime.tar.zst", dir, cb)（按 magic 识别），
+    // 缺原生库时抛明确异常，gzip 资产 runtime.tar.gz 的回退路径不受影响。
 
-    /** 探测可用的 zstd 流式解码器类名；返回 null 表示当前 APK 未打入任何 zstd 解码器。 */
-    fun detectZstdDecoder(): String? {
-        for (name in ZSTD_DECODER_CANDIDATES) {
-            try {
-                Class.forName(name)
-                return name
-            } catch (_: Throwable) {
-                // 该候选不存在，继续探测
-            }
-        }
-        return null
+    /** 探测可用的 zstd 解码器描述；返回 null 表示当前 APK 没有可用的原生解码库。 */
+    fun detectZstdDecoder(): String? = if (ZstdNative.isAvailable()) {
+        "libzstddsh.so(" + runCatching { ZstdNative.version() }.getOrDefault("?") + ")"
+    } else {
+        null
     }
 
     /** 当前 APK 是否具备 zstd 解码能力（决定能否使用 runtime.tar.zst）。 */
-    fun isZstdDecoderAvailable(): Boolean = detectZstdDecoder() != null
+    fun isZstdDecoderAvailable(): Boolean = ZstdNative.isAvailable()
 
     /**
      * 解压 assets 里的 **zstd** 容器（`tar.zst`：zstd 帧里套 tar 流）到 [targetDir]。
      *
-     * 与 [extract] 的唯一区别是输入流的解码器；tar 解析/写盘流水线完全复用，
-     * 因此 zstd 方案不需要复制任何解包逻辑。
+     * 与 [extract] 的唯一区别是输入流的解码器；tar 解析/写盘流水线完全复用。
      *
-     * @throws IllegalStateException 未打入任何 zstd 解码器依赖时（消息里列出候选类）。
+     * @throws IllegalStateException APK 未打入 `lib/arm64-v8a/libzstddsh.so`（消息里说明怎么修）。
+     * @throws java.io.IOException zstd 解码错误或压缩流被截断。
      */
     fun extractZstd(
         ctx: Context,
@@ -496,10 +490,10 @@ object TarGzExtractor {
     /**
      * 按容器 magic 自动选择 gzip / zstd 解压（首启入口的安全升级路径）：
      *   - `1F 8B`          → gzip（现有 runtime.tar.gz，回退路径不变）
-     *   - `28 B5 2F FD`    → zstd（runtime.tar.zst，见 pack-runtime.sh --zstd）
+     *   - `28 B5 2F FD`    → zstd（runtime.tar.zst，原生解码器见 [openZstdStream]）
      *   - 其它             → 抛 IllegalStateException（不猜测，避免把损坏资产当成功）
      *
-     * 这样 App 侧可以先发 zstd 资产，zstd 解码器缺失时自动退回 tar.gz——两种资产可共存。
+     * 两种资产可共存：zstd 资产存在且原生库可用时用 zstd；不可用则调用方可退回 tar.gz。
      */
     fun extractAuto(
         ctx: Context,
@@ -522,7 +516,7 @@ object TarGzExtractor {
                 isZstd -> openZstdStream(pb).use { extractStream(it, root, stats, onProgress) }
                 isGzip -> GZIPInputStream(pb, CHUNK).use { extractStream(it, root, stats, onProgress) }
                 else -> throw IllegalStateException(
-                    "未知容器格式（前 4 字节 ${head.joinToString(" ") { b -> "%02X".format(b) }}）：" +
+                    "未知容器格式（前 4 字节 " + head.joinToString(" ") { b -> "%02X".format(b) } + "）：" +
                         "既不是 gzip 也不是 zstd 帧，资产可能损坏",
                 )
             }
@@ -530,60 +524,27 @@ object TarGzExtractor {
         return stats
     }
 
-    /** 反射构造 zstd → 解压后字节流的解码器；全部候选都失败时抛明确异常。 */
+    /**
+     * 用原生 libzstddsh.so 把压缩流包成 tar 字节流。
+     *
+     * @throws IllegalStateException 原生库不可用/加载失败（消息含修复方式）。
+     */
     private fun openZstdStream(raw: InputStream): InputStream {
-        val attempts = StringBuilder()
-        for (name in ZSTD_DECODER_CANDIDATES) {
-            var cls: Class<*>? = null
-            try {
-                cls = Class.forName(name)
-            } catch (t: Throwable) {
-                attempts.append(name).append("(类不存在) ")
-                continue
-            }
-            // 常见形态 A：构造器 (InputStream)。zstd-jni / commons-compress 都是这种。
-            try {
-                val s = cls.getConstructor(InputStream::class.java).newInstance(raw)
-                if (s is InputStream) {
-                    Log.i(TAG, "[tar] zstd 解码器：$name（构造器 InputStream）")
-                    return java.io.BufferedInputStream(s, CHUNK)
-                }
-            } catch (t: Throwable) {
-                attempts.append(name).append("(构造器失败: ").append(rootMessage(t)).append(") ")
-            }
-            // 常见形态 B：静态工厂 create(InputStream)。
-            try {
-                val s = cls.getMethod("create", InputStream::class.java).invoke(null, raw)
-                if (s is InputStream) {
-                    Log.i(TAG, "[tar] zstd 解码器：$name（静态 create）")
-                    return java.io.BufferedInputStream(s, CHUNK)
-                }
-            } catch (t: Throwable) {
-                attempts.append(name).append("(create 失败: ").append(rootMessage(t)).append(") ")
-            }
+        if (!ZstdNative.isAvailable()) {
+            throw IllegalStateException(
+                "zstd 解码器不可用（" + ZstdNative.loadError() + "）：APK 未打入 lib/arm64-v8a/libzstddsh.so。" +
+                    "用 scripts/build-zstd-android.sh 编译后放 app/src/main/jniLibs/arm64-v8a/；" +
+                    "或改用 gzip 资产 runtime.tar.gz（extract()/extractAuto() 的 gzip 回退不受影响）",
+            )
         }
-        throw IllegalStateException(
-            "未找到可用的 zstd 解码器（assets 是 zstd 容器但没有对应依赖）：$attempts" +
-                "——请打入 com.github.luben:zstd-jni 或 org.apache.commons:commons-compress(+zstd-jni)，" +
-                "或改用 gzip 资产（runtime.tar.gz，extract() 路径不受影响）",
-        )
-    }
-
-    /** 取异常链里最内层的可读消息（反射包装了 InvocationTargetException）。 */
-    private fun rootMessage(t: Throwable): String {
-        var cur: Throwable = t
-        var depth = 0
-        while (cur.cause != null && cur.cause !== cur && depth < 8) {
-            cur = cur.cause!!
-            depth++
+        return try {
+            ZstdInputStreamNative(raw)
+        } catch (t: UnsatisfiedLinkError) {
+            throw IllegalStateException(
+                "zstd 原生库加载失败（UnsatisfiedLinkError）：" + t.message +
+                    "；请确认 APK 内 lib/arm64-v8a/libzstddsh.so 存在且设备 ABI 为 arm64-v8a",
+                t,
+            )
         }
-        return cur.message ?: cur.javaClass.simpleName
     }
-
-    /** 候选解码器类名（按优先级）。 */
-    private val ZSTD_DECODER_CANDIDATES = listOf(
-        "com.github.luben.zstd.ZstdInputStream",
-        "org.apache.commons.compress.compressors.zstandard.ZstdCompressorInputStream",
-        "io.airlift.compress.v3.zstd.ZstdInputStream",
-    )
 }

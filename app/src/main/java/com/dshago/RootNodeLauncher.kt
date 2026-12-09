@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import java.io.File
 import java.net.Socket
+import java.util.concurrent.TimeUnit
 
 /**
  * 释放内置 runtime 并启动 Node 服务（自包含运行时，不再依赖 Cortex Terminal / glibc）。
@@ -29,6 +30,17 @@ object RootNodeLauncher {
     private const val DIR = "/data/local/tmp/dsh-ago"
     private const val DSH_PORT = 7070
     private const val PROXY_PORT = 8080
+
+    /** 停旧 node 的等待上限（kill -9 是即时的，留足余量给 /proc 刷新）。 */
+    private const val STOP_TIMEOUT_MS = 6_000L
+
+    /**
+     * 重启窗口标记：restartFromRuntimeDir 从「停旧进程」到「新进程写出 pid 文件」之间，
+     * [launch]（DshServerService 每 5s 一次的监控）必须让路，否则可能在空窗期另起一个 node →
+     * 端口冲突 / 起来的是旧目录的进程。
+     */
+    @Volatile
+    private var restarting = false
 
     /** 是否有 root（su -c id 成功）。 */
     fun hasRoot(): Boolean = RootBootstrap.su("id")
@@ -56,9 +68,21 @@ object RootNodeLauncher {
      * 供 [FirstRunInitializer] 与 [ensure] 共用。
      */
     fun launch(ctx: Context): Boolean {
+        if (restarting) {
+            Log.i(TAG, "[init] 正在重启 node，跳过本次启动")
+            return true
+        }
         if (isRunning(ctx)) {
             Log.i(TAG, "[init] start.js 已在运行，跳过启动")
             return true
+        }
+        // 当前部署形态：node 从 App 私有 runtime 直接 exec（App uid 子进程，不需要 root）。
+        // 有 root 时也优先它 —— 否则 RootBootstrap 拿到 root 后会走 launchRoot，往
+        // /data/local/tmp 再解压一份 1GB runtime，并和私有实例抢 7070（2026-12-09 实测：
+        // 内核更新回滚后监控线程把整包又解压到 /data/local/tmp，1.6GB / 约 30s）。
+        val privateDir = File(ctx.filesDir, "runtime")
+        if (nodeBin(privateDir) != null && File(privateDir, "server/start.js").isFile) {
+            return startFrom(ctx, privateDir)
         }
         return if (hasRoot()) {
             launchRoot(ctx)
@@ -144,16 +168,21 @@ object RootNodeLauncher {
     }
 
     // ---------------------------------------------------------------- 无 root 路径
-    private fun launchNoRoot(ctx: Context): Boolean {
-        val runtimeDir = File(ctx.filesDir, "runtime")
+    private fun launchNoRoot(ctx: Context): Boolean = startFrom(ctx, File(ctx.filesDir, "runtime"))
+
+    /**
+     * 从指定 runtime 目录用 ProcessBuilder 起 node（App uid 子进程），完整 env，pid 写 filesDir/dsh.pid。
+     * 真机跑得通的就是这条路径（见 [launchNoRoot]）；应用内更新只是把目录换成切换后的新版本目录。
+     */
+    private fun startFrom(ctx: Context, runtimeDir: File): Boolean {
         val node = nodeBin(runtimeDir)
         if (node == null) {
-            Log.w(TAG, "[init] 无 root 路径未找到 node 二进制（${runtimeDir.absolutePath}）")
+            Log.w(TAG, "[init] 未找到 node 二进制（${runtimeDir.absolutePath}）")
             return false
         }
         val startJs = File(runtimeDir, "server/start.js")
         if (!startJs.isFile) {
-            Log.w(TAG, "[init] 无 root 路径未找到 server/start.js")
+            Log.w(TAG, "[init] 未找到 server/start.js（${runtimeDir.absolutePath}）")
             return false
         }
 
@@ -191,13 +220,186 @@ object RootNodeLauncher {
                 val pid = pidOf(proc)
                 if (pid > 0) File(ctx.filesDir, "dsh.pid").writeText(pid.toString())
             }
-            Log.i(TAG, "[init] 无 root 已 exec node，日志 → ${logFile.absolutePath}")
+            Log.i(TAG, "[init] 已 exec node（${runtimeDir.absolutePath}），日志 → ${logFile.absolutePath}")
             true
         } catch (t: Throwable) {
-            Log.w(TAG, "[init] 无 root exec node 失败：${t.message}")
+            Log.w(TAG, "[init] exec node 失败（${runtimeDir.absolutePath}）：${t.message}")
             false
         }
     }
+
+    // ---------------------------------------------------------------- 更新后重启（私有 runtime）
+    /**
+     * 用指定 runtime 目录重启 node（应用内更新 apply 的成功/回滚路径都走这里）。
+     *
+     * 为什么不再复制到 /data/local/tmp：当前真实部署形态里 node 就是 App uid 子进程，直接 exec
+     * `filesDir/runtime/bin/node`（见 [launchNoRoot]），私有目录本身就是可执行目录；再 `cp -a`
+     * 约 1.1GB 的 vendor-current 到 /data/local/tmp 实测 64.8s，必然撑爆 su 的 15s 超时 →
+     * 旧实现的「同步失败」直接让 apply 失败。这里改成：停旧 pid → 从私有目录起新进程，零大文件复制。
+     *
+     * 停旧进程只认 pid 文件 + /proc/<pid>/cmdline（须同时含 "node" 与 "start.js"，且属主是本 App
+     * 的 uid 或 root），绝不用 `pkill -f 'start.js'` —— su/sh 包装进程自身的 cmdline 就含该串。
+     *
+     * @return 新 node 是否已下发启动（健康检查由调用方 RuntimeUpdater 做）
+     */
+    fun restartFromRuntimeDir(ctx: Context, runtimeDir: File): Boolean {
+        restarting = true
+        return try {
+            val stopped = stopNode(ctx)
+            if (!stopped) Log.w(TAG, "[update] 旧 node 未完全退出，仍尝试从新目录启动")
+            val started = startFrom(ctx, runtimeDir)
+            Log.i(TAG, "[update] 重启 node：dir=${runtimeDir.absolutePath} stopped=$stopped started=$started")
+            started
+        } finally {
+            restarting = false
+        }
+    }
+
+    /** 是否有本 App 的 node 在跑（pid 文件 + /proc 校验；不碰会误匹配 su/sh 包装进程的 pgrep）。 */
+    fun isNodeRunning(ctx: Context): Boolean = nodePids(ctx).isNotEmpty()
+
+    /** 停掉所有本 App 的 node（pid 文件 + /proc 扫描），最多等 [STOP_TIMEOUT_MS]，返回是否已无残留。 */
+    private fun stopNode(ctx: Context): Boolean {
+        var pids = nodePids(ctx)
+        if (pids.isEmpty()) {
+            Log.i(TAG, "[update] 未发现运行中的 node 进程")
+        } else {
+            Log.i(TAG, "[update] 停止旧 node：${pids.joinToString(",")}")
+            pids.forEach { killPid(it) }
+            val deadline = System.currentTimeMillis() + STOP_TIMEOUT_MS
+            while (System.currentTimeMillis() < deadline) {
+                if (pids.none { isDshNode(it, ctx) }) break
+                Thread.sleep(100L)
+            }
+            // 还有没退的（可能被系统/父进程保护），再补一轮 -9 后放弃等待
+            pids = nodePids(ctx)
+            pids.forEach {
+                Log.w(TAG, "[update] node 未响应 kill，重试 -9：pid=$it")
+                killPid(it)
+            }
+            Thread.sleep(300L)
+        }
+        // 只杀 start.js 父进程不够：它 spawn 的 dsh web 子进程（node lib/bin.js web --port 7070）
+        // 会被 init 收养、继续占着 7070，新 node 起来后 webserver 插件 EADDRINUSE 直接退出
+        // （2026-12-09 真机 e2e 实测，健康检查因此失败并误回滚）。
+        val children = killDshChildren(ctx)
+        if (children > 0) Log.i(TAG, "[update] 停止 dsh 子进程：$children 个")
+        // 等端口真正释放（7070=dsh、8080=反代），否则新进程必抢端口失败。
+        val deadline = System.currentTimeMillis() + STOP_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            if (portFree(DSH_PORT) && portFree(PROXY_PORT)) return true
+            Thread.sleep(100L)
+        }
+        Log.w(
+            TAG,
+            "[update] 端口未释放：7070free=${portFree(DSH_PORT)} 8080free=${portFree(PROXY_PORT)}",
+        )
+        return false
+    }
+
+    /**
+     * 杀掉 dsh 的 web 子进程（`node .../dsh/lib/bin.js web --port 7070`）。
+     *
+     * 用「带 runtime 路径 + `bin[.]js`」的 pgrep 正则精确定位：
+     *   - 方括号让 su/sh 包装进程自身的 cmdline（含字面量 `bin[.]js`）不匹配；
+     *   - 路径限定确保不会误杀容器里别的 dsh（例如 /opt/node26 的那份，3080 会话）。
+     */
+    private fun killDshChildren(ctx: Context): Int {
+        val rel = "/node_modules/@deepseek-ai/dsh/lib/bin[.]js"
+        val files = ctx.filesDir.absolutePath
+        val patterns = linkedSetOf(
+            "$files/runtime/vendor-current$rel",
+            "/data/data/${ctx.packageName}/files/runtime/vendor-current$rel",
+            "/data/user/0/${ctx.packageName}/files/runtime/vendor-current$rel",
+            "$DIR/vendor-current$rel",
+        )
+        var killed = 0
+        for (pat in patterns) {
+            val out = if (hasRoot()) {
+                RootBootstrap.suOut("pgrep -f '$pat' 2>/dev/null")
+            } else {
+                runCatching {
+                    Runtime.getRuntime().exec(arrayOf("pgrep", "-f", pat))
+                        .inputStream.bufferedReader().use { it.readText().trim() }
+                }.getOrDefault("")
+            }
+            for (line in out.lines()) {
+                val pid = line.trim().toIntOrNull() ?: continue
+                if (pid == android.os.Process.myPid()) continue
+                killPid(pid)
+                killed++
+            }
+        }
+        return killed
+    }
+
+    /** 轻量 TCP 探测端口是否空闲（能 bind 即空闲）。 */
+    private fun portFree(port: Int): Boolean = runCatching {
+        java.net.ServerSocket().use { s ->
+            s.reuseAddress = true
+            s.bind(java.net.InetSocketAddress("127.0.0.1", port))
+            true
+        }
+    }.getOrDefault(false)
+
+    /**
+     * kill -9 单个 pid：同 uid 先用 Process.sendSignal（node 是 App 子进程，无需 root），
+     * 失败再回退 /system/bin/kill，最后才走 su（root 起的旧版 node）。
+     */
+    private fun killPid(pid: Int) {
+        if (pid <= 0) return
+        val direct = runCatching {
+            android.os.Process.sendSignal(pid, 9)
+            true
+        }.getOrDefault(false)
+        if (direct) return
+        val exit = runCatching {
+            Runtime.getRuntime().exec(arrayOf("kill", "-9", pid.toString()))
+                .waitFor(2, TimeUnit.SECONDS)
+        }.getOrDefault(-1)
+        if (exit == 0) return
+        // 最后的兜底（root 起的旧 node）：kill 是瞬时命令，给 5s 足够
+        RootBootstrap.su("kill -9 $pid 2>/dev/null", 5_000L)
+    }
+
+    /** 收集本 App 的 node 进程 pid：pid 文件优先，再扫 /proc（防 pid 文件丢失/陈旧）。 */
+    private fun nodePids(ctx: Context): List<Int> {
+        val out = LinkedHashSet<Int>()
+        for (f in listOf(File(ctx.filesDir, "dsh.pid"), File(DIR, "dsh.pid"))) {
+            val pid = readPid(f)
+            if (isDshNode(pid, ctx)) out.add(pid)
+        }
+        val entries = runCatching { File("/proc").list() }.getOrNull() ?: return out.toList()
+        for (name in entries) {
+            val pid = name.toIntOrNull() ?: continue
+            if (pid in out) continue
+            if (isDshNode(pid, ctx)) out.add(pid)
+        }
+        return out.toList()
+    }
+
+    /**
+     * /proc/<pid>/cmdline 是否是一个 dsh node：须同时含 "node" 与 "start.js"（排除 su/sh/grep 包装进程），
+     * 再加属主约束——本 App uid 的子进程、或 uid=0 的 root 进程（老部署从 /data/local/tmp 起，
+     * cmdline 是相对路径 ./bin/node，看不出目录，只能靠 uid 认）；其它 uid 必须 cmdline 带我们的路径。
+     */
+    private fun isDshNode(pid: Int, ctx: Context): Boolean {
+        if (pid <= 0 || pid == android.os.Process.myPid()) return false
+        val cmdline = runCatching {
+            File("/proc/$pid/cmdline").readBytes().toString(Charsets.UTF_8).replace('\u0000', ' ')
+        }.getOrNull() ?: return false
+        if (!cmdline.contains("node") || !cmdline.contains("start.js")) return false
+        val uid = uidOf(pid)
+        return uid == android.os.Process.myUid() || uid == 0 ||
+            cmdline.contains(ctx.filesDir.absolutePath) || cmdline.contains(DIR)
+    }
+
+    /** 读 /proc/<pid>/status 的 Uid（第一个字段）；读不到返回 -1。 */
+    private fun uidOf(pid: Int): Int = runCatching {
+        File("/proc/$pid/status").readLines()
+            .firstOrNull { it.startsWith("Uid:") }
+            ?.removePrefix("Uid:")?.trim()?.split(Regex("\\s+"))?.firstOrNull()?.toInt()
+    }.getOrNull() ?: -1
 
     /** 反射取 Process 的子进程 pid（API 28 无 Process.pid()；targetSdk 28 不受 hidden API 限制）。 */
     private fun pidOf(p: Process): Int = runCatching {

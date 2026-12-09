@@ -25,3 +25,8 @@ app/src/main/assets/runtime.tar.gz
 
 # 控制面实验产物 / 临时目录
 .dsh/
+
+# zstd 交叉编译中间产物（zstd 源码 / 对象文件 / 静态库；scripts/build-zstd-android.sh --clean 可重建）
+native/zstd-android/build/
+# 首启资产（zstd -9，约 249MB；由 scripts/pack-runtime.sh --zstd --zstd-level 9 生成）
+app/src/main/assets/runtime.tar.zst

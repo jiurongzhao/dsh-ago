@@ -61,3 +61,101 @@
 
 - Cromite arm64 APK 约 **305–324MB**，每次更新要下载 + 安装期双倍磁盘
 - 签名一致性：Cromite → Cromite 可覆盖升级；换内核品牌必须先卸载旧包
+
+---
+
+## 实测记录（2026-12-09，真机首次跑通 `--apply`）
+
+> 环境：云手机 SM-S711U1 / Android 10（API 29）/ arm64；真 root 用 `tsu`。
+> 在此之前 `--apply` **从未真跑过**（只跑过 `--check`）；本次把「下载 → 校验 → 静默安装 → 复查」全部跑完。
+
+### 1. 镜像实测（同一出口网络，各拉 4–8 MB 取样）
+
+| 地址 | 结果 | 速度 |
+|---|---|---|
+| `github.com/...` 直连 | 25s 内无响应 | 不可用 |
+| `gh-proxy.com/...` | 200，能下 | **≈90 KB/s**（308 MB 约 1 小时） |
+| **`ghfast.top/...`** | 206，能下 | **≈0.85–1.4 MB/s**（实测峰值 1.7 MB/s） |
+| `gh-proxy.net/...` | 200 但只有 195 B（错误页） | 不可用 |
+| `hub.gitmirror.com` / `ghproxy.cc` / `gh.llkk.cc` | 连接失败/超时 | 不可用 |
+
+据此把 `kernel/manifest.json` 的 `url` 改为 `ghfast.top`，`mirrors` 保留 `gh-proxy.com` 与 GitHub 直连（换网络环境时按序重试）。
+
+### 2. 下载 + 校验（真实数字）
+
+```bash
+KERNEL_STAGE_DIR=/data/local/tmp/dsh-ago/kernel-cache \
+  bash scripts/update-kernel.sh --apply \
+  --url 'https://ghfast.top/https://github.com/uazo/cromite/releases/download/v153.0.8010.37-.../arm64_ChromePublic.apk'
+```
+
+- 先用 `gh-proxy.com` 下到 **16,707,584 B** 后换镜像，`ghfast.top` 断点续传 **307,102,365 B / 218.5 s**（平均 **1.37 MB/s**）
+- 最终文件 **323,809,949 B**（清单 size 一致）
+- sha256 **`9db12af1af021f42b4371e76d0e9fe476a7085bbbbc76bc410a538d028bf6071`** = 清单值
+- 日志：`logs/update-kernel-20261209-145745.log`
+
+### 3. 静默安装（真机）
+
+```text
+[tsu] pm install -r --user 0 /data/local/tmp/dsh-ago/kernel-cache/org.cromite.cromite-153.0.8010.37.apk
+  [pm] Success
+安装后复查：已装 153.0.8010.37（来源 package:org.cromite.cromite）
+```
+
+`dumpsys package org.cromite.cromite`：
+
+```text
+versionCode=801003702 minSdk=29 targetSdk=36
+versionName=153.0.8010.37
+```
+
+安装后脚本把 APK 移为 `kernel-cache/current.apk` 并写 `current.json`（`savedAt=2026-12-09 15:01:27`）。
+首次更新没有上一版 → 没有 `previous.apk`，这次失败无法自动回滚（脚本已在安装前警告）。
+
+### 4. 复查命令的真实输出
+
+```text
+$ bash scripts/update-kernel.sh --check
+已装：153.0.8010.37（来源：package:org.cromite.cromite）
+清单：153.0.8010.37（channel=stable，包名=org.cromite.cromite）
+是否需更新：否（153.0.8010.37 >= 153.0.8010.37）
+
+$ bash scripts/update-kernel.sh --rollback
+错误：没有可回滚的上一版 APK：.../previous.apk（脚本只能回滚它自己下载过的版本）
+# 注意脚本 exit 1；若管道 `| tail` 取 $? 会得到 tail 的 0
+```
+
+### 5. App 侧已经用上这个内核（当天晚些时候修完并实测）
+
+第 5 节最初记录的三道墙，当天全部修掉并真机验证：
+
+| # | 问题 | 修法 | 验证 |
+|---|---|---|---|
+| 1 | `ChromiumProvisioner.PKG` 写死 `org.chromium.chrome.browser`，与清单装的 `org.cromite.cromite` 不符 → `isAvailable()` 恒 false | 改成按已装包动态解析（`ChromiumProvisioner.installedPackage`，prefs `kernel.browser.package` 可覆盖） | App 走 `ActivityView`：`dumpsys display` 出现 `Display 16`（虚拟显示），截图显示嵌入式 Cromite 加载 8080 的 DSH 界面 |
+| 2 | Cromite 首次启动停在 FRE（Welcome 页），本机无法点击 | 预置 `shared_prefs/<pkg>_preferences.xml` 与 `shared_prefs/ChromePrefs.xml` 的 `first_run_flow=true`（`ChromiumProvisioner.prepareSync` + `update-kernel.sh` 安装后都做）；实测「app_chrome + shared_prefs 全清」的空状态下先写两份 XML 再启动 → 直接进 `chrome.Main` | logcat：`[kernel] 已预置首次运行状态：org.cromite.cromite（160ms）` |
+| 3 | Cromite 默认不存 cookie → 反代 303 死循环 | 反代自己完成握手、**服务端持有 dsh 会话 cookie**（浏览器无需 cookie，WS upgrade 同样） | `curl` 无 cookie：**200 / 0 重定向**；伪造 `Cookie: dsh-auth-bogus=v1` 仍 200；WS `/api/remote.mux` → **101 Switching Protocols**；Cromite 截图显示 DSH UI |
+
+最终形态（fresh install 实测，2026-12-09 23:40）：
+
+```text
+安装 261,710,741 B 的 zstd APK → pm clear → 清空 Cromite 数据 → 点图标
+[init] 解压 assets/runtime.tar.zst（zstd）→ filesDir/runtime
+[init] 解压完成 4820ms（zstd，71433 条目）
+[init] 已 exec node（/data/user/0/com.dshago/files/runtime）
+[init] 服务就绪：http://127.0.0.1:8080/
+[kernel] 已预置首次运行状态：org.cromite.cromite（160ms）
+[warm] MainActivity 容器已启动（164ms）
+dumpsys display → Display 16（ActivityView 虚拟显示）
+截图 → 嵌入式 Cromite 显示 DSH「预览版说明」界面（非 Welcome、非登录页）
+```
+
+注意：ActivityView 嵌入的是 Cromite 的完整 UI（有地址栏），不是无边框页面；当前没有隐藏浏览器 UI 的开关。
+
+### 6. 仍未做/环境限制
+
+- 浏览器 UI 的**交互**没法自动验证：本机不接受合成输入（`input tap/swipe/keyevent` 退出码 0 但界面不变，
+  见 `docs/KNOWN-LIMITS.md` 12.1），只能做到截图证明渲染正确；真人通过云手机客户端仍可正常操作。
+- 内核回滚（`--rollback`）没跑过：第一次 `--apply` 前没有 `previous.apk`，脚本会正确拒绝
+  （已实测：`错误：没有可回滚的上一版 APK`，exit 1）。真正回滚需要先有第二次 `--apply`。
+- Cromite 的「Cromite is loading… stability and security may be affected」提示仍会出现（root/嵌入场景），
+  不影响加载。

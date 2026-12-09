@@ -359,3 +359,139 @@ bash scripts/pack-runtime.sh --zstd --zstd-level 9 --out /tmp/runtime.tar.zst
 | 6 | `zstd -19 -T1` 全量打包耗时 | 实测 ~0.27–0.33 MB/s，外推 ≈55–68 min，未跑完 |
 | 7 | cordis 插件动态图加载耗时 | 会干扰正在运行的 DSH 会话 |
 | 8 | lz4 的 Java 帧解码（org.lz4:lz4-java） | 未测（结论已足够：体积代价高） |
+
+---
+
+## 9. App 侧落地：自编 zstd 原生库接入（2026-12-09）
+
+> 本文 §3.4 留的坑（「App 侧需要 native zstd 解码器；zstd-jni Maven 无 android 产物」）本轮已填：
+> 自行交叉编译 `libzstddsh.so`（arm64-v8a，仅解码器），经 JNI 接进 `TarGzExtractor` 的
+> tar 解析流水线，首启支持 `assets/runtime.tar.zst`（保留 `runtime.tar.gz` 回退）。
+> **A/B 已在真机跑完**（2026-12-09）：zstd 解压中位 **3959.5 ms** vs gzip **6055.5 ms**（−34.6%，1.53×），
+> APK 体积 261,710,669 B vs 332,268,436 B（−21.24%）。见 §9.5/§9.6。
+
+### 9.1 原生库（已真机验证）
+
+| 项 | 值 |
+|---|---|
+| 路径 | `app/src/main/jniLibs/arm64-v8a/libzstddsh.so`（来源 `native/zstd-android/out/android-arm64/`） |
+| 大小 | **115,392 B** |
+| sha256 | `de7ccd5a935694b8cf4d012bcc53044a062e0e268768bc6ea4d1c35b4fb28ade` |
+| 架构 | `readelf -h`: `Machine: AArch64`；NEEDED 仅 `libc.so / libm.so / libdl.so`（bionic），无 PT_INTERP |
+| zstd 版本 | 1.5.7（仅 `lib/common` + `lib/decompress`，`ZSTD_LEGACY_SUPPORT=0`） |
+| JNI 符号 | 10 个 `Java_com_dshago_ZstdNative_*`（create/destroy/decompress/frameDone/lastReturnCode/lastZstdError/frameContentSize/decompressAll/reset/version） |
+| 构建 | `bash scripts/build-zstd-android.sh`（apt clang + NDK r27c sysroot，`-nostdlib`） |
+| 真机解码 | 260,884,503 B `.zst` → 1,154,723,840 B，sha256 `9baa2e9e…d79791` 与容器 `zstd -d -c \| sha256sum` 一致；`zstd-dec` 1.8–4.2 s、JNI 假 env 直调 2.227 s（详见 `native/zstd-android/README.md` §4） |
+
+### 9.2 APK 打包（manual-build.sh 第 6 步）
+
+`scripts/manual-build.sh` 的 python zipfile 组包新增：把 `app/src/main/jniLibs/<abi>/*.so`
+以 **`lib/<abi>/<name>.so`、STORED** 写进 APK（`System.loadLibrary("zstddsh")` 依赖该路径）；
+同时新增 `ASSETS_DIR` / `JNI_LIBS_DIR` 环境变量覆盖（A/B 用 `ASSETS_DIR=/tmp/assets-zstd`）。
+
+真实输出（`BUILD_DIR=/home/sfghhb/apkbuild-zstd`，构建 exit 0）：
+
+```
+==> [6/8] 组包：classes.dex + jniLibs -> base.apk
+    assets: /home/sfghhb/work/dsh-ago/app/src/main/assets
+added classes.dex -> /home/sfghhb/apkbuild-zstd/unsigned.apk
+added lib/arm64-v8a/libzstddsh.so (115392 B, STORED)
+==> 完成: /home/sfghhb/apkbuild-zstd/com.dshago.apk
+-rw------- 1 cortex cortex 332260244 Dec  9 15:25 /home/sfghhb/apkbuild-zstd/com.dshago.apk
+```
+
+APK 内条目（python zipfile 列）：
+
+```
+assets/runtime.tar.gz                    size=331464850  stored=True
+classes.dex                              size=2172656    stored=False
+lib/arm64-v8a/libzstddsh.so              size=115392     stored=True   sha256=de7ccd5a…28ade
+```
+
+`classes.dex` 内含 `Lcom/dshago/ZstdNative;`、`Lcom/dshago/ZstdInputStreamNative;` 与
+`assets/runtime.tar.zst` / `libzstddsh.so` 字符串（`strings classes.dex | grep ZstdNative` 可见）。
+
+### 9.3 App 侧代码（不改 tar 解析逻辑）
+
+- `app/src/main/java/com/dshago/ZstdNative.kt`（新）
+  - `object ZstdNative`：`System.loadLibrary("zstddsh")` + 与 native 符号一一对应的 external 方法；
+    加载失败不抛到类初始化（`isAvailable()/loadError()` 可查询），解压路径再给明确异常。
+  - `class ZstdInputStreamNative(raw: InputStream)`：**拉式** `java.io.InputStream`，内部 1 MiB
+    压缩输入块 + 4 MiB 输出块，`read(byte[],int,int)`/`read()` 按需解码，输入 EOF 后用空 src
+    排空到 `lastReturnCode==0`（契约见 `native/zstd-android/README.md` §3），截断抛 `IOException`。
+- `app/src/main/java/com/dshago/TarGzExtractor.kt`（改）
+  - 删除 zstd-jni / commons-compress 反射探测；`openZstdStream(raw)` 直接用
+    `ZstdInputStreamNative(raw)`；缺 `.so` 时 `IllegalStateException` 消息写明修复方式；
+    `extractZstd()`/`extractAuto()` 签名与 gzip 回退路径不变（`extract()` 不受影响）。
+- `app/src/main/java/com/dshago/FirstRunInitializer.kt`（改）
+  - 资产优先级：`runtime.tar.zst`（且 `TarGzExtractor.isZstdDecoderAvailable()`）→
+    `runtime.tar.gz` → 旧多文件 `assets/runtime/`；zst 存在但原生库不可用时打日志并回退 gz。
+  - 每次解压打一行**可 grep 的计时日志**（logcat tag `dshago`）：
+    `[init] 解压完成 <N>ms（<format>，<entries> 条目）`（format = `zstd`/`gzip`，entries 取自 `Stats.totalEntries`）。
+  - `.initialized` 标记语义不变（仍写 versionName，升级重跑）。
+
+### 9.4 JVM 级验证（同源码 InputStream 逻辑，非 ART/A/B）
+
+容器 JDK17 + 用**同一份** `zstd_jni.c` 编的 glibc 版 `.so`，直接跑 App 里那份
+`ZstdNative.kt`（kotlinc 编译）解码真实包，验证 Java 侧流式契约与 byte[] 搬运：
+
+```
+isAvailable=true version=1.5.7
+stream: bytes=1154723840 time=2.548s speed=432.2 MB/s   # 256 KiB read() 缓冲
+sha256 = 9baa2e9ebadd7ada80bd47e7c01175b2a2730b894dba4d09fff4885059d79791  # 与 zstd -d -c 一致
+bytewise: bytes=512000 time=0.395s                      # read() 单字节路径，sha 与原文一致
+```
+
+> 这只证明 **Java/Kotlin 侧逻辑与 JNI 契约正确**（含 EOF 排空、截断检测、read 两条路径）；
+> 真机 ART 上的耗时和端到端收益仍需 §9.6 的 A/B 实测。
+
+### 9.5 A/B 两个 APK（实测）
+
+| 变体 | 构建命令要点 | APK | 资产 |
+|---|---|---|---|
+| A：gzip | 默认 `ASSETS_DIR` | **332,268,436 B** | `assets/runtime.tar.gz`（331,468,194 B） |
+| B：zstd（采用） | `ASSETS_DIR=/tmp/assets-zstd`（只含 `runtime.tar.zst`） | **261,710,669 B** | `assets/runtime.tar.zst`（260,910,708 B） |
+
+- B 相对 A：**−70,557,767 B（−21.24%）**；两者都含同一 `lib/arm64-v8a/libzstddsh.so`（115,392 B）。
+- 两包资产内容一致（同一份 runtime 打 tar，只有压缩容器不同）；`runtime.tar.zst` 为 `zstd -9 -T0`
+  **单帧**，流式解码器可直接整包解。
+- B 的 APK 里没有 `runtime.tar.gz`；A 的 APK 里没有 `runtime.tar.zst`。
+
+```bash
+bash scripts/pack-runtime.sh --zstd --zstd-level 9 --out /tmp/assets-zstd/runtime.tar.zst
+ASSETS_DIR=/tmp/assets-zstd BUILD_DIR=/home/sfghhb/apkbuild-ab-b \
+  OUT_APK=/home/sfghhb/apkbuild-ab-b/com.dshago.apk bash scripts/manual-build.sh
+```
+
+### 9.6 真机 A/B 实测（2026-12-09，首次跑通）
+
+测量口径：`FirstRunInitializer` 的 `[init] 解压完成 <N>ms` **只含解压阶段**（不含同步/启动/等 8080；
+同步步骤已停用，见 `docs/KNOWN-LIMITS.md` 12.3）。每轮 `am force-stop` + 删 `files/runtime` 与
+`.initialized` + `logcat -c` 后冷启；每次安装后跑 3 轮，共各 6 轮。
+
+```bash
+# 设备槽内执行（脚本会自动清状态、抓日志、取中位）
+LABEL=gzip bash scripts/zstd-ab.sh 3
+LABEL=zstd bash scripts/zstd-ab.sh 3
+```
+
+| 变体 | 6 轮原始值（ms） | 中位 | 相对 A |
+|---|---|---|---|
+| A：gzip | 13453, 5851, 6364, 6260, 5682, 5668 | **6055.5 ms** | — |
+| B：zstd | 4258, 3979, 3869, 6024, 3940, 3835 | **3959.5 ms** | **−2096 ms（−34.6%，1.53×）** |
+
+判读：
+- 每批第一轮都偏慢（zstd 6024 / gzip 13453），是安装后首次冷启 + dexopt/IO 抖动；**中位数**已把影响压低。
+- zstd 的解压优势（−34.6%）与 §3.3 native 解码 2.77× 同向，但端到端只拿到 1.53× —— 因为写 6.3 万个文件
+  的 IO/元数据开销吃掉了部分收益（与 §3.3「端到端 1.14–1.38×」的结论一致）。
+- 结论：**采用 zstd**（体积 −21.2% + 首启解压 −34.6%），保留 gzip 回退路径（资产不存在时自动回退）。
+
+### 9.7 最终打包（已切换）
+
+`app/src/main/assets/` 现只保留 `runtime.tar.zst`（gzip 资产已移到 `/tmp/assets-backup/`），
+默认 `bash scripts/manual-build.sh` 即产出 zstd 版 APK（≈262 MB）。若现场需要 gzip 兼容包：
+
+```bash
+bash scripts/pack-runtime.sh                 # 重新生成 assets/runtime.tar.gz（与 .zst 可共存）
+# 注意：两者共存时 FirstRunInitializer 优先 .zst；APK 体积会多 316 MB，不建议一起打
+```

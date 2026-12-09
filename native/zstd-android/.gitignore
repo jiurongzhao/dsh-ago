@@ -1,0 +1,4 @@
+# 构建中间产物（zstd 源码、libzstd-decode.a、obj），由 scripts/build-zstd-android.sh 重建
+build/
+# 某些宿主环境在产物旁留下的 1 字节临时文件
+out/android-arm64/*.tmp*

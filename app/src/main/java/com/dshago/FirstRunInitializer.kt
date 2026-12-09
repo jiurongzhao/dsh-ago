@@ -1,6 +1,7 @@
 package com.dshago
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import java.io.File
 import java.net.HttpURLConnection
@@ -10,8 +11,9 @@ import java.net.URL
  * 首次启动自动初始化（「装完即用」）。
  *
  * 目标：用户安装 APK 后第一次点开，无需手动敲任何命令，自动完成：
- *   ① 解压内置 runtime（优先单文件 assets/runtime.tar.gz，用 [TarGzExtractor]；
- *      回退旧的多文件 assets/runtime/，用 [AssetExtractor]）到 App 私有目录（幂等）
+ *   ① 解压内置 runtime（优先单文件 `assets/runtime.tar.zst`（原生 zstd 解码，见
+ *      [ZstdNative]/[ZstdInputStreamNative]），其次 `assets/runtime.tar.gz`；回退旧的
+ *      多文件 assets/runtime/，用 [AssetExtractor]）到 App 私有目录（幂等）
  *   ② 复制/同步到可执行共享位置 /data/local/tmp/dsh-ago（root 模式）
  *      以及 /sdcard/dsh-ago（容器可读，失败则跳过）
  *   ③ 有 root 时用 su 后台启动 node 服务（/data/local/tmp/dsh-ago/bin/node）
@@ -76,6 +78,15 @@ object FirstRunInitializer {
     fun hasTarGz(ctx: Context): Boolean = runCatching {
         val names = ctx.assets.list("") ?: emptyArray()
         names.contains("runtime.tar.gz")
+    }.getOrDefault(false)
+
+    /**
+     * 是否内置 zstd 容器 assets/runtime.tar.zst（优先使用；解码器为 App 自带的
+     * libzstddsh.so，见 [TarGzExtractor.isZstdDecoderAvailable]）。
+     */
+    fun hasTarZst(ctx: Context): Boolean = runCatching {
+        val names = ctx.assets.list("") ?: emptyArray()
+        names.contains("runtime.tar.zst")
     }.getOrDefault(false)
 
     /**
@@ -145,43 +156,47 @@ object FirstRunInitializer {
     /** 首次初始化：解压 → 同步 → 启动 → 写标记。返回一个可读的阶段描述。 */
     private fun doInit(ctx: Context, onProgress: (String, Int) -> Unit): String {
         // ① 解压内置 runtime 到 App 私有目录（App 可直接写；再经 root 搬到可执行目录）
-        //    优先单文件 runtime.tar.gz（零损失）；不存在则回退旧的多文件 assets/runtime/。
-        val embedded = hasEmbeddedRuntime(ctx) || hasTarGz(ctx)
+        //    优先单文件 runtime.tar.zst（原生 zstd 解码，解压吞吐更高）；
+        //    其次 runtime.tar.gz；都不存在则回退旧的多文件 assets/runtime/。
+        val hasZst = hasTarZst(ctx)
+        val hasGz = hasTarGz(ctx)
+        val embedded = hasEmbeddedRuntime(ctx) || hasGz || hasZst
         if (embedded) {
             onProgress("正在解压运行环境…", 12)
             val local = File(ctx.filesDir, "runtime")
-            if (hasTarGz(ctx)) {
-                log("解压 assets/runtime.tar.gz → filesDir/runtime")
-                runCatching {
-                    val stats = TarGzExtractor.extract(ctx, "runtime.tar.gz", local.absolutePath) { entries, _ ->
-                        if (entries % 2000 == 0) {
-                            log("tar.gz 解压中… ${entries} 个条目")
-                            onProgress("正在解压运行环境…（${entries} 个条目）", 20)
-                        }
+            val zstUsable = hasZst && TarGzExtractor.isZstdDecoderAvailable()
+            when {
+                zstUsable -> extractRuntimeAsset(ctx, local, "runtime.tar.zst", "zstd", onProgress)
+                hasGz -> {
+                    if (hasZst) {
+                        log("assets 有 runtime.tar.zst 但原生解码库不可用（${ZstdNative.loadError()}），回退 runtime.tar.gz")
                     }
-                    log("tar.gz 解压完成，${stats.totalEntries} 个文件")
-                }.onFailure {
-                    log("tar.gz 解压失败：${it.message}")
+                    extractRuntimeAsset(ctx, local, "runtime.tar.gz", "gzip", onProgress)
                 }
-            } else {
-                log("解压 assets/runtime → filesDir/runtime")
-                runCatching {
-                    AssetExtractor.extract(ctx, "runtime", local.absolutePath)
-                }.onSuccess {
-                    log("解压完成：${local.absolutePath}")
-                }.onFailure {
-                    log("解压失败：${it.message}")
+                hasZst -> extractRuntimeAsset(ctx, local, "runtime.tar.zst", "zstd", onProgress)
+                else -> {
+                    log("解压 assets/runtime → filesDir/runtime")
+                    runCatching {
+                        AssetExtractor.extract(ctx, "runtime", local.absolutePath)
+                    }.onSuccess {
+                        log("解压完成：${local.absolutePath}")
+                    }.onFailure {
+                        log("解压失败：${it.message}")
+                    }
                 }
             }
         } else {
             log("assets 无内置 runtime（占位），跳过解压")
         }
 
-        // ② 同步到共享位置（root 目录可执行；sdcard 供容器读，失败跳过）
-        onProgress("正在同步到运行目录…", 38)
-        val stagedToRoot = syncToRoot(ctx, embedded)
-        val stagedToSdcard = syncToSdcard(ctx, embedded)
-        log("同步结果：root=$stagedToRoot sdcard=$stagedToSdcard")
+        // ② 同步到共享位置：**已停用**。
+        // 2026-12-09 起 node 直接从 App 私有 runtime 以 App uid exec（见 RootNodeLauncher.startFrom），
+        // 私有目录本身就是可执行目录；再 `cp -a` 约 1.1GB 到 /data/local/tmp 实测 64.8s、
+        // 写 /sdcard 再一份，既慢又会和私有实例抢 7070（首启 e2e 实测）。
+        // 如确实需要容器可读的共享副本，改走 scripts/init-root.sh（显式操作）。
+        log("跳过 /data/local/tmp 与 /sdcard 同步（私有 runtime 直接执行）")
+        val stagedToRoot = false
+        val stagedToSdcard = false
 
         // ③ 启动服务（root 用 su 后台启动；无 root 用 ProcessBuilder 从 filesDir exec）
         onProgress("正在启动服务…", 70)
@@ -197,6 +212,38 @@ object FirstRunInitializer {
             embedded -> "embedded-staged"
             stagedToRoot || stagedToSdcard -> "runtime-detected"
             else -> "no-runtime"
+        }
+    }
+
+    /**
+     * 解压单个 runtime 资产，并打一行**可被 A/B 脚本 grep 的计时日志**：
+     * `[init] 解压完成 <N>ms（<format>，<entries> 条目）`（logcat tag = [TAG]）。
+     *
+     * 失败不抛出（保持原有「写标记、下次重试」语义），只记失败日志。
+     */
+    private fun extractRuntimeAsset(
+        ctx: Context,
+        local: File,
+        assetPath: String,
+        format: String,
+        onProgress: (String, Int) -> Unit,
+    ) {
+        log("解压 assets/$assetPath（$format）→ filesDir/runtime")
+        val t0 = SystemClock.elapsedRealtime()
+        var entries = 0
+        runCatching {
+            val stats = TarGzExtractor.extractAuto(ctx, assetPath, local.absolutePath) { n, _ ->
+                if (n % 2000 == 0) {
+                    log("$format 解压中… $n 个条目")
+                    onProgress("正在解压运行环境…（$n 个条目）", 20)
+                }
+            }
+            entries = stats.totalEntries
+        }.onSuccess {
+            val ms = SystemClock.elapsedRealtime() - t0
+            log("解压完成 ${ms}ms（$format，$entries 条目）")
+        }.onFailure {
+            log("$format 解压失败（${SystemClock.elapsedRealtime() - t0}ms）：${it.message}")
         }
     }
 

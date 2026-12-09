@@ -3,7 +3,7 @@
   "channel": "stable",
   "version": "153.0.8010.37",
   "package": "org.cromite.cromite",
-  "url": "https://gh-proxy.com/https://github.com/uazo/cromite/releases/download/v153.0.8010.37-11507ac1061b5ea227806f5e84db5a57df6ccf6a/arm64_ChromePublic.apk",
+  "url": "https://ghfast.top/https://github.com/uazo/cromite/releases/download/v153.0.8010.37-11507ac1061b5ea227806f5e84db5a57df6ccf6a/arm64_ChromePublic.apk",
   "size": 323809949,
   "sha256": "9db12af1af021f42b4371e76d0e9fe476a7085bbbbc76bc410a538d028bf6071",
   "releaseTag": "v153.0.8010.37-11507ac1061b5ea227806f5e84db5a57df6ccf6a",
@@ -26,6 +26,7 @@
     }
   },
   "mirrors": [
+    "https://gh-proxy.com/https://github.com/uazo/cromite/releases/download/v153.0.8010.37-11507ac1061b5ea227806f5e84db5a57df6ccf6a/arm64_ChromePublic.apk",
     "https://github.com/uazo/cromite/releases/download/v153.0.8010.37-11507ac1061b5ea227806f5e84db5a57df6ccf6a/arm64_ChromePublic.apk"
   ],
   "manifestUrl": "https://gitee.com/REPLACE_ME/dsh-ago/raw/main/kernel/manifest.json",
@@ -34,6 +35,8 @@
     "真实 APK 体积 305–324MB（本次清单指向的 arm64_ChromePublic.apk 为 323809949 字节），未随仓库分发（distributed=false），本仓库只托管这份清单与脚本。",
     "version/size/sha256 取自 GitHub Release API assets[].size 与 assets[].digest（sha256: 前缀已去掉），2026-12-09 实测：tag=v153.0.8010.37-11507ac1061b5ea227806f5e84db5a57df6ccf6a，size 与 gh-proxy HEAD 返回的 Content-Length 一致。",
     "sha256 字段留空字符串即跳过哈希校验（只校验 size）；填了就必须校验，不匹配一律拒绝安装。",
-    "manifestUrl/REPLACE_ME 是占位符：把本仓库推到自己的 gitee/GitHub 仓库后替换成真实 raw 地址，即可用 --remote 做在线检查；脚本会把含 REPLACE_ME 的地址视为未配置。"
+    "manifestUrl/REPLACE_ME 是占位符：把本仓库推到自己的 gitee/GitHub 仓库后替换成真实 raw 地址，即可用 --remote 做在线检查；脚本会把含 REPLACE_ME 的地址视为未配置。",
+    "镜像实测（2026-12-09，本机：云手机 Android 10 / arm64 / 同一出口网络）：github 直连超时；gh-proxy.com ≈90 KB/s（308MB 约 1 小时）；ghfast.top ≈0.85–1.4 MB/s（实测 292MB 续传段 218.5s，整套 --apply 约 5 分钟）；gh-proxy.net 返回 200 但只有 195 字节错误页；hub.gitmirror/ghproxy.cc/gh.llkk.cc 全部超时。因此 url 默认改为 ghfast.top，gh-proxy.com 与 github 直连作 mirrors。",
+    "2026-12-09 真机 --apply 已跑通（此前仅 --check）：323,809,949 B 下载 → size + sha256 校验通过 → pm install Success → dumpsys versionName=153.0.8010.37 / versionCode=801003702 / minSdk=29 / targetSdk=36。详见 docs/KERNEL-UPDATE.md「实测记录」。"
   ]
 }

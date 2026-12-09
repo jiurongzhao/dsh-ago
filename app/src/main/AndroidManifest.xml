@@ -55,6 +55,20 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- 静态快捷方式：长按图标 →「检查运行环境更新」（资源见 res/xml/shortcuts.xml） -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity>
+
+        <!-- 运行环境更新页：RuntimeUpdater 的 UI 入口（检查/应用 runtime 清单，免重装 APK）。
+             exported=true 仅为了 `am start -n com.dshago/.UpdateActivity` 可直接测试；
+             页面无敏感数据，更新动作本身由 RuntimeUpdater 的锁 + sha256 校验兜底。 -->
+        <activity
+            android:name=".UpdateActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard">
         </activity>
 
         <!-- 主容器：ActivityView 嵌入 Chromium，降级 WebView（内部入口，不再对外） -->

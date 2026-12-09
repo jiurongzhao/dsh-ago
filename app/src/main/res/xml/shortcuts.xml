@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  静态快捷方式：长按桌面图标 →「检查运行环境更新」→ 直接打开 UpdateActivity。
+  由 InitActivity 上的 <meta-data android:name="android.app.shortcuts"> 引用（见 AndroidManifest.xml）。
+  label 属性必须是 string 资源引用，故资源定义在 values/strings_update.xml 与 values-zh/strings_update.xml。
+-->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="check_runtime_update"
+        android:enabled="true"
+        android:icon="@drawable/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_check_update_short"
+        android:shortcutLongLabel="@string/shortcut_check_update_long">
+        <intent
+            android:action="android.intent.action.MAIN"
+            android:targetPackage="com.dshago"
+            android:targetClass="com.dshago.UpdateActivity" />
+    </shortcut>
+</shortcuts>

@@ -16,7 +16,7 @@
 #     -> aapt2 link（生成 base.apk + resources.arsc + R.java，-R 带上资源包）
 #     -> javac R.java -> kotlinc 编译全部 Kotlin 文件（classpath 带上已生成的 R.class）
 #     -> d8 转 classes.dex
-#     -> python zipfile 把 classes.dex 塞进 base.apk
+#     -> python zipfile 把 classes.dex + jniLibs/*.so（lib/<abi>/，STORED）塞进 base.apk
 #     -> keytool 生成 keystore -> apksigner 签名 -> apksigner verify
 #
 set -euo pipefail
@@ -34,7 +34,10 @@ OUT_APK="${OUT_APK:-$BUILD_DIR/com.dshago.apk}"
 APP_DIR="$REPO/app"
 MANIFEST="$APP_DIR/src/main/AndroidManifest.xml"
 SRC_DIR="$APP_DIR/src/main/java/com/dshago"
-ASSETS_DIR="$APP_DIR/src/main/assets"
+# assets 目录可覆盖（A/B 用：只含 runtime.tar.zst 的资产目录，见 docs/STARTUP-LEVERS.md）
+ASSETS_DIR="${ASSETS_DIR:-$APP_DIR/src/main/assets}"
+# 原生库目录：打包时以 lib/<abi>/<name>.so 放进 APK（System.loadLibrary 从 APK 解出）
+JNI_LIBS_DIR="${JNI_LIBS_DIR:-$APP_DIR/src/main/jniLibs}"
 RES_DIR="$APP_DIR/src/main/res"
 
 ANDROID_JAR="$SDK/platforms/android-34/android.jar"
@@ -60,7 +63,7 @@ else
 fi
 
 # 2. aapt2 link：生成 base.apk（编译后的 AndroidManifest + resources.arsc）和 R.java
-echo "==> [2/8] aapt2 link"
+echo "==> [2/8] aapt2 link（-A $ASSETS_DIR）"
 LD_LIBRARY_PATH="$AAPT2_LD" "$AAPT2" link \
   -o "$BUILD_DIR/base.apk" \
   -I "$ANDROID_JAR" \
@@ -98,16 +101,31 @@ done < <(find "$BUILD_DIR/classes" -name '*.class' -print0)
   "$KOTLIN_LIB/kotlin-stdlib-jdk7.jar" \
   "$KOTLIN_LIB/kotlin-stdlib-jdk8.jar"
 
-# 6. 用 python zipfile 把 classes.dex 塞进 base.apk（本机无 zip 命令）
-echo "==> [6/8] 组包：classes.dex -> base.apk"
+# 6. 用 python zipfile 把 classes.dex + jniLibs/*.so 塞进 base.apk（本机无 zip 命令）
+#    原生库必须位于 APK 的 lib/<abi>/ 下（System.loadLibrary("zstddsh") 会解出
+#    lib/arm64-v8a/libzstddsh.so）；用 STORED 存放（.so 已压缩收益小、免解压更稳）。
+echo "==> [6/8] 组包：classes.dex + jniLibs -> base.apk"
+echo "    assets: $ASSETS_DIR"
 cp "$BUILD_DIR/base.apk" "$BUILD_DIR/unsigned.apk"
-python3 - "$BUILD_DIR/unsigned.apk" "$BUILD_DIR/dex/classes.dex" <<'PY'
-import sys, zipfile
-apk, dex = sys.argv[1], sys.argv[2]
+python3 - "$BUILD_DIR/unsigned.apk" "$BUILD_DIR/dex/classes.dex" "$JNI_LIBS_DIR" <<'PYJNI'
+import os, sys, zipfile
+apk, dex, jni = sys.argv[1], sys.argv[2], sys.argv[3]
 with zipfile.ZipFile(apk, 'a', compression=zipfile.ZIP_DEFLATED) as z:
     z.write(dex, 'classes.dex')
-print('added classes.dex ->', apk)
-PY
+    print('added classes.dex ->', apk)
+    if os.path.isdir(jni):
+        for abi in sorted(os.listdir(jni)):
+            d = os.path.join(jni, abi)
+            if not os.path.isdir(d):
+                continue
+            for name in sorted(os.listdir(d)):
+                if not name.endswith('.so'):
+                    continue
+                src = os.path.join(d, name)
+                arc = 'lib/%s/%s' % (abi, name)
+                z.write(src, arc, compress_type=zipfile.ZIP_STORED)
+                print('added %s (%d B, STORED)' % (arc, os.path.getsize(src)))
+PYJNI
 
 # 7. keytool 生成签名用的 keystore（已存在则复用，保证可覆盖安装）
 echo "==> [7/8] keytool 生成 keystore"

@@ -316,3 +316,110 @@ adb shell su -c 'curl -s -D - -o /dev/null http://127.0.0.1:8080/ | grep -i set-
 - root、SELinux 降级、静默安装、关闭沙箱都是**你自己在设备上做的选择**；
   由此产生的数据丢失、账号泄露、设备损坏、服务条款违反，责任由你承担。
 - 如果上述任何一条你无法接受，**请不要安装**。
+
+---
+
+## 12. 2026-12-09 实测新增边界（必读）
+
+这一节是今天在真机上跑通「内核更新 + App 内 runtime 更新 + 嵌入式浏览器」之后新增的代价与限制，
+与前面各节冲突时以本节为准。
+
+### 12.1 本云手机不接受合成输入（影响所有自动化验收）
+
+实测（root 下）：
+
+```text
+tsu -c 'input tap 540 1478'      # 退出码 0
+tsu -c 'input swipe 540 1200 540 400 200'   # 退出码 0
+tsu -c 'input keyevent 3'        # 退出码 0
+```
+
+**界面没有任何变化**：对照实验在 Settings 里做 swipe，前后 `screencap` 的 md5 完全相同；
+`mCurrentFocus` 也不变。结论：本机（云手机 wuying 实例）不接受 via-shell 的合成输入。
+
+影响：
+- 任何「需要点一下」的流程都不能由 agent 自动验证；本轮把 `UpdateActivity` 做成支持
+  `--es action check|apply` 的 intent 入口，就是为了可自动化验收。
+- 人工通过云手机管理端（客户端）操作仍然正常；这是环境限制，不是 App 的限制。
+- 浏览器 First Run（FRE）无法自动点掉，只能预置 prefs（见 12.5）。
+
+### 12.2 反代改为「服务端持有 dsh cookie」——本机鉴权边界进一步变弱
+
+旧实现依赖浏览器存 cookie（补 token → 303 → 浏览器带 cookie）。Cromite 默认**不存 cookie**
+（Cookie DB 为空），实测直接 `ERR_TOO_MANY_REDIRECTS`。现在反代自己完成握手、在服务端持有
+`dsh-auth-*`，浏览器不需要也不该有 cookie（WS upgrade 同样处理）。
+
+代价（比 `docs/KNOWN-LIMITS.md` 第 3 节原先描述的更弱）：
+- 同机任意进程 `GET http://127.0.0.1:8080/` **直接拿到已认证的 DSH UI**，不需要 cookie、不需要 token；
+  它随后可以正常调用 UI/API（含官方终端的 WebSocket，实测 `101 Switching Protocols`）。
+- 也就是说，鉴权防线从「cookie 自动发放」退化为「**8080 就是已认证通道**」。
+  在本工程已假设设备 root + 同机可信任的前提下这不是新增攻击面，但它确实更弱，
+  缓解方案（App 私有 header/文件凭证、只接受内嵌 Chromium 的请求）**仍未实现**。
+
+### 12.3 node 的部署形态：App uid 子进程 + 私有 runtime（不再复制 /data/local/tmp）
+
+当前实际形态：
+
+```text
+node = /data/user/0/com.dshago/files/runtime/bin/node server/start.js --port 7070 --proxy-port 8080
+uid  = App uid（不是 root）；父进程 = com.dshago（或启动后由 init 收养）
+```
+
+为什么改：首启/更新时把 1.1GB 的 `vendor-current` `cp -a` 到 `/data/local/tmp/dsh-ago`
+**实测 64.8s**，而 `RootBootstrap.su` 硬超时 15s → 旧实现的应用内更新必然失败。
+现在 node 直接从私有 runtime exec（`RootNodeLauncher.startFrom`），零大文件复制。
+
+代价：
+- node 与 App 同属一个 uid/进程组，App 进程组被系统杀掉时 node 一起死；
+  「服务自愈」靠前台服务 `DshServerService` 的 5s 监控重新拉起（不是 root 守护进程）。
+- 不再有 `/data/local/tmp/dsh-ago` 与 `/sdcard/dsh-ago` 的共享副本（`FirstRunInitializer` 的同步步骤已停用）；
+  需要容器可读副本时走 `scripts/init-root.sh` 这类显式操作。
+
+### 12.4 App 的 root 来自 Magisk 策略放行
+
+本机根管理器是 Magisk（`/system/bin/su -> ./magisk`）。App（uid 10102）原先**没有**被放行，
+所以它一直走无 root 路径（`su` 调用静默失败，见旧文档里「root 启动 node」与实际不符）。
+
+本轮用 root 手工放行：
+
+```bash
+tsu -c 'magisk --sqlite "INSERT OR REPLACE INTO policies (uid,policy,until,logging,notification) \
+  VALUES (10102,2,0,1,1)"'
+```
+
+放行后 `pm grant`、写其它 App 的 `shared_prefs`、静默安装浏览器才能工作；
+普通手机上这等价于「用户第一次弹窗点允许」。
+
+### 12.5 嵌入式浏览器（Cromite）能用了，但有三个前提
+
+内核由 `scripts/update-kernel.sh` 单独安装（Cromite 153.0.8010.37），App 通过 `ActivityView`
+把它嵌进自己的窗口（实测 `dumpsys display` 有 `mDisplayId=11` 的虚拟显示，截图见
+`docs/KERNEL-UPDATE.md`）。前提：
+
+1. **包名动态解析**：清单装的是 `org.cromite.cromite`，旧代码写死 `org.chromium.chrome.browser`
+   → 永远走系统 WebView。已改成按已装包解析（prefs `kernel.browser.package` 可覆盖）。
+2. **预置首次运行状态**：FRE 会停在「Welcome to Cromite」。在 `app_chrome` 与 `shared_prefs`
+   全清的空状态下，先写下面两份 XML 再启动，可直接进 `chrome.Main`（实测）：
+   `shared_prefs/org.cromite.cromite_preferences.xml` 与 `shared_prefs/ChromePrefs.xml`，
+   各加 `<boolean name="first_run_flow" value="true" />`。
+   App 侧 `ChromiumProvisioner.prepareSync` 会自动做（需 root；只做一次）。
+3. **反代服务端 cookie**：否则 Cromite 不存 cookie → 303 死循环（见 12.2）。
+
+不满足任一前提时 App 会退回系统 WebView（可用，但内核版本旧）。
+
+### 12.6 打包与体积（zstd App 侧已落地）
+
+- App 内已带自编 `lib/arm64-v8a/libzstddsh.so`（115,392 B，NEEDED 仅 libc/libm/libdl）。
+- 资产两种形态：`runtime.tar.gz`（331MB）与 `runtime.tar.zst`（zstd -9，约 249MB）；
+  `FirstRunInitializer` 优先 `.zst`，原生解码器不可用时回退 `.gz`。
+- APK 实测：gzip **332,264,340 B** vs zstd **261,681,997 B**（**−70,582,343 B / −21.2%**）。
+  首启解压实测数字见 `docs/STARTUP-LEVERS.md` 的 A/B 表。
+
+### 12.7 工具链/网络的事实修正
+
+- **curl 是 Android bionic 版**（`/system/bin/curl 7.64.1`），不是容器 curl：
+  `curl -o /tmp/x` 实测 **rc=23（写失败）**；写 `/data/local/tmp` 正常。
+  「`-o` 被容器钩子吞」的旧说法不准确——真正原因是 bionic curl 写容器路径失败。
+  脚本里下载到容器路径一律用 shell 重定向 `>`。
+- `raw.githubusercontent.com` 在本机不可达（curl 退出码 1）；GitHub release 直连超时。
+  可靠镜像实测：`ghfast.top` ≈0.85–1.4 MB/s；`gh-proxy.com` ≈90 KB/s；`gh-proxy.net` 返回 195B 错误页。

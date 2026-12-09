@@ -36,6 +36,9 @@ class MainActivity : Activity() {
         // 秒开：先起渲染容器（WebView/ActivityView 提前创建 + loadUrl），
         // 权限/服务初始化延后异步执行，不阻塞首帧。
         // 关键：内置 Chromium 未安装时直接走 WebView，避免 ActivityView 3s 降级黑屏等待。
+        // 已装内核（如 update-kernel.sh 装的 Cromite）时，先预置「跳过首次运行」的 prefs：
+        // 只在第一次见到该包时做（~百毫秒 su），之后启动零开销；不做的话 ActivityView 会停在 FRE。
+        ChromiumProvisioner.prepareSync(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && EmbeddedChromium.isAvailable(this)) {
             setupActivityView()
         } else {

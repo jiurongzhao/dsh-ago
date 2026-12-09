@@ -359,3 +359,121 @@ assets 只读塞不进去。所以 `RuntimeUpdater` 的做法是：
 
    包内 `server/` 只有 `start.js`、`package.json`、`node_modules/`，**不含** `panel.js` /
    `static/`；旧注入路径与 8081 PTY 的残留检查见 [FIRST-RUN](FIRST-RUN.md) §九。
+
+---
+
+## 真机端到端记录（2026-12-09，首次跑通）
+
+> 设备：云手机 SM-S711U1 / Android 10 / API 29 / arm64；APK：`/home/sfghhb/apkbuild-final/com.dshago.apk`
+> （**261,710,741 B**，sha256 `53b4f52ec6edf26e72749d39f71f5f7560275a1ce835ad694d994a20ae6eb105`，apksigner v3；
+> 资产已切到 `runtime.tar.zst`，见 `docs/STARTUP-LEVERS.md` §9.7）。
+> 本轮 e2e 在该最终包上**从 pm clear 的全新状态**又跑了一遍：apply **25,900 ms**、`runtime.version=0.2.3-alpha.5`、
+> 8080=200（下面第 3 节的 28,474ms 是同日稍早 gzip 资产包的第一次成功）。
+> 上级背景：**上游没有比 0.2.3-alpha.4 更新的版本**（`npm view @deepseek-ai/dsh dist-tags` → `alpha=0.2.3-alpha.4`，`latest=0.2.2-rc.5`），所以测试载荷用 scripts/make-test-runtime.sh 造的**合成版本 0.2.3-alpha.5**（内容 = 本机 runtime，唯一差别是 `vendor-current/node_modules/@deepseek-ai/dsh/package.json` 的 version；文档与日志都按「合成版本」标注）。
+
+### 0. 测试环境怎么搭（可复现）
+
+```bash
+# 1) 载荷 + 清单 + 支持 Range 的本地源（127.0.0.1:18080，App 与容器同一 loopback）
+bash scripts/make-test-runtime.sh --build --manifest --serve
+#    产物：/tmp/dsh-serve/runtime-0.2.3-alpha.5.tar.gz
+#          size=331,467,451  sha256=66b998ef843ce68792d568d191d9b0fcbba90b708a3658742b6ef0a81b259489
+#          manifest.json：version=0.2.3-alpha.5，url=http://127.0.0.1:18080/...
+
+# 2) 安装待测 APK（pm 读不到容器路径，必须先 cp 到 /data/local/tmp）
+bash scripts/e2e-runtime-update.sh install
+
+# 3) 触发（本云手机**不接受合成输入**：input tap/swipe/keyevent 退出码 0 但界面不变，
+#    所以 UpdateActivity 支持 intent 直接跑，见 app/src/main/java/com/dshago/UpdateActivity.kt）
+bash scripts/e2e-runtime-update.sh check
+bash scripts/e2e-runtime-update.sh apply
+```
+
+### 1. 更新前状态
+
+```text
+8080                     HTTP 303（旧反代：补 token → 303 下发 cookie）
+files/runtime            真实目录（首启解压产物，0.2.3-alpha.4）
+files/runtime.version    缺失
+node                     pid 7822，App uid，cmdline: .../files/runtime/bin/node server/start.js --port 7070 --proxy-port 8080
+.dsh/.anonymous-user-id  31303f57…（sha256）
+.dsh/.credentials.yaml   3e90c2ea…（sha256）
+```
+
+### 2. check
+
+```text
+[update] intent action=check manifest_url=http://127.0.0.1:18080/manifest.json
+[update] manifest_url overridden=http://127.0.0.1:18080/manifest.json
+[update] check current=0.2.3-alpha.4 remote=0.2.3-alpha.5 available=true error=null
+```
+
+### 3. apply（成功路径，真实数字）
+
+```text
+[update] apply ok=true version=0.2.3-alpha.5 rolledBack=false restartNeeded=false error=null
+[update] apply cost=28474ms        # 下载 331MB（本机回环）+ sha256 + 解压 71,433 条 / 1.01GB + 切换 + 重启 + 健康检查
+```
+
+更新后：
+
+```text
+8080                     HTTP 200（新反代：服务端持有 cookie，浏览器无需 cookie）
+files/runtime.version    0.2.3-alpha.5
+files/runtime            -> runtime-0.2.3-alpha.5（软链）
+node                     pid 51900，cmdline: .../files/runtime-0.2.3-alpha.5/bin/node server/start.js --port 7070 --proxy-port 8080
+dsh package.json         "version": "0.2.3-alpha.5"
+.dsh/.anonymous-user-id  31303f57…（与更新前一致 → 用户状态已迁移）
+.dsh/.credentials.yaml   3e90c2ea…（一致）
+```
+
+`.dsh` 迁移是 apply 新增的一步（`carryOverDshState`）：首启产物 `files/runtime/.dsh` 在切换前复制到
+`files/runtime-<ver>/.dsh`；失败只记日志，**不会让更新失败**。
+
+### 4. 「已是最新」路径
+
+同一份清单再 apply（版本相同）：
+
+```text
+[update] apply ok=true version=0.2.3-alpha.5 rolledBack=false restartNeeded=false error=null
+```
+
+不重新下载（清单 version == runtime.version 且 active runtime 存在 → 直接返回）。
+
+### 5. 失败路径（清单 sha256 全 0，version 故意写成 0.2.3-alpha.6）
+
+```text
+[update] apply ok=false version=null rolledBack=false restartNeeded=false
+  error=完整性校验失败：sha256 不一致：实际 66b998ef843ce68792d568d191d9b0fcbba90b708a3658742b6ef0a81b259489
+        / 清单 0000000000000000000000000000000000000000000000000000000000000000（已删除损坏分片）
+```
+
+耗时 2.1s；**runtime 未切换**（`runtime.version` 仍是 0.2.3-alpha.5、软链不变）、**8080 仍 200**、node 未重启。
+
+### 6. 这次 e2e 修掉的 4 个真 bug（旧实现跑不到成功）
+
+| # | 症状 | 根因 | 修法 |
+|---|---|---|---|
+| 1 | `syncToRoot` 必失败 → apply 直接报「同步失败」 | `cp -a vendor-current`（1.1GB）**实测 64.8s**，`RootBootstrap.su` 硬超时 15s | 不再复制到 /data/local/tmp；改用 `RootNodeLauncher.restartFromRuntimeDir` 从私有 runtime 直接 ProcessBuilder 起 node |
+| 2 | 健康检查失败 → 误回滚 | `pkill` 只杀 `start.js` 父进程；它 spawn 的 `node lib/bin.js web --port 7070` 被 init 收养、继续占 7070 → 新 node `EADDRINUSE` 退出 | 停进程后按「runtime 路径 + `bin[.]js`」正则（方括号防 su 包装进程自匹配）杀掉 dsh 子进程，并等 7070/8080 真正释放 |
+| 3 | 有 root 时监控线程把 1.6GB 又解压到 /data/local/tmp | `RootNodeLauncher.launch()` 优先 root 路径 | 优先私有 `files/runtime`（存在 node/start.js 时），root 路径仅作兜底 |
+| 4 | 更新后 DSH 登录/配置丢失 | 新 runtime 目录没有 `.dsh` | 切换前 `carryOverDshState` 复制 |
+
+另外发现但**不属于本通道**：内核（Cromite）曾被 `ChromiumProvisioner` 写死的包名判定为「未安装」，
+详见 `docs/KERNEL-UPDATE.md` 的实测记录（已修：按已装包动态解析 + 预置首次运行状态）。
+
+### 7. 仍未验证 / 限制
+
+- 载荷是**合成版本**（上游没有 0.2.3-alpha.5），只验证了通道与文件系统行为，不代表真实上游升级的兼容性。
+- 断点续传（下载中断后 `Range` 续传）没有在真机上做「中途 kill」实验；本地源已实测 `Range: bytes=1000-` → 206。
+- 下载源只测了本机回环（≈100MB/s 级）；真实 Gitee 附件的速度取决于现场网络。
+- 设备上 App 的 root 是事先用 `magisk --sqlite` 给 uid 10102 放行的（`tsu -c 'magisk --sqlite "INSERT OR REPLACE INTO policies ..."'`）；普通手机上需要用户点一次 Magisk 授权。
+
+
+### 8. 更新通道的载荷格式（重要）
+
+`RuntimeUpdater.extractTarball` 仍用**内置 gzip 解压器**（`GZIPInputStream`），所以
+**App 内更新的载荷必须是 `tar.gz`**；只有「首启解压」支持 `runtime.tar.zst`（zstd 原生解码）。
+两者目前不统一：`scripts/make-test-runtime.sh` 与 `scripts/release-runtime.sh` 产出的都是 tar.gz，
+所以更新通道可用；若以后想统一成 zstd，需要把 `RuntimeUpdater` 的解压入口也换成
+`TarGzExtractor.extractAuto`（磁盘 File → InputStream 版），本轮未做，属于明确未验证项。
