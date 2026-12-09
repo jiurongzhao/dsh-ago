@@ -8,3 +8,9 @@ logs/
 vendor/
 vendor-*/
 vendor-current
+
+# 打包产物：首启解压用的 runtime（1GB+，由 scripts/pack-runtime.sh 生成，不入库）
+app/src/main/assets/runtime/*
+!app/src/main/assets/runtime/.gitkeep
+# 子智能体临时工作目录
+.bionic-node-work/

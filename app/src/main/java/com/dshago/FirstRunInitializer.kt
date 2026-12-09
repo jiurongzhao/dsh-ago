@@ -1,0 +1,297 @@
+package com.dshago
+
+import android.content.Context
+import android.util.Log
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * 首次启动自动初始化（「装完即用」）。
+ *
+ * 目标：用户安装 APK 后第一次点开，无需手动敲任何命令，自动完成：
+ *   ① 解压 assets/runtime/ 到 App 私有目录（幂等，用 [AssetExtractor]）
+ *   ② 复制/同步到可执行共享位置 /data/local/tmp/dsh-ago（root 模式）
+ *      以及 /sdcard/dsh-ago（容器可读，失败则跳过）
+ *   ③ 有 root 时用 su 直接后台启动 node 服务（nohup ./node server/start.js）
+ *   ④ 无 root 时交给 [InitActivity] 走「复制命令 / 打开容器终端」兜底
+ *   ⑤ 写 filesDir/.initialized 标记文件（含版本号，升级 APK 时重跑）
+ *
+ * 全程通过 `(step, progress)` 回调进度给 UI；每步结果同时写 logcat（tag = dshago）。
+ *
+ * 体积现实（见 docs/FIRST-RUN.md）：全量 runtime 约 1.06 GB（打包后 APK 约 360 MB）。
+ * 本类不负责裁剪，只负责「有 runtime 就解压/启动，没有就优雅降级」。
+ */
+object FirstRunInitializer {
+
+    const val TAG = "dshago"
+
+    /** filesDir 下的初始化标记文件名（内容 = versionName）。 */
+    const val MARKER_NAME = ".initialized"
+
+    /** 可执行运行目录（root 模式，node 必须从这里 exec）。 */
+    const val ROOT_DIR = "/data/local/tmp/dsh-ago"
+
+    /** 容器可读的共享目录（无 root / 容器终端路径）。 */
+    const val SDCARD_DIR = "/sdcard/dsh-ago"
+
+    /** 容器终端包名（Cortex）。 */
+    const val CONTAINER_PKG = "org.cortex.terminal"
+
+    /** 反向代理地址（server/start.js 的 8080）。 */
+    const val PROXY_URL = "http://127.0.0.1:8080/"
+
+    /** 无 root 兜底：复制到剪贴板的启动命令。 */
+    const val BOOTSTRAP_CMD = "bash /sdcard/dsh-ago/container-bootstrap.sh"
+
+    /** 等待服务就绪的上限。 */
+    const val MAX_READY_MS = 60_000L
+
+    /** 轮询间隔。 */
+    private const val POLL_MS = 1_000L
+
+    /** 进程级「仅一个初始化线程」标记，避免重复点按图标触发并发解压。 */
+    @Volatile
+    private var running = false
+
+    data class Result(val started: Boolean, val detail: String)
+
+    /** 当前 APK 的 versionName（标记文件内容，用于升级重跑）。 */
+    fun currentVersion(ctx: Context): String = runCatching {
+        ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+    }.getOrDefault("0")
+
+    /** 是否已初始化（标记文件存在且版本一致）。 */
+    fun isInitialized(ctx: Context): Boolean {
+        val marker = File(ctx.filesDir, MARKER_NAME)
+        return marker.exists() && marker.readText().trim() == currentVersion(ctx)
+    }
+
+    /**
+     * 是否有内置 runtime：assets/runtime 下存在 .gitkeep / README.txt 之外的真实条目。
+     * 打包脚本 scripts/pack-runtime.sh 会把 node / server / vendor-current 塞进这里。
+     */
+    fun hasEmbeddedRuntime(ctx: Context): Boolean = runCatching {
+        val names = ctx.assets.list("runtime") ?: emptyArray()
+        names.any { it != ".gitkeep" && it != "README.txt" }
+    }.getOrDefault(false)
+
+    /**
+     * 主入口。阻塞执行（调用方务必放到后台线程），通过 [onProgress] 回报进度。
+     *
+     * @return started=true 表示 8080 已就绪，可以切 WebView；false 表示需要兜底交互。
+     */
+    fun run(ctx: Context, onProgress: (String, Int) -> Unit): Result {
+        if (!markRunning()) {
+            // 已有初始化线程在跑：不再重复解压，只等待服务就绪
+            log("已有初始化线程在跑，仅等待服务就绪")
+            onProgress("初始化进行中，等待服务就绪…", 80)
+            val ready = waitReady(MAX_READY_MS)
+            if (ready) onProgress("服务已就绪", 100)
+            return Result(ready, "init-in-progress")
+        }
+        try {
+            log("FirstRunInitializer 开始，version=${currentVersion(ctx)}")
+            return try {
+                onProgress("正在检查运行环境…", 5)
+
+                val detail: String
+                if (isInitialized(ctx)) {
+                    log("已初始化（版本标记一致），跳过解压/同步，直接检测服务")
+                    detail = "already-initialized"
+                } else {
+                    detail = doInit(ctx, onProgress)
+                }
+
+                onProgress("正在等待服务就绪…", 88)
+                val started = waitReady(MAX_READY_MS)
+                if (started) {
+                    onProgress("服务已就绪", 100)
+                    log("服务就绪：$PROXY_URL")
+                } else {
+                    onProgress("服务未就绪（${MAX_READY_MS / 1000}s 超时）", 100)
+                    log("服务未就绪，进入兜底交互")
+                }
+                Result(started, detail)
+            } catch (t: Throwable) {
+                log("初始化异常：${t.message}")
+                onProgress("初始化失败：${t.message}", 100)
+                Result(false, "error:${t.message}")
+            }
+        } finally {
+            running = false
+        }
+    }
+
+    /** 抢占运行标记；已被占用返回 false。 */
+    @Synchronized
+    private fun markRunning(): Boolean {
+        if (running) return false
+        running = true
+        return true
+    }
+
+    /** 首次初始化：解压 → 同步 → 启动 → 写标记。返回一个可读的阶段描述。 */
+    private fun doInit(ctx: Context, onProgress: (String, Int) -> Unit): String {
+        // ① 解压内置 runtime 到 App 私有目录（App 可直接写；再经 root 搬到可执行目录）
+        val embedded = hasEmbeddedRuntime(ctx)
+        if (embedded) {
+            onProgress("正在解压运行环境…", 12)
+            log("解压 assets/runtime → filesDir/runtime")
+            val local = File(ctx.filesDir, "runtime")
+            runCatching {
+                AssetExtractor.extract(ctx, "runtime", local.absolutePath)
+            }.onSuccess {
+                log("解压完成：${local.absolutePath}")
+            }.onFailure {
+                log("解压失败：${it.message}")
+            }
+        } else {
+            log("assets/runtime 无内置 runtime（占位），跳过解压")
+        }
+
+        // ② 同步到共享位置（root 目录可执行；sdcard 供容器读，失败跳过）
+        onProgress("正在同步到运行目录…", 38)
+        val stagedToRoot = syncToRoot(ctx, embedded)
+        val stagedToSdcard = syncToSdcard(ctx, embedded)
+        log("同步结果：root=$stagedToRoot sdcard=$stagedToSdcard")
+
+        // ③ 启动服务（有 root 用 su 后台启动；无 root 交给 UI 兜底）
+        onProgress("正在启动服务…", 70)
+        val started = startService()
+        log("启动尝试：started=$started")
+
+        // ④ 写标记（无论启动成败都写，避免每次打开都重复全量解压；失败下次再跑）
+        onProgress("正在写入初始化标记…", 80)
+        writeMarker(ctx)
+
+        return when {
+            started -> "started"
+            embedded -> "embedded-staged"
+            stagedToRoot || stagedToSdcard -> "runtime-detected"
+            else -> "no-runtime"
+        }
+    }
+
+    /**
+     * runtime 顶层条目（与 scripts/pack-runtime.sh 的产物一致）。
+     * 不包含顶层 node_modules：server 依赖放在 server/node_modules，vendor 依赖放在
+     * vendor-current/node_modules，start.js 会自动按目录向上解析。
+     */
+    private val RUNTIME_ENTRIES = arrayOf("node", "server", "vendor-current", "container-bootstrap.sh", "scripts")
+
+    /** 把 runtime 同步到 /data/local/tmp/dsh-ago（root 模式可执行目录）。 */
+    private fun syncToRoot(ctx: Context, embedded: Boolean): Boolean {
+        // 若 root 目录已就位（有 start.js），直接复用，避免重复搬运 1GB+。
+        if (RootBootstrap.suOut("test -f $ROOT_DIR/server/start.js && echo ok").isNotBlank()) {
+            log("$ROOT_DIR 已就位（server/start.js 存在），跳过 root 同步")
+            return true
+        }
+        val src = if (embedded) File(ctx.filesDir, "runtime").absolutePath else null
+        if (src == null) {
+            log("无内置 runtime，跳过 root 同步（等待用户侧就位）")
+            return false
+        }
+        return try {
+            RootBootstrap.su("mkdir -p $ROOT_DIR")
+            var ok = true
+            for (entry in RUNTIME_ENTRIES) {
+                // 逐条复制，任一条不存在不阻断整体（例如未带 node 时跳过 node）
+                ok = RootBootstrap.su("cp -a '$src/$entry' '$ROOT_DIR/' 2>/dev/null") && ok
+            }
+            RootBootstrap.su("chmod 755 $ROOT_DIR/node")
+            RootBootstrap.su("find $ROOT_DIR -name '*.node' -exec chmod 755 {} \\; 2>/dev/null")
+            log("root 同步：ok=$ok")
+            ok
+        } catch (t: Throwable) {
+            log("root 同步异常：${t.message}")
+            false
+        }
+    }
+
+    /** 把 runtime 同步到 /sdcard/dsh-ago（容器可读；/sdcard 是 FAT，不能 exec，只作中转）。 */
+    private fun syncToSdcard(ctx: Context, embedded: Boolean): Boolean {
+        val src = if (embedded) File(ctx.filesDir, "runtime").absolutePath else null
+        return try {
+            if (src == null) {
+                log("无内置 runtime，跳过 sdcard 同步")
+                return false
+            }
+            var ok = RootBootstrap.su("mkdir -p $SDCARD_DIR")
+            for (entry in RUNTIME_ENTRIES) {
+                ok = RootBootstrap.su("cp -a '$src/$entry' '$SDCARD_DIR/' 2>/dev/null") && ok
+            }
+            if (!ok) log("sdcard 同步失败（可能无存储权限或空间不足），跳过")
+            ok
+        } catch (t: Throwable) {
+            log("sdcard 同步异常：${t.message}")
+            false
+        }
+    }
+
+    /** 有 root 用 su 后台启动 node；无 root 返回 false（UI 走容器兜底）。 */
+    private fun startService(): Boolean {
+        if (!RootBootstrap.su("id")) {
+            log("无 root（su -c id 失败），不直接启动，交 UI 容器兜底")
+            return false
+        }
+
+        // 已在运行则幂等跳过
+        if (RootBootstrap.suOut("pgrep -f 'start.js'").isNotBlank()) {
+            log("检测到 start.js 已在运行，跳过启动")
+            return true
+        }
+
+        // 校验 node 与入口是否就位
+        val nodeOk = RootBootstrap.suOut("test -x $ROOT_DIR/node && echo ok").isNotBlank()
+        val entryOk = RootBootstrap.suOut("test -f $ROOT_DIR/server/start.js && echo ok").isNotBlank()
+        if (!nodeOk || !entryOk) {
+            log("runtime 未就位（node=$nodeOk start.js=$entryOk），跳过启动")
+            return false
+        }
+
+        val cmd = "cd $ROOT_DIR && " +
+            "DSH_HOME=$ROOT_DIR/.dsh " +
+            "nohup ./node server/start.js --port 7070 --proxy-port 8080 --term-port 8081 " +
+            ">> $ROOT_DIR/logs/server.log 2>&1 & echo \$! > $ROOT_DIR/dsh.pid"
+        RootBootstrap.su("mkdir -p $ROOT_DIR/logs")
+        val ok = RootBootstrap.su(cmd)
+        log("启动命令下发：ok=$ok")
+        return ok
+    }
+
+    /** 写初始化标记（内容 = versionName）。 */
+    private fun writeMarker(ctx: Context) {
+        runCatching {
+            File(ctx.filesDir, MARKER_NAME).writeText(currentVersion(ctx))
+            log("已写标记 $MARKER_NAME=${currentVersion(ctx)}")
+        }.onFailure {
+            log("写标记失败：${it.message}")
+        }
+    }
+
+    /** 轮询 8080 直到返回 2xx/3xx（token 重定向也算就绪），超时返回 false。 */
+    private fun waitReady(timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val code = probe()
+            if (code in 200..399) return true
+            Thread.sleep(POLL_MS)
+        }
+        return false
+    }
+
+    /** 探测 8080；连接失败返回 0。 */
+    private fun probe(): Int = runCatching {
+        val conn = URL(PROXY_URL).openConnection() as HttpURLConnection
+        conn.connectTimeout = 2000
+        conn.readTimeout = 2000
+        conn.requestMethod = "GET"
+        conn.instanceFollowRedirects = false
+        conn.responseCode
+    }.getOrDefault(0)
+
+    private fun log(msg: String) {
+        Log.i(TAG, "[init] $msg")
+    }
+}

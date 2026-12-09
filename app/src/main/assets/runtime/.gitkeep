@@ -1,8 +1,2 @@
-放置 runtime（构建时由 scripts/build-apk.sh 校验）：
-  node                            aarch64 Linux glibc 可执行文件（需 >=24.22.3，见 dsh engines）
-  server/                         ← 从仓库 server/ 复制（start.js / panel.js / static/ / node_modules/）
-  vendor/deepseek-ai/dsh/         ← dsh 包本身（入口 lib/bin.js）
-  vendor/deepseek-ai/*            ← 其余 369 个官方包
-  node_modules/                   ← 58 个外部依赖（zod 等），见 docs/BUILD.md
-注意：start.js 的 DSH_VENDOR 指向 vendor/deepseek-ai/dsh（不是其父目录）。
-见 docs/BUILD.md。
+此目录由 scripts/pack-runtime.sh 填充（node + vendor + server），内容不入库。
+见 docs/FIRST-RUN.md。

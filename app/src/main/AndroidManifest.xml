@@ -42,9 +42,9 @@
         android:usesCleartextTraffic="true"
         android:label="@string/app_name">
 
-        <!-- 主容器：ActivityView 嵌入 Chromium，降级 WebView -->
+        <!-- 启动页：首次启动自动初始化（装完即用），就绪后切 MainActivity -->
         <activity
-            android:name=".MainActivity"
+            android:name=".InitActivity"
             android:exported="true"
             android:theme="@android:style/Theme.Material.NoActionBar"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard">
@@ -52,6 +52,14 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
+
+        <!-- 主容器：ActivityView 嵌入 Chromium，降级 WebView（内部入口，不再对外） -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard">
         </activity>
 
         <!-- 无障碍服务：仅声明能力，默认不执行任何危险动作 -->
