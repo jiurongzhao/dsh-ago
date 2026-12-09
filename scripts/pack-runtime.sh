@@ -11,7 +11,8 @@
 #   - 不排除 sherpa-onnx / @img / @opentelemetry / openai
 #   - node 二进制完整打入
 #
-# 产物（app/src/main/assets/runtime.tar.gz，与 FirstRunInitializer/TarGzExtractor 一致）：
+# 产物（app/src/main/assets/runtime.tar.gz，与 FirstRunInitializer/TarGzExtractor 一致；
+#       --zstd 时产物为 app/src/main/assets/runtime.tar.zst，两者可共存）：
 #   默认 bionic 布局（self-contained，可在 App filesDir 以 app uid exec，不再依赖 glibc/Cortex）：
 #     bin/node              ← bionic node 二进制（RUNPATH=$ORIGIN/../lib，/system/bin/linker64）
 #     lib/                  ← node 依赖的全部 .so（RUNPATH=$ORIGIN，符号链接保留）
@@ -31,24 +32,45 @@
 #
 # 用法：
 #   scripts/pack-runtime.sh                     # 打成 assets/runtime.tar.gz（默认 bionic 布局，零损失）
+#   scripts/pack-runtime.sh --zstd              # 打成 assets/runtime.tar.zst（zstd -19，体积更小/解压更快）
+#                                               #   需系统 zstd（apt-get install -y zstd）；tar.gz 保留作回退
+#   scripts/pack-runtime.sh --zstd --zstd-level 9    # 指定 zstd 压缩级别（默认 19）
+#   scripts/pack-runtime.sh --zstd --out /tmp/runtime.tar.zst   # 指定产物路径（不写 assets）
 #   scripts/pack-runtime.sh --loose             # 旧行为：松散复制进 assets/runtime/（供对比，会丢点文件）
 #   scripts/pack-runtime.sh --check             # 只估算体积 + 打临时 tar 并做「与源目录一致性」比对，不写 assets
 #   scripts/pack-runtime.sh --with-node <path>  # 指定 node 二进制（默认 bionic bin/node）
 #
 # 注意：本脚本只做「打包」与「体积统计」，不会裁剪任何包/依赖。
+#
+# 关于 zstd 容器（task-33）：
+#   - 解压侧：gzip/DEFLATE 是单流串行格式，inflate 无法并行，是首启解压的硬下界
+#     （真机 5.3–6.1s）。zstd 帧用 **native** 解码器实测 2.2–3.2×（同机 1.27s vs gzip 4.03s），
+#     体积 zstd -3/-9/-19 = -10.1%/-21.3%/-33.7%（见 docs/STARTUP-LEVERS.md 全部实测）。
+#   - App 侧需要 **native** zstd 解码器：zstd-jni 的 Maven 产物无 Android 原生库，需自行交叉编译
+#     android-arm64 的 libzstd-jni；纯 Java 的 Aircompressor 在 level 3/9 只与 gzip 持平、
+#     在 level 19（8 MiB window）会慢 4×，因此纯 Java 方案只赚体积不赚速度。
+#     TarGzExtractor.extractAuto() 按 magic 自动识别 gzip/zstd，缺依赖时继续走 .tar.gz。
+#   - 兼容性：zstd CLI `-T0`（多线程打包）产出的仍是**单个帧**（window 2–8 MiB），
+#     普通流式解码器（zstd-jni ZstdInputStream / node zlib）可直接解，无需 setContinuous。
 set -euo pipefail
 
 REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 ASSETS="$REPO/app/src/main/assets"
 TARBALL="$ASSETS/runtime.tar.gz"
+ZSTD_TARBALL="$ASSETS/runtime.tar.zst"
 LOOSE_DIR="$ASSETS/runtime"
 NODE_BIN="${NODE_BIN:-$REPO/server/prebuilt/bionic-node/bin/node}"
 CHECK_ONLY=0
 LOOSE=0
+ZSTD=0
+ZSTD_LEVEL="${ZSTD_LEVEL:-19}"
+OUT_PATH=""
 STAGE=""
 BIONIC_LAYOUT=0
+TAR_OPTS=(-z)   # 列表/校验时的压缩选项（默认 gzip；--zstd 时改为 --zstd）
 
-usage() { sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; }
+# 用法：打印文件头部的注释块（到第一个非注释行为止），避免行号硬编码随注释增长失效。
+usage() { awk 'NR>1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$0"; }
 
 cleanup() {
   if [ -n "$STAGE" ] && [ -d "$STAGE" ]; then
@@ -61,12 +83,30 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --check) CHECK_ONLY=1 ;;
     --loose) LOOSE=1 ;;
+    --zstd) ZSTD=1; TAR_OPTS=(--zstd); TARBALL="$ZSTD_TARBALL" ;;
+    --zstd-level) ZSTD=1; TAR_OPTS=(--zstd); TARBALL="$ZSTD_TARBALL"; ZSTD_LEVEL="$2"; shift ;;
+    --out) OUT_PATH="$2"; shift ;;
     --with-node) NODE_BIN="$2"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "未知参数：$1（--help 查看用法）" >&2; exit 2 ;;
   esac
   shift
 done
+
+[ -n "$OUT_PATH" ] && TARBALL="$OUT_PATH"
+
+if [ "$ZSTD" = 1 ] && [ "$LOOSE" = 1 ]; then
+  echo "错误：--zstd 与 --loose 不能同时使用（松散模式没有容器格式）" >&2
+  exit 2
+fi
+if [ "$ZSTD" = 1 ] && ! command -v zstd >/dev/null 2>&1; then
+  echo "错误：--zstd 需要系统 zstd，未找到。安装：apt-get install -y zstd（或 sudo apt-get install -y zstd）" >&2
+  exit 1
+fi
+if [ "$ZSTD" = 1 ] && ! tar --zstd -tf /dev/null >/dev/null 2>&1 && ! tar --help 2>&1 | grep -q -- '--zstd'; then
+  echo "错误：本机 tar 不支持 --zstd（GNU tar ≥ 1.31）；请升级 tar 或在 App 侧用 zstd -d | tar -x" >&2
+  exit 1
+fi
 
 human() {
   awk -v n="$1" 'BEGIN{
@@ -134,7 +174,7 @@ echo "vendor-current : $(human "$VENDOR_BYTES")  (node_modules + deepseek-ai 审
 echo "兜底脚本       : $(human $((BOOT_BYTES + RUNNER_BYTES)))"
 echo "----------------------------------------"
 echo "runtime 原始体积 : $(human "$TOTAL_BYTES")"
-echo "打包方式         : tar.gz 单文件（零损失）"
+echo "打包方式         : $([ "$ZSTD" = 1 ] && echo "zstd -$ZSTD_LEVEL 单文件（零损失）" || echo "tar.gz 单文件（零损失）")"
 
 # ---------------------------------------------------------------- 组装 staging
 # 顶层 vendor-current 是软链：这里解析成真实目录后 cp -a，内部 .bin 软链原样保留。
@@ -182,7 +222,7 @@ build_stage() {
   find "$STAGE" -name '*.node' -exec chmod 755 {} \; 2>/dev/null || true
 }
 
-# ---------------------------------------------------------------- 打 tar.gz
+# ---------------------------------------------------------------- 打包（tar.gz / tar.zst）
 pack_tarball() {
   local out="$1"
   local entries=()
@@ -194,19 +234,28 @@ pack_tarball() {
     [ -e "$STAGE/node" ] && entries+=(node)
   fi
   entries+=(server vendor-current container-bootstrap.sh scripts)
-  tar -czf "$out" -C "$STAGE" "${entries[@]}"
+  if [ "$ZSTD" = 1 ]; then
+    # zstd CLI 多线程打包（-T0）；实测对 1.15GB 输入仍只产出一个 zstd 帧
+    # （window 2–4 MiB），因此 App 侧普通流式解码器（zstd-jni ZstdInputStream）
+    # 可直接解码，不需要 setContinuous(true)。
+    tar -cf - -C "$STAGE" "${entries[@]}" | zstd -q "-$ZSTD_LEVEL" -T0 -f -o "$out" -
+    echo "==> 打包：tar -cf - | zstd -$ZSTD_LEVEL -T0（单帧）"
+  else
+    tar -czf "$out" -C "$STAGE" "${entries[@]}"
+    echo "==> 打包：tar -czf（gzip 默认级别 6）"
+  fi
 }
 
 # 统计 tar 内条目：文件/目录/软链
 tar_stats() {
   local t="$1"
   local total files dirs links
-  total=$(tar -tzf "$t" | wc -l)
-  files=$(tar -tvzf "$t" | awk '$1 ~ /^-/ {c++} END {print c+0}')
-  dirs=$(tar -tvzf "$t" | awk '$1 ~ /^d/ {c++} END {print c+0}')
-  links=$(tar -tvzf "$t" | awk '$1 ~ /^l/ {c++} END {print c+0}')
+  total=$(tar "${TAR_OPTS[@]}" -tf "$t" | wc -l)
+  files=$(tar "${TAR_OPTS[@]}" -tvf "$t" | awk '$1 ~ /^-/ {c++} END {print c+0}')
+  dirs=$(tar "${TAR_OPTS[@]}" -tvf "$t" | awk '$1 ~ /^d/ {c++} END {print c+0}')
+  links=$(tar "${TAR_OPTS[@]}" -tvf "$t" | awk '$1 ~ /^l/ {c++} END {print c+0}')
   echo "   总条目     : $total（文件 $files / 目录 $dirs / 软链 $links）"
-  echo "   压缩后体积 : $(human "$(stat -c %s "$t")")"
+  echo "   压缩后体积 : $(human "$(stat -c %s "$t")") $( [ "$ZSTD" = 1 ] && echo '(zstd)' || echo '(gzip)' )"
 }
 
 # ---------------------------------------------------------------- 松散模式（旧行为）
@@ -254,9 +303,9 @@ fi
 # ---------------------------------------------------------------- 检查模式：打临时 tar + 一致性比对
 if [ "$CHECK_ONLY" = 1 ]; then
   echo
-  echo "[--check] 打临时 tar.gz 并做一致性比对（不写 assets）"
+  echo "[--check] 打临时 $( [ "$ZSTD" = 1 ] && echo 'tar.zst' || echo 'tar.gz' ) 并做一致性比对（不写 assets）"
   build_stage
-  TMP_TAR="$(mktemp "${TMPDIR:-/tmp}/dsh-runtime-check.XXXXXX.tar.gz")"
+  TMP_TAR="$(mktemp "${TMPDIR:-/tmp}/dsh-runtime-check.XXXXXX.tar.$( [ "$ZSTD" = 1 ] && echo zst || echo gz )")"
   rm -f "$TMP_TAR"
   pack_tarball "$TMP_TAR"
   echo
@@ -266,7 +315,7 @@ if [ "$CHECK_ONLY" = 1 ]; then
   echo
   echo "==> 与源目录一致性比对（tar 内条目 vs staging 条目）："
   # tar -tzf 会给目录条目加尾部 '/'，find 不会；去掉尾部 '/' 再比，避免目录名误报差异
-  tar -tzf "$TMP_TAR" | sed 's|/$||' | sort > "$TMP_TAR.listing"
+  tar "${TAR_OPTS[@]}" -tf "$TMP_TAR" | sed 's|/$||' | sort > "$TMP_TAR.listing"
   (cd "$STAGE" && find . -mindepth 1 | sed 's|^\./||' | sort) > "$TMP_TAR.source"
   if diff -u "$TMP_TAR.source" "$TMP_TAR.listing" > "$TMP_TAR.diff"; then
     echo "    一致：$(wc -l < "$TMP_TAR.listing") 个条目完全匹配（0 缺失 / 0 多余）"
@@ -280,11 +329,11 @@ if [ "$CHECK_ONLY" = 1 ]; then
   echo
   echo "==> 抽查："
   echo "    点文件 .npmignore/.travis.yml :"
-  tar -tzf "$TMP_TAR" | grep -E '(debug/\.npmignore|debug/\.travis\.yml)$' | head -4 || echo "    （未找到）"
+  tar "${TAR_OPTS[@]}" -tf "$TMP_TAR" | grep -E '(debug/\.npmignore|debug/\.travis\.yml)$' | head -4 || echo "    （未找到）"
   echo "    软链 node_modules/.bin/cordis :"
-  tar -tvzf "$TMP_TAR" | grep 'vendor-current/node_modules/.bin/cordis' || echo "    （未找到）"
+  tar "${TAR_OPTS[@]}" -tvf "$TMP_TAR" | grep 'vendor-current/node_modules/.bin/cordis' || echo "    （未找到）"
   echo "    node 可执行位 :"
-  tar -tvzf "$TMP_TAR" | grep -E '(^| )node$' || echo "    （未找到）"
+  tar "${TAR_OPTS[@]}" -tvf "$TMP_TAR" | grep -E '(^| )node$' || echo "    （未找到）"
 
   rm -f "$TMP_TAR" "$TMP_TAR.listing" "$TMP_TAR.source" "$TMP_TAR.diff"
   echo
@@ -295,8 +344,11 @@ fi
 # ---------------------------------------------------------------- 默认：打成 assets/runtime.tar.gz
 echo
 echo "==> 清理旧产物并重建"
-rm -rf "$TARBALL" "$LOOSE_DIR"
+rm -f "$TARBALL"
+# 只在写 assets 时清松散目录；--out 指向别处时不动 assets 里的旧产物
+[ -z "$OUT_PATH" ] && rm -rf "$LOOSE_DIR"
 mkdir -p "$ASSETS"
+mkdir -p "$(dirname "$TARBALL")"
 
 build_stage
 pack_tarball "$TARBALL"
@@ -309,4 +361,16 @@ FINAL_BYTES=$(stat -c %s "$TARBALL")
 echo
 echo "==> 完成。$TARBALL"
 echo "    最终体积：$(human "$FINAL_BYTES")（原始 $(human "$TOTAL_BYTES") 打成一个文件，零损失）"
-echo "    松散目录已移除（assets/runtime 不再生成；用 --loose 可重新生成供对比）。"
+if [ "$ZSTD" = 1 ]; then
+  GZ_REF="$ASSETS/runtime.tar.gz"
+  if [ -f "$GZ_REF" ]; then
+    GZ_BYTES=$(stat -c %s "$GZ_REF")
+    echo "    对比 $(basename "$GZ_REF")：$(human "$GZ_BYTES") → $(human "$FINAL_BYTES")" \
+      "（$(awk -v a="$GZ_BYTES" -v b="$FINAL_BYTES" 'BEGIN{printf "%+.1f%%", (b-a)*100/a}')）"
+  fi
+  echo "    App 侧需 **native** zstd 解码器（zstd-jni 的 Maven 产物无 Android 库，需自行交叉编译）；"
+  echo "    纯 Java 方案（Aircompressor）只赚体积不赚速度，见 docs/STARTUP-LEVERS.md §3.3。"
+  echo "    TarGzExtractor.extractAuto() 按 magic 自动识别，未接入时继续用 runtime.tar.gz 回退。"
+else
+  echo "    松散目录已移除（assets/runtime 不再生成；用 --loose 可重新生成供对比）。"
+fi
