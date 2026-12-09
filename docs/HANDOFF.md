@@ -64,6 +64,7 @@ Android APK（com.dshago）
 | 反代（无 cookie） | **200 / 0 重定向**；WS `/api/remote.mux` → **101** | `docs/RUNTIME-UPDATE.md`、`KNOWN-LIMITS` 12.2 |
 | 嵌入式内核 | `dumpsys display` 见 `Display 16`；截图显示 DSH UI | `docs/KERNEL-UPDATE.md` §5 |
 | 控制面开销 | +105ms（噪声级） | `docs/DATA-MEMBRANE.md` |
+| 官方推理档位 ultra | 官方 Effort 菜单自动出现 Ultra（Low/High/Max/Ultra）；选中记 `reasoningEffort:"ultra"`；wire 映射 `max`；APK 261,710,741 B sha `b194574f…` | `docs/REASONING-ULTRA.md` |
 
 ---
 
@@ -116,6 +117,7 @@ docs/                   全部文档（见下）
 | `NODE.md` / `NODE-UPDATE.md` | node 升级到 26.14.0 与成对更新 |
 | `CONTROL-INVENTORY.md` / `DATA-MEMBRANE.md` / `SECCOMP-SHIM.md` / `MODULE-HOOK.md` | 控制面 |
 | `PERMISSIONS.md` / `CONTAINER.md` / `CLEANUP.md` | 权限层 / 容器模式 / 单版本清理 |
+| **`REASONING-ULTRA.md`** | **官方推理档位新增 `ultra`（vendor 补丁 + 打包集成 + 真机/UI 验收）** |
 | **`KNOWN-LIMITS.md`** | 已知边界与代价（**新增第 12 节：输入注入、服务端 cookie、部署形态、FRE、curl 事实**） |
 | `AGENT-TEAM.md` | 子智能体派活经验（成功率/模板/五条经验） |
 

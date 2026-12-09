@@ -258,6 +258,23 @@ build_stage() {
   done
   # 顶层 vendor-current 在仓库里是软链，这里解析后 cp -a（内部 .bin 软链原样保留）
   cp -a "$VENDOR_SRC" "$STAGE/vendor-current"
+  # ---------------------------------------------------------------- 官方推理档位 ultra（vendor 补丁）
+  # 用户定案：走「官方 vendor 补丁」路径给 DeepSeek adapter 加 ultra 档位（UI 自动出现 "Ultra"，
+  #   选中后会话 model/selection 记 reasoningEffort:"ultra"，发往 provider 时映射成 max）。
+  # 只打 staged 副本（仓库 vendor-current/ 保持 pristine），并断言三处关键落点都在，缺一 fail。
+  local ultra_patch="$REPO/scripts/apply-ultra-patch.sh"
+  [ -f "$ultra_patch" ] || die "缺 $ultra_patch（ultra 推理档位补丁脚本）"
+  bash "$ultra_patch" "$STAGE"
+  local ultra_adapter="$STAGE/vendor-current/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/index.js"
+  [ -f "$ultra_adapter" ] || die "staged runtime 缺 $ultra_adapter"
+  grep -qF -- 'const ULTRA_REASONING_EFFORT = brandString("ultra");' "$ultra_adapter" \
+    || die "ultra 补丁缺失：ULTRA_REASONING_EFFORT 常量"
+  grep -qF -- 'id: ULTRA_REASONING_EFFORT' "$ultra_adapter" \
+    || die "ultra 补丁缺失：REASONING_EFFORTS 的 Ultra 条目"
+  grep -qzP -- '"max",\n\t\t"ultra"\n\t\].includes\(effort\)' "$ultra_adapter" \
+    || die 'ultra 补丁缺失：请求校验数组不含 "ultra"'
+  grep -qF -- 'effort === "ultra" ? "max" : effort' "$ultra_adapter" \
+    || die "ultra 补丁缺失：wire 未把 ultra 映射成 max"
   # 官方设置页「版本与更新」入口：plugin/ 供 start.js 的 --patch 使用；
   # node_modules/@dshago/ 让 patch 里的包名在 profile 祖先链上解析得到。
   mkdir -p "$STAGE/plugin" "$STAGE/node_modules/@dshago"

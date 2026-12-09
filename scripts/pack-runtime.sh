@@ -216,6 +216,25 @@ build_stage() {
   echo "==> 复制 vendor-current/（解析顶层软链，内部 .bin 软链与点文件全保留）"
   cp -a "$VENDOR_SRC" "$STAGE/vendor-current"
 
+  # ---------------------------------------------------------------- 官方推理档位 ultra（vendor 补丁）
+  # 用户定案：走「官方 vendor 补丁」路径给 DeepSeek adapter 加 ultra 档位（UI 自动出现 "Ultra"，
+  #   选中后会话 model/selection 记 reasoningEffort:"ultra"，发往 provider 时映射成 max）。
+  # 只打 staged 副本：仓库里的 vendor-current/ 必须保持 pristine，update-vendor 才不会反过来污染。
+  # runtime 更新后补丁不能丢：打包前断言三处关键落点都在，缺一处直接 fail。
+  ULTRA_PATCH="$REPO/scripts/apply-ultra-patch.sh"
+  [ -f "$ULTRA_PATCH" ] || { echo "错误：缺 $ULTRA_PATCH（ultra 推理档位补丁脚本）" >&2; exit 1; }
+  bash "$ULTRA_PATCH" "$STAGE"
+  ULTRA_ADAPTER="$STAGE/vendor-current/node_modules/@deepseek-ai/dsh-llm-deepseek/lib/index.js"
+  [ -f "$ULTRA_ADAPTER" ] || { echo "错误：staged runtime 缺 $ULTRA_ADAPTER" >&2; exit 1; }
+  grep -qF -- 'const ULTRA_REASONING_EFFORT = brandString("ultra");' "$ULTRA_ADAPTER" \
+    || { echo "错误：ultra 补丁缺失：ULTRA_REASONING_EFFORT 常量" >&2; exit 1; }
+  grep -qF -- 'id: ULTRA_REASONING_EFFORT' "$ULTRA_ADAPTER" \
+    || { echo "错误：ultra 补丁缺失：REASONING_EFFORTS 的 Ultra 条目" >&2; exit 1; }
+  grep -qzP -- '"max",\n\t\t"ultra"\n\t\].includes\(effort\)' "$ULTRA_ADAPTER" \
+    || { echo "错误：ultra 补丁缺失：请求校验数组不含 \"ultra\"" >&2; exit 1; }
+  grep -qF -- 'effort === "ultra" ? "max" : effort' "$ULTRA_ADAPTER" \
+    || { echo "错误：ultra 补丁缺失：wire 未把 ultra 映射成 max" >&2; exit 1; }
+
   # 官方设置页「版本与更新」入口：client 插件随 runtime 交付。
   #   plugin/                       → start.js 用它作为 --patch 叠加（cordis.patch.yml 就在包目录里）
   #   node_modules/@dshago/<name>   → patch 行写的是包名；runtime 以 DSH_HOME=<root>/.dsh 启动，
