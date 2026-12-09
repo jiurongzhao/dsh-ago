@@ -25,10 +25,23 @@ object RootNodeLauncher {
         }.getOrDefault("0")
 
         // 1) 版本不一致才重新释放 assets
+        //    注意：打包已改为单文件 assets/runtime.tar.gz（零损失），
+        //    旧的 AssetExtractor.extract(ctx, "runtime", ...) 会因目录不存在抛
+        //    FileNotFoundException("runtime") 导致进程崩溃——这里优先用 tar.gz，
+        //    仅当 tar.gz 不存在时才回退旧的多文件布局。
         if (RootBootstrap.suOut("cat $DIR/.version 2>/dev/null") != version) {
-            AssetExtractor.extract(ctx, "runtime", DIR)
+            val hasTarGz = runCatching { ctx.assets.open("runtime.tar.gz").close() }.isSuccess
+            if (hasTarGz) {
+                TarGzExtractor.extract(ctx, "runtime.tar.gz", DIR) { entries, bytes ->
+                    if (entries % 5000 == 0) {
+                        android.util.Log.i("dshago", "[init] tar.gz 解压中… $entries 个条目（$bytes 字节）")
+                    }
+                }
+            } else {
+                AssetExtractor.extract(ctx, "runtime", DIR)
+            }
             RootBootstrap.su("chmod 755 $DIR/node")
-            RootBootstrap.su("find $DIR/vendor -name '*.node' -exec chmod 755 {} \\; 2>/dev/null")
+            RootBootstrap.su("find $DIR/vendor-current -name '*.node' -exec chmod 755 {} \\; 2>/dev/null")
             RootBootstrap.su("echo $version > $DIR/.version")
         }
 
@@ -37,8 +50,10 @@ object RootNodeLauncher {
 
         // 3) root 守护进程启动：入口是 DIR/server/start.js（assets/runtime/server/ 释放而来）；
         // DSH_VENDOR 必须指到 dsh 包本身（其入口是 lib/bin.js），否则 spawn 必失败。
+        // runtime.tar.gz 的布局：node / server/ / vendor-current/（含 node_modules）
+        // dsh 入口是 vendor-current/node_modules/@deepseek-ai/dsh/lib/bin.js。
         val cmd = "cd $DIR && " +
-            "DSH_VENDOR=$DIR/vendor/deepseek-ai/dsh " +
+            "DSH_VENDOR=$DIR/vendor-current/node_modules/@deepseek-ai/dsh " +
             "nohup ./node server/start.js --port $DSH_PORT --term-port $TERM_PORT " +
             ">> $DIR/dsh.log 2>&1 & echo \$! > $DIR/dsh.pid"
         RootBootstrap.su(cmd)

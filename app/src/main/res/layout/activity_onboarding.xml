@@ -1,0 +1,230 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@color/onboarding_bg"
+    android:paddingLeft="20dp"
+    android:paddingRight="20dp"
+    android:paddingTop="16dp"
+    android:paddingBottom="16dp">
+
+    <!-- 主体：可滚动，键盘弹起时不挤压 -->
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fillViewport="true"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:gravity="center_horizontal"
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp">
+
+            <TextView
+                android:id="@+id/loginBadge"
+                android:layout_width="72dp"
+                android:layout_height="72dp"
+                android:gravity="center"
+                android:text="@string/login_badge"
+                android:textSize="20sp"
+                android:textStyle="bold"
+                android:textColor="@color/onboarding_text_primary" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="22dp"
+                android:gravity="center"
+                android:text="@string/login_title"
+                android:textSize="24sp"
+                android:textStyle="bold"
+                android:textColor="@color/onboarding_text_primary" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:gravity="center"
+                android:text="@string/login_subtitle"
+                android:textSize="15sp"
+                android:textColor="@color/onboarding_text_secondary"
+                android:lineSpacingExtra="2dp" />
+
+            <!-- 连接 DeepSeek 卡片 -->
+            <LinearLayout
+                android:id="@+id/connectCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="28dp"
+                android:orientation="vertical"
+                android:padding="20dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:text="@string/connect_title"
+                    android:textSize="20sp"
+                    android:textStyle="bold"
+                    android:textColor="@color/onboarding_text_primary" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:gravity="center"
+                    android:text="@string/connect_message"
+                    android:textSize="13sp"
+                    android:textColor="@color/onboarding_text_secondary" />
+
+                <Button
+                    android:id="@+id/btnAccountLogin"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="22dp"
+                    android:text="@string/account_login"
+                    android:textSize="15sp"
+                    android:textColor="@color/onboarding_text_primary" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="5dp"
+                    android:gravity="center"
+                    android:text="@string/account_login_note"
+                    android:textSize="12sp"
+                    android:textColor="@color/onboarding_text_tertiary" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="18dp"
+                    android:layout_marginBottom="18dp"
+                    android:gravity="center"
+                    android:text="@string/or"
+                    android:textSize="13sp"
+                    android:textColor="@color/onboarding_text_tertiary" />
+
+                <EditText
+                    android:id="@+id/editApiKey"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:hint="@string/api_key_hint"
+                    android:inputType="textVisiblePassword"
+                    android:imeOptions="actionDone"
+                    android:maxLines="1"
+                    android:singleLine="true"
+                    android:importantForAutofill="no"
+                    android:fontFamily="monospace"
+                    android:textSize="15sp"
+                    android:textColor="@color/onboarding_text_primary"
+                    android:textColorHint="@color/onboarding_text_tertiary" />
+
+                <TextView
+                    android:id="@+id/apiKeyHint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="@string/key_encrypted"
+                    android:textSize="12sp"
+                    android:textColor="@color/onboarding_text_tertiary" />
+
+                <TextView
+                    android:id="@+id/apiKeyMask"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:visibility="gone"
+                    android:fontFamily="monospace"
+                    android:textSize="14sp"
+                    android:textColor="@color/onboarding_primary" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/btnSave"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="@string/save_continue"
+                android:textSize="16sp"
+                android:textColor="@color/onboarding_text_primary" />
+
+            <Button
+                android:id="@+id/btnSkip"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="@string/skip"
+                android:textSize="14sp"
+                android:textColor="@color/onboarding_text_secondary" />
+        </LinearLayout>
+    </ScrollView>
+
+    <!-- 初始化状态区（进度 + 兜底） -->
+    <LinearLayout
+        android:id="@+id/statusArea"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingTop="10dp">
+
+        <TextView
+            android:id="@+id/statusText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:text=""
+            android:textSize="13sp"
+            android:textColor="@color/onboarding_text_secondary" />
+
+        <ProgressBar
+            android:id="@+id/statusProgress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:max="100"
+            android:progress="0" />
+
+        <LinearLayout
+            android:id="@+id/fallbackLayout"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <Button
+                android:id="@+id/btnRetry"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/retry"
+                android:textSize="15sp"
+                android:textColor="@color/onboarding_text_primary" />
+
+            <Button
+                android:id="@+id/btnCopyCmd"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/copy_cmd"
+                android:textSize="15sp"
+                android:textColor="@color/onboarding_text_primary" />
+
+            <Button
+                android:id="@+id/btnOpenTerminal"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/open_terminal"
+                android:textSize="15sp"
+                android:textColor="@color/onboarding_text_primary" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

@@ -42,16 +42,33 @@
         android:usesCleartextTraffic="true"
         android:label="@string/app_name">
 
-        <!-- 启动页：首次启动自动初始化（装完即用），就绪后切 MainActivity -->
+        <!-- 原生欢迎/登录页（launcher）：写 API Key 后进入现有初始化 → MainActivity -->
         <activity
-            android:name=".InitActivity"
+            android:name=".OnboardingActivity"
             android:exported="true"
             android:theme="@android:style/Theme.Material.NoActionBar"
-            android:configChanges="orientation|screenSize|keyboardHidden|keyboard">
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
+
+        <!-- 登录页（WebView）：保留代码但不再作为 launcher（内部入口，OnboardingActivity 已承担其职责） -->
+        <activity
+            android:name=".LoginActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard">
+        </activity>
+
+        <!-- 初始化进度页：保留但不再作为 launcher（内部入口，LoginActivity 已承担其职责） -->
+        <activity
+            android:name=".InitActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard">
         </activity>
 
         <!-- 主容器：ActivityView 嵌入 Chromium，降级 WebView（内部入口，不再对外） -->

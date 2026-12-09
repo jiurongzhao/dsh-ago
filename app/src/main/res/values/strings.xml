@@ -1,9 +1,45 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- 应用级（中英双语：本文件为英文默认，values-zh/ 为中文） -->
     <string name="app_name">DSH AGO</string>
-    <string name="accessibility_service_label">DSH AGO 无障碍服务</string>
-    <string name="accessibility_service_description">用于在需要时自动确认 DSH AGO 相关弹窗；默认不执行任何危险动作，可随时在系统设置中关闭。</string>
-    <string name="floating_channel_name">悬浮终端</string>
-    <string name="floating_channel_desc">悬浮按钮常驻通知（用于前台服务）</string>
-    <string name="floating_button_text">终端</string>
+    <string name="accessibility_service_label">DSH AGO Accessibility Service</string>
+    <string name="accessibility_service_description">Automatically confirms DSH AGO dialogs when needed; performs no dangerous actions by default and can be disabled anytime in system settings.</string>
+    <string name="floating_channel_name">Floating Terminal</string>
+    <string name="floating_channel_desc">Persistent notification for the floating button (foreground service)</string>
+    <string name="floating_button_text">Terminal</string>
+
+    <!-- 登录/欢迎页 -->
+    <string name="login_badge">DSH</string>
+    <string name="login_title">Welcome to DSH AGO</string>
+    <string name="login_subtitle">Your AI assistant runs entirely on this phone. Connect DeepSeek to start.</string>
+    <string name="connect_title">Connect DeepSeek</string>
+    <string name="connect_message">Sign in or use an API key to start chatting.</string>
+    <string name="account_login">Sign in with DeepSeek</string>
+    <string name="account_login_note">Available once the runtime is ready</string>
+    <string name="or">or</string>
+    <string name="api_key_hint">sk-…</string>
+    <string name="key_encrypted">Stored locally and encrypted; never leaves this device.</string>
+    <string name="key_prefix_warning">API Key must start with “sk-”</string>
+    <string name="key_short_warning">API Key is too short (at least 20 characters)</string>
+    <string name="key_valid">DeepSeek API Key recognized</string>
+    <string name="save_continue">Save &amp; Continue</string>
+    <string name="skip">Set up later</string>
+    <string name="saving">Saving…</string>
+
+    <!-- 初始化状态 -->
+    <string name="status_ready_enter">Runtime ready, entering…</string>
+    <string name="status_waiting_choice">Runtime ready — enter an API Key or tap “Set up later” to continue</string>
+    <string name="status_not_ready">Runtime not ready — choose an action below</string>
+
+    <!-- 兜底操作 -->
+    <string name="retry">Retry</string>
+    <string name="copy_cmd">Copy start command</string>
+    <string name="open_terminal">Open container terminal</string>
+
+    <!-- Toast -->
+    <string name="toast_key_empty">Please enter an API Key</string>
+    <string name="toast_copied">Start command copied</string>
+    <string name="toast_copy_failed">Copy failed: %1$s</string>
+    <string name="toast_open_terminal_failed">Failed to open terminal: %1$s</string>
+    <string name="toast_no_terminal">Terminal app not installed; open it manually and paste the command</string>
 </resources>

@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 应用级（中英双语：values/ 为英文默认，本文件为中文） -->
+    <string name="app_name">DSH AGO</string>
+    <string name="accessibility_service_label">DSH AGO 无障碍服务</string>
+    <string name="accessibility_service_description">用于在需要时自动确认 DSH AGO 相关弹窗；默认不执行任何危险动作，可随时在系统设置中关闭。</string>
+    <string name="floating_channel_name">悬浮终端</string>
+    <string name="floating_channel_desc">悬浮按钮常驻通知（用于前台服务）</string>
+    <string name="floating_button_text">终端</string>
+
+    <!-- 登录/欢迎页 -->
+    <string name="login_badge">DSH</string>
+    <string name="login_title">欢迎使用 DSH AGO</string>
+    <string name="login_subtitle">你的 AI 助手完全跑在这台手机上。连接 DeepSeek 开始使用。</string>
+    <string name="connect_title">连接 DeepSeek</string>
+    <string name="connect_message">登录或使用 API Key 开始对话。</string>
+    <string name="account_login">使用账号登录</string>
+    <string name="account_login_note">需运行环境就绪后可用</string>
+    <string name="or">或</string>
+    <string name="api_key_hint">sk-…</string>
+    <string name="key_encrypted">密钥仅保存在本机、加密存储，不会上传。</string>
+    <string name="key_prefix_warning">API Key 需以 sk- 开头</string>
+    <string name="key_short_warning">API Key 太短（至少 20 位）</string>
+    <string name="key_valid">已识别 DeepSeek API Key</string>
+    <string name="save_continue">保存并继续</string>
+    <string name="skip">稍后配置</string>
+    <string name="saving">保存中…</string>
+
+    <!-- 初始化状态 -->
+    <string name="status_ready_enter">运行环境已就绪，正在进入…</string>
+    <string name="status_waiting_choice">运行环境已就绪 — 输入 API Key 或点「稍后配置」继续</string>
+    <string name="status_not_ready">运行环境未就绪 — 请选择下面的操作</string>
+
+    <!-- 兜底操作 -->
+    <string name="retry">重试</string>
+    <string name="copy_cmd">复制启动命令</string>
+    <string name="open_terminal">打开容器终端</string>
+
+    <!-- Toast -->
+    <string name="toast_key_empty">请输入 API Key</string>
+    <string name="toast_copied">已复制启动命令</string>
+    <string name="toast_copy_failed">复制失败：%1$s</string>
+    <string name="toast_open_terminal_failed">打开终端失败：%1$s</string>
+    <string name="toast_no_terminal">未安装终端应用，请手动打开容器终端并粘贴命令</string>
+</resources>
