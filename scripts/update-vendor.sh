@@ -196,7 +196,9 @@ download_pkg() {
   return 1
 }
 
-# 运行 server/test/smoke.mjs（8 项链路自检），用独立端口避免与在运行的服务撞 EADDRINUSE。
+# 运行 server/test/smoke.mjs（链路自检），用独立端口避免与在运行的服务撞 EADDRINUSE。
+# 注意 SMOKE_TERM_PORT 不是传给 start.js 的参数，而是「自研 8081 PTY 已删除、该端口应无人监听」
+# 这条断言的探测口（smoke.mjs 自己读它）。
 run_smoke() {
   SMOKE_PROXY_PORT=18080 SMOKE_TERM_PORT=18081 SMOKE_DSH_PORT=17070 \
     node "$ROOT/server/test/smoke.mjs"

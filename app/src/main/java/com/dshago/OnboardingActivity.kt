@@ -59,10 +59,11 @@ class OnboardingActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // 与 InitActivity/LoginActivity/MainActivity 一致：最高权限初始化 + 权限层（异步）
+        // 只做 root 静默初始化；**不要**在这里申请权限。
+        // PermissionGate.requestRuntimePermissions 在无 root 设备上会跳「忽略电池优化 /
+        // 无障碍」设置页，把登录页整个盖住（实测：LoginActivity 踩过这个坑）。
+        // 权限申请推迟到登录完成、进入 MainActivity 时再做。
         RootBootstrap.init(this)
-        PermissionGate.init(this)
-        PermissionGate.requestRuntimePermissions(this)
 
         window.statusBarColor = getColor(R.color.onboarding_bg)
         window.navigationBarColor = getColor(R.color.onboarding_bg)

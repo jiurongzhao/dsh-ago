@@ -64,7 +64,7 @@ log "===== $(date 2>/dev/null || echo 'boot') init-root.sh 开始 ====="
 # ---------------------------------------------------------------------------
 # 1. SELinux：转到 permissive
 # ---------------------------------------------------------------------------
-# node 释放到 /data/local/tmp 之后要 spawn su shell、要监听 127.0.0.1:7070/8080/8081，
+# node 释放到 /data/local/tmp 之后要 spawn su shell、要监听 127.0.0.1:7070/8080，
 # 在 enforcing + 默认 untrusted_app 域下极易被拒绝；本项目按 permissive 设计。
 if command -v setenforce >/dev/null 2>&1; then
 	setenforce 0 2>/dev/null || log "警告：setenforce 0 失败（可能内核不支持或已为 permissive）"
@@ -136,9 +136,10 @@ link_vendor || log "警告：vendor 链接步骤出错（继续）"
 # ---------------------------------------------------------------------------
 # 5. 可选：预启动 Node 服务端
 # ---------------------------------------------------------------------------
-# server/start.js 会自己生成随机 TERM_TOKEN（客户端 HTML 注入时带上），并监听
+# server/start.js 监听
 #   127.0.0.1:8080（反向代理，App 加载它）-> 127.0.0.1:7070（dsh --profile web）
-#   127.0.0.1:8081（PTY WebSocket，root shell）
+# 终端由 dsh 官方内置插件提供（走 dsh 自身端口，经上面的反代透传），
+# 自研注入终端与 8081 PTY 已于 2026-12-09 删除，这里不再传 --term-port。
 # 预启动只是省掉「打开 App 才拉起服务」的等待；App 侧 RootNodeLauncher.kt 有 pgrep 幂等保护，
 # 重复启动会被它跳过，所以两边都做是安全的。
 #
@@ -162,7 +163,7 @@ fi
 
 if [ "$PRESTART" = "1" ] && [ -x "$NODE_BIN" ] && [ -f "$START_JS" ]; then
 	# 用宽泛的 "start.js" 匹配，与 app/RootNodeLauncher.kt 的 pgrep -f 'start.js' 保持一致，
-	# 这样两边互为幂等，不会重复抢 7070/8080/8081 端口。
+	# 这样两边互为幂等，不会重复抢 7070/8080 端口。
 	if pgrep -f "start.js" >/dev/null 2>&1; then
 		log "Node 服务端已在运行，跳过预启动"
 	else
@@ -171,7 +172,7 @@ if [ "$PRESTART" = "1" ] && [ -x "$NODE_BIN" ] && [ -f "$START_JS" ]; then
 		# DSH_VENDOR 供 server/start.js 定位 dsh 入口（见上面的说明）
 		DSH_HOME="$APP_DIR/.dsh" \
 		DSH_VENDOR="$DSH_VENDOR_ABS" \
-		nohup "$NODE_BIN" "$START_JS" --port 7070 --term-port 8081 >>"$LOG_DIR/server.log" 2>&1 &
+		nohup "$NODE_BIN" "$START_JS" --port 7070 >>"$LOG_DIR/server.log" 2>&1 &
 		log "已预启动 Node 服务端（pid $!）"
 	fi
 elif [ "$PRESTART" = "1" ]; then

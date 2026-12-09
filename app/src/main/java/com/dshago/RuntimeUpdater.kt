@@ -56,7 +56,9 @@ typealias RuntimeProgress = (stage: String, percent: Int) -> Unit
  *   - 无 root 时无法重启服务、也写不进 /data/local/tmp 与 /sdcard：此时只切换私有目录并明确报「需在容器终端重启」。
  *
  * 已知限制（本次未验证项，详见 docs/RUNTIME-UPDATE.md）：
- *   - [TarGzExtractor] 由另一位 agent 维护（task-20），本文件编写时尚未落地，故用反射适配调用（见 [extractTarball]）。
+ *   - [TarGzExtractor] 的公开入口只接受 assets 路径 `extract(ctx, assetPath, targetDir, cb)`，
+ *     解不了磁盘上的下载文件；[extractTarball] 先用反射找「File/InputStream 版重载」（有就直接复用，
+ *     目前没有），没有就走本文件内置的 [extractTarGzFile]（语义与它对齐，已用真实产物与 `tar -xzf` 逐字节比对）。
  *   - 真机端到端（下载 330MB → 切换 → 重启 → 回滚）未在设备上跑过；本文所有路径/命令与首启实现保持一致。
  */
 object RuntimeUpdater {

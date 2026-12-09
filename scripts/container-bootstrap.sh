@@ -16,7 +16,9 @@
 # 环境变量（不设置则用默认值）：
 #   DSH_ROOT        运行根目录（默认 $HOME/dsh-ago）
 #   RUNTIME_TARBALL runtime tarball 路径（等价于第一个位置参数）
-#   PORT / PROXY_PORT / TERM_PORT   端口，默认 7070 / 8080 / 8081
+#   PORT / PROXY_PORT               端口，默认 7070 / 8080
+#                                   （终端走 dsh 官方内置插件，旧的 TERM_PORT/
+#                                     8081 PTY 已随自研注入终端一并删除）
 #
 # 注：本脚本只「准备 + 后台启动」。前台调试请用 scripts/container-run.sh（自动选 root/容器两条路径）。
 
@@ -28,7 +30,6 @@ RUNNER="$REPO_DIR/scripts/container-run.sh"
 DSH_ROOT="${DSH_ROOT:-$HOME/dsh-ago}"
 PORT="${PORT:-7070}"
 PROXY_PORT="${PROXY_PORT:-8080}"
-TERM_PORT="${TERM_PORT:-8081}"
 CHECK_ONLY=0
 RUNTIME_INPUT="${RUNTIME_TARBALL:-}"
 
@@ -69,7 +70,7 @@ if [ "$CHECK_ONLY" = 1 ]; then
 	echo "DSH_ROOT    : $DSH_ROOT"
 	echo "runtime 就位: $([ -x "$DSH_ROOT/node" ] && echo "node ✓" || echo "node 缺失") / $([ -f "$DSH_ROOT/server/start.js" ] || [ -f "$DSH_ROOT/start.js" ] && echo "start.js ✓" || echo "start.js 缺失")"
 	echo "runtime 来源: ${RUNTIME_INPUT:-<未指定，假设 $DSH_ROOT 已就位>}"
-	echo "启动端口    : proxy=$PROXY_PORT term=$TERM_PORT dsh=$PORT"
+	echo "启动端口    : proxy=$PROXY_PORT dsh=$PORT"
 	exit 0
 fi
 
@@ -142,7 +143,7 @@ if pgrep -f "start.js" >/dev/null 2>&1; then
 	log "node 服务已在运行，跳过启动（pgrep 命中 start.js）"
 else
 	DSH_ROOT="$DSH_ROOT" DSH_HOME="$DSH_ROOT/.dsh" \
-		nohup "$NODE_BIN" "$START_JS" --port "$PORT" --proxy-port "$PROXY_PORT" --term-port "$TERM_PORT" \
+		nohup "$NODE_BIN" "$START_JS" --port "$PORT" --proxy-port "$PROXY_PORT" \
 		>>"$LOG_FILE" 2>&1 &
 	echo $! >"$PID_FILE"
 	log "已后台启动 node 服务（pid $(cat "$PID_FILE")）"
@@ -152,7 +153,7 @@ fi
 echo
 echo "========== dsh-ago 已启动（容器模式） =========="
 echo "访问地址    : http://127.0.0.1:$PROXY_PORT"
-echo "终端 PTY    : ws://127.0.0.1:$TERM_PORT/term（需 token）"
+echo "终端        : dsh 官方内置终端（Web 侧边栏 / 6 个模型 PTY 工具），无需额外端口"
 echo "日志        : $LOG_FILE"
 echo "------------------------------------------------"
 echo "提示：打开 com.dshago APK，WebView 会加载 http://127.0.0.1:$PROXY_PORT。"

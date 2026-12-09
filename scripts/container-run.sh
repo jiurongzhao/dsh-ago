@@ -14,7 +14,7 @@
 #   APK 的 WebView 能直接访问。详见 docs/CONTAINER.md。
 #
 # 用法：
-#   scripts/container-run.sh [--check] [--port 7070] [--proxy-port 8080] [--term-port 8081]
+#   scripts/container-run.sh [--check] [--port 7070] [--proxy-port 8080]
 #   --check  只做检测、打印结论，不启动
 #
 # 环境变量（不设置则用下面的默认值）：
@@ -24,7 +24,9 @@
 #   START_JS    服务端入口；默认 $DSH_ROOT/server/start.js，其次 $DSH_ROOT/start.js，再回退仓库内 server/start.js
 #   DSH_HOME    dsh 可写主目录；默认 $DSH_ROOT/.dsh
 #   DSH_VENDOR  dsh 包目录；默认不设置，交给 server/start.js 自动探测（它已支持）
-#   PORT / PROXY_PORT / TERM_PORT  三个端口，默认 7070 / 8080 / 8081
+#   PORT / PROXY_PORT  两个端口，默认 7070 / 8080
+#   注：终端已改用 dsh 官方内置插件，自研注入终端与 8081 PTY 已删除，
+#       所以不再需要 --term-port（旧参数仍可传，但只提示并忽略）。
 
 set -euo pipefail
 
@@ -34,7 +36,6 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CHECK_ONLY=0
 PORT="${PORT:-7070}"
 PROXY_PORT="${PROXY_PORT:-8080}"
-TERM_PORT="${TERM_PORT:-8081}"
 
 usage() {
 	sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
@@ -45,7 +46,7 @@ while [ $# -gt 0 ]; do
 		--check) CHECK_ONLY=1 ;;
 		--port) PORT="$2"; shift ;;
 		--proxy-port) PROXY_PORT="$2"; shift ;;
-		--term-port) TERM_PORT="$2"; shift ;;
+		--term-port) echo "提示：--term-port 已废弃（自研 8081 PTY 已于 2026-12-09 删除），忽略：$2" >&2; shift ;;
 		-h|--help) usage; exit 0 ;;
 		*) echo "未知参数：$1（用 --help 查看用法）" >&2; exit 2 ;;
 	esac
@@ -143,7 +144,7 @@ fi
 DSH_HOME="${DSH_HOME:-$DSH_ROOT/.dsh}"
 
 # ---------------------------------------------------------------- 端口参数（转发给 start.js）
-START_ARGS=(--port "$PORT" --proxy-port "$PROXY_PORT" --term-port "$TERM_PORT")
+START_ARGS=(--port "$PORT" --proxy-port "$PROXY_PORT")
 
 # ---------------------------------------------------------------- --check 只检测
 if [ "$CHECK_ONLY" = 1 ]; then
@@ -167,7 +168,7 @@ if [ "$CHECK_ONLY" = 1 ]; then
 	else
 		echo "node 版本 : <未找到或不可执行>"
 	fi
-	echo "启动端口  : proxy=$PROXY_PORT term=$TERM_PORT dsh=$PORT"
+	echo "启动端口  : proxy=$PROXY_PORT dsh=$PORT"
 	[ -f "$START_JS" ] || echo "警告：未找到 start.js（$DSH_ROOT 下需有 server/start.js 或 start.js）"
 	exit 0
 fi

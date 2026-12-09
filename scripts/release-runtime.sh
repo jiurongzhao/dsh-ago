@@ -247,7 +247,8 @@ build_stage() {
   fi
   mkdir -p "$STAGE/server"
   local entry
-  for entry in start.js panel.js static package.json node_modules; do
+  # panel.js / static/ 已随自研注入终端删除（2026-12-09），这里不再列入
+  for entry in start.js package.json node_modules; do
     [ -e "$SERVER_SRC/$entry" ] || continue
     cp -a "$SERVER_SRC/$entry" "$STAGE/server/$entry"
   done

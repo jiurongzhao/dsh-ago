@@ -11,13 +11,13 @@
 点开 com.dshago 图标
         │
         ▼
-LoginActivity（launcher）── WebView 加载本地 login/index.html（毫秒级可交互）
+OnboardingActivity（launcher，原生登录页）── 采集 API Key / 跳过（毫秒级可交互）
         │   │
         │   ├─ 用户填 API Key / 跳过（可交互，与解压并行）
         │   └─ 后台线程
         │       ├─ RootBootstrap.init       关 SELinux / 建目录 / pm grant / 电池白名单（尽力而为）
         │       ├─ PermissionGate.init      权限层（root 静默授权 / 无 root 跳设置页）
-        │       └─ FirstRunInitializer.run  解压/同步/启动/就绪检测（进度注入 WebView）
+        │       └─ FirstRunInitializer.run  解压/同步/启动/就绪检测（进度注入登录页）
         ▼
 FirstRunInitializer.run
         │
@@ -50,10 +50,11 @@ FirstRunInitializer.run
         └─ 超时 ──► 显示兜底按钮：复制启动命令 / 打开容器终端 / 重试
 ```
 
-`LoginActivity` 现在是 launcher（`exported=true`），`InitActivity` 保留但降为内部入口（`exported=false`，
+`OnboardingActivity` 现在是 launcher（`exported=true`，原生 XML 登录页，见 `docs/ONBOARDING.md`）。
+`LoginActivity`（WebView 登录页）与 `InitActivity`（初始化进度页）保留但降为内部入口（`exported=false`，
 不再带 LAUNCHER intent-filter），`MainActivity` 只作为就绪后的内部入口（`exported=false`）。
 `MainActivity` 内部仍会重复跑 `RootBootstrap / RootNodeLauncher / ChromiumProvisioner / PermissionGate`，
-与 LoginActivity 的初始化互为幂等保护，不冲突。
+与登录页的初始化互为幂等保护，不冲突。
 
 ---
 
@@ -219,12 +220,13 @@ I dshago : [init] 就绪，进入 WebView
 
 ## 七、相关文件
 
-- `app/src/main/java/com/dshago/LoginActivity.kt` — 登录首页（launcher）+ WebView + JS 桥 + 凭据落盘
+- `app/src/main/java/com/dshago/LoginActivity.kt` — WebView 登录页（内部入口）+ JS 桥 + 凭据落盘
 - `app/src/main/assets/login/index.html` — 登录/进度页（单文件，内联 CSS/JS，无外部请求）
+- `app/src/main/java/com/dshago/OnboardingActivity.kt` — 原生登录页（launcher，dsh-Go 风格，见 docs/ONBOARDING.md）
 - `app/src/main/java/com/dshago/InitActivity.kt` — 初始化进度页（保留，已降为非 launcher 内部入口）
 - `app/src/main/java/com/dshago/FirstRunInitializer.kt` — 初始化流程（tar.gz 解压/同步/启动/标记）
 - `app/src/main/java/com/dshago/TarGzExtractor.kt` — 单文件 tar.gz 自解压器（零损失，含软链/权限/防越界）
-- `app/src/main/AndroidManifest.xml` — LoginActivity 为 launcher，InitActivity/MainActivity 内部入口
+- `app/src/main/AndroidManifest.xml` — OnboardingActivity 为 launcher，LoginActivity/InitActivity/MainActivity 内部入口
 - `scripts/pack-runtime.sh` — 把 runtime 打成单个 assets/runtime.tar.gz（默认；`--loose` 保留旧松散行为）
 - `scripts/manual-build.sh` — 手工构建 APK
 - `docs/CONTAINER.md`、`docs/PERMISSIONS.md` — 容器与权限背景
@@ -234,9 +236,15 @@ I dshago : [init] 就绪，进入 WebView
 ## 八、登录首页（首启等待期 → 可交互登录）
 
 首启耗时集中在 1 GB+ runtime 的解压（本机 63,602 个文件）。过去这段时间用户只能看
-`InitActivity` 的空白进度条；现在改为 `LoginActivity` 作为 launcher，打开 App 立即显示
-本地 `login/index.html`（毫秒级），用户在填写凭据的同时，后台并行解压 runtime，两者就绪后
-自动进入 `MainActivity`（DSH 界面）。
+`InitActivity` 的空白进度条；现在改为登录首页，打开 App 立即显示可交互的登录/进度页，
+用户在填写凭据的同时，后台并行解压 runtime，两者就绪后自动进入 `MainActivity`（DSH 界面）。
+
+> **launcher 现状**：launcher 已由任务 task-23（`docs/ONBOARDING.md`）切换为**原生**
+> `OnboardingActivity`（dsh-Go 风格 XML 布局），并明确「替换 LoginActivity、避免两个 launcher」。
+> 本节（八）记录的 WebView 版 `LoginActivity` + `login/index.html` 代码完整保留，但降为
+> `exported=false` 的内部入口；两者的职责、凭据格式、与 DSH 的关系完全一致，仅实现层不同
+> （原生 View vs WebView）。凭据写入代码（`filesDir/credentials.json`，MODE_PRIVATE + 0600）
+> 两份实现逐字节一致。
 
 ### 8.1 页面结构（纯单文件 HTML，内联 CSS/JS，无任何外部请求）
 
