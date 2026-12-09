@@ -44,15 +44,24 @@
 # 1) 检查（只读，不下载）
 bash scripts/update-vendor.sh --check
 
-# 2) 更新到指定版本（下载 + sha512 校验 + 解压 + 切换 + 自检）
+# 2) 更新到指定版本（下载 + sha512 校验 + 解压 + 装第三方依赖 + 切换 + 自检）
 bash scripts/update-vendor.sh --to 0.2.3-alpha.4
 
-# 3) 只下载+校验+解压，不切换
+# 3) 只更新 @deepseek-ai/*，不装第三方依赖（旧布局，vendor 不完整）
+bash scripts/update-vendor.sh --to 0.2.3-alpha.4 --no-deps
+
+# 4) 复用已下载的 vendor-0.2.3-alpha.4/deepseek-ai，只装依赖 + 切换
+bash scripts/update-vendor.sh --to 0.2.3-alpha.4 --reuse
+
+# 5) 只下载+校验+解压+（装依赖），不切换
 bash scripts/update-vendor.sh --to 0.2.3-alpha.4 --dry-run
 
-# 4) 小规模验证流程（只处理前 5 个包，不切换）
+# 6) 小规模验证流程（只处理前 5 个包，不切换）
 bash scripts/update-vendor.sh --to 0.2.3-alpha.4 --dry-run --limit 5
 ```
+
+> `--with-deps` 是默认行为，可省略；`--no-deps` 显式关闭（回到只含
+> `@deepseek-ai/*` 的旧行为，跑真实 dsh 会缺第三方依赖）。
 
 ### `--check` 真实输出
 
@@ -78,8 +87,13 @@ bash scripts/update-vendor.sh --to 0.2.3-alpha.4 --dry-run --limit 5
      不匹配**立即中止**；
    - `tar -xzf` 解压（tgz 内是 `package/` 目录），组装成
      `vendor-<版本>/deepseek-ai/<短名>`。
-3. 切换：`ln -sfn vendor-<版本> vendor-current`（保留旧目录）。
-4. 自检：`node server/test/smoke.mjs`（独立端口 18080/18081/17070，8 项）。
+3. （`--with-deps`，默认）在 `vendor-<版本>/` 生成最小 `package.json` 后跑
+   `npm install --omit=dev --ignore-engines --no-audit --no-fund --foreground-scripts`，
+   得到自包含的 `vendor-<版本>/node_modules`（370 个 `@deepseek-ai/*` + 58 个第三方依赖）。
+   装完校验 `fuzzysort`、`zod` 存在，并把 `npm ls --json` 依赖树写入 `tree.json`；
+   `package-lock.json` 保留作 integrity 来源。
+4. 切换：`ln -sfn vendor-<版本> vendor-current`（保留旧目录）。
+5. 自检：`node server/test/smoke.mjs`（独立端口 18080/18081/17070，8 项）。
    - 通过 → 完成；
    - 失败 → 自动切回上一版并重跑自检，退出非 0。
 
@@ -235,3 +249,75 @@ engines 不满足、tsu 失败、`DSH_UPDATE_CHECK=off` 四个附加场景。
 | `DSH_REGISTRY` | 覆盖 registry 地址（默认官方 `https://registry.npmjs.org/@deepseek-ai%2Fdsh`） |
 | `DSH_KERNEL_MANIFEST` | 覆盖 `kernel/manifest.json` 路径 |
 | `DSH_STATE` | 状态文件目录（默认 `$DSH_ROOT`，本机即 `/data/local/tmp/dsh-ago`） |
+
+---
+
+## --with-deps：自包含第三方依赖（2026-12-09）
+
+`--with-deps`（默认开启）解决「vendor 只有 `@deepseek-ai/*`、缺第三方依赖 → dsh 跑不起来」的问题。实测：只用旧布局 `deepseek-ai/` 跑真实 dsh 报
+`Cannot find package 'fuzzysort' imported from .../dsh-util-text-search/lib/index.js`；加 `--with-deps` 后反代返回 **200 / 48,456 字节 / `<title>DeepSeek Harness</title>` / 注入生效**。
+
+### 目录布局（`--with-deps` 后）
+
+```
+vendor-<版本>/
+├── deepseek-ai/            # 逐包 npm pack + sha512 审计的短名树（370 个 @deepseek-ai/*）
+├── node_modules/           # npm install 得到的自包含树（可运行）
+│   ├── @deepseek-ai/       #   381 个 @deepseek-ai/*（npm 完整闭包，自动带上新增包）
+│   └── <第三方>/           #   fuzzysort、zod、node-pty、sharp、koffi 等第三方依赖
+├── package.json            # 最小 manifest（只声明 "@deepseek-ai/dsh": "<版本>"）
+├── package-lock.json       # npm install 的 integrity 来源（每包 resolved URL + sha512）
+└── tree.json               # npm ls --json --all 的完整依赖树（审计用，约 450 KB）
+```
+
+要点：
+
+- `deepseek-ai/` 保留，作为**逐包 sha512 审计**路径（`--no-deps` 也只用该布局）；
+  `node_modules/` 由 `npm install` 补齐第三方依赖，两者**并存**。
+- `npm install` 解析出的是**完整闭包**：`@deepseek-ai` 有 **381 个**（比逐包流程的
+  370 个多，顺带修掉了「脚本不引入新版本新增包」的老限制），直连第三方依赖 58 个，
+  npm 本次共 `added 654 packages`。
+- 装完校验 `fuzzysort`、`zod` 必须在 `node_modules/`，缺失立即报错退出。
+- `npm install` 用 `/opt/node-current`（node 成对更新管线维护的软链，满足 `dsh` 的
+  `engines`：`^24.22.3 || >=26.13.1`），并设 `npm_config_nodedir` 让 `node-pty` 等
+  原生模块按正确 ABI 编译；可用 `DSH_NODE` 覆盖运行时 node。
+
+### 运行指向
+
+`--with-deps` 后真实 dsh 入口在：
+
+```
+vendor-current/node_modules/@deepseek-ai/dsh/lib/bin.js
+```
+
+**注意**：`server/start.js` 的 `DSH_VENDOR` 默认值仍优先解析
+`vendor-current/deepseek-ai/dsh`（旧布局）。因此用 `--with-deps` 时必须**显式**把
+`DSH_VENDOR` 指到 `vendor-current/node_modules/@deepseek-ai/dsh`（APK 的
+`RootNodeLauncher` / 启动脚本要带上该环境变量），否则会退回缺第三方依赖的短名树。
+
+### 体积（本机实测）
+
+| 部分 | 体积 |
+|---|---|
+| `deepseek-ai/`（逐包审计树） | 264 MB |
+| `node_modules/`（npm install 树） | 815 MB（其中 `@deepseek-ai/` 508 MB） |
+| **`vendor-<版本>/` 合计** | **1.1 GB** |
+
+> 早前估算「约 +300MB」偏低；实际 `--with-deps` 让单个 vendor 目录约 **1.1 GB**，
+> APK 体积预算要按这个量级规划。
+
+### APK 打包时如何带上
+
+`build-apk.sh` 把 `assets/runtime/` 整体打进 APK，运行时 `RootNodeLauncher` 释放到
+`/data/local/tmp/dsh-ago`。带自包含 vendor 的步骤：
+
+1. 在**打包机**上跑一次 `bash scripts/update-vendor.sh --to <版本> --with-deps`，
+   产出 `vendor-<版本>/`（含 `node_modules/`）。
+2. 把整个 `vendor-<版本>/` 放进 `assets/runtime/`（连同 `server/`、node 二进制）。
+3. 设备首次启动释放后，把 `vendor-current` 软链指向 `vendor-<版本>`，并以
+   `DSH_VENDOR=<释放目录>/vendor-current/node_modules/@deepseek-ai/dsh` 启动
+   `server/start.js`。
+
+> `node_modules` 里的原生模块（`node-pty`、`sharp`、`koffi` 等）按打包机架构编译；
+> 目标设备架构不同（如 aarch64）时需在同架构环境重跑 `npm install`，或让设备端
+> 更新脚本用 `--with-deps` 现场补齐。

@@ -20,10 +20,33 @@ const { WebSocketServer } = require('ws');
 const DSH_ROOT = process.env.DSH_ROOT || '/data/local/tmp/dsh-ago';
 // 优先用 vendor-current（scripts/update-vendor.sh 更新后指向新版本），
 // 不存在时回退到旧路径 vendor/（保持旧布局兼容）。
-const DSH_VENDOR = process.env.DSH_VENDOR
-  || (fs.existsSync(path.join(DSH_ROOT, 'vendor-current', 'deepseek-ai', 'dsh', 'lib', 'bin.js'))
-    ? path.join(DSH_ROOT, 'vendor-current', 'deepseek-ai', 'dsh')
-    : path.join(DSH_ROOT, 'vendor', 'deepseek-ai', 'dsh'));
+/**
+ * dsh 包目录的解析顺序（新布局优先）：
+ *   1. DSH_VENDOR 环境变量（显式指定，最高优先级）
+ *   2. <root>/vendor-current/node_modules/@deepseek-ai/dsh  ← --with-deps 产出的完整树
+ *   3. <root>/vendor-current/deepseek-ai/dsh               ← 只有官方包的审计树
+ *   4. <root>/vendor/node_modules/@deepseek-ai/dsh          ← 旧布局 + 依赖
+ *   5. <root>/vendor/deepseek-ai/dsh                        ← 旧布局
+ * 取第一个存在 lib/bin.js 的候选；全都不存在时退回候选 5（让启动时报出真实路径）。
+ */
+function resolveDshVendor() {
+  if (process.env.DSH_VENDOR) return process.env.DSH_VENDOR;
+  // 两个根都要试：DSH_ROOT（部署目录，默认 /data/local/tmp/dsh-ago）与仓库根（本文件上一级）。
+  // 只试 DSH_ROOT 会让「在仓库里直接跑」找不到 vendor，进而用不存在的 cwd spawn 报 ENOENT。
+  const roots = [DSH_ROOT, path.resolve(__dirname, '..')];
+  const candidates = [];
+  for (const root of roots) {
+    candidates.push(path.join(root, 'vendor-current', 'node_modules', '@deepseek-ai', 'dsh'));
+    candidates.push(path.join(root, 'vendor-current', 'deepseek-ai', 'dsh'));
+    candidates.push(path.join(root, 'vendor', 'node_modules', '@deepseek-ai', 'dsh'));
+    candidates.push(path.join(root, 'vendor', 'deepseek-ai', 'dsh'));
+  }
+  for (const candidate of candidates) {
+    if (fs.existsSync(path.join(candidate, 'lib', 'bin.js'))) return candidate;
+  }
+  return candidates[candidates.length - 1];
+}
+const DSH_VENDOR = resolveDshVendor();
 
 /** 从 argv 读 `--name value`，缺省用 fallback。 */
 function argValue(name, fallback) {

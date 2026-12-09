@@ -7,8 +7,10 @@
 #
 # 用法：
 #   bash scripts/update-vendor.sh --check
-#   bash scripts/update-vendor.sh --to <版本>              # 下载+校验+解压+切换+自检
-#   bash scripts/update-vendor.sh --to <版本> --dry-run    # 只下载+校验+解压，不切换
+#   bash scripts/update-vendor.sh --to <版本>              # 下载+校验+解压+（装依赖）+切换+自检
+#   bash scripts/update-vendor.sh --to <版本> --no-deps    # 只更新 @deepseek-ai/*，不装第三方依赖
+#   bash scripts/update-vendor.sh --to <版本> --dry-run    # 只下载+校验+解压+（装依赖），不切换
+#   bash scripts/update-vendor.sh --to <版本> --reuse      # 复用已下载的 vendor-<版本>，只装依赖+切换
 #   bash scripts/update-vendor.sh --to <版本> --limit N    # 仅处理前 N 个包（小规模验证）
 #   bash scripts/update-vendor.sh --dry-run                # 用版本序列最新版，只下载+校验+解压
 #
@@ -33,6 +35,8 @@ MODE=""            # check | update
 TARGET_VERSION=""
 LIMIT=""
 DRY_RUN=0
+WITH_DEPS=1        # 默认开启：npm install 补齐第三方依赖，使 vendor 自包含
+REUSE=0            # 复用已下载的 vendor-<版本>/deepseek-ai，跳过逐包下载
 LOG_FILE=""
 NOW="$(date +%Y%m%d-%H%M%S)"
 
@@ -212,14 +216,120 @@ fetch_integrity() {
   return 1
 }
 
+# 返回运行时 node 二进制路径（用于跑 dsh 与 smoke；--with-deps 用它编译原生模块）。
+# 优先 $DSH_NODE，其次 /opt/node-current（node 成对更新管线维护的软链，满足 dsh engines），
+# 最后回退 PATH 上的 node。
+pick_node() {
+  if [ -n "${DSH_NODE:-}" ] && [ -x "$DSH_NODE" ]; then
+    echo "$DSH_NODE"
+  elif [ -x "/opt/node-current/bin/node" ]; then
+    echo "/opt/node-current/bin/node"
+  else
+    command -v node 2>/dev/null || true
+  fi
+}
+
+# 解析运行时 node/npm/nodedir（用于 --with-deps 的 npm install）。
+# 输出 TAB 分隔三列：node_bin、npm_bin、nodedir（node 头文件目录，供 node-gyp 找头文件）。
+resolve_runtime_node() {
+  local node_bin="" npm_bin="" nodedir=""
+  node_bin="$(pick_node)" || fail "未找到可用的 node 运行时（可设 DSH_NODE 指定）"
+  [ -n "$node_bin" ] || fail "未找到可用的 node 运行时（可设 DSH_NODE 指定）"
+
+  npm_bin="${node_bin%/bin/node}/bin/npm"
+  [ -x "$npm_bin" ] || npm_bin="$(command -v npm 2>/dev/null || true)"
+  [ -n "$npm_bin" ] || fail "未找到 npm"
+
+  nodedir="$(dirname "$(dirname "$node_bin")")"
+  [ -d "$nodedir/include/node" ] || nodedir=""
+  printf '%s\t%s\t%s\n' "$node_bin" "$npm_bin" "$nodedir"
+}
+
+# --with-deps：在 vendor-<版本>/ 下生成最小 package.json 并 npm install，得到自包含的
+# node_modules（370 个 @deepseek-ai/* + 58 个第三方依赖）。安装后校验 fuzzysort/zod 存在，
+# 记录 npm ls --json 依赖树到 tree.json；package-lock.json 保留作 integrity 来源。
+install_deps() {
+  local version="$1" target="$2"
+  local rt node_bin npm_bin nodedir safe_ver pkgjson missing p installed_ver
+  log "安装第三方依赖（--with-deps）到 $target"
+
+  rt="$(resolve_runtime_node)" || fail "解析运行时 node/npm 失败"
+  IFS=$'\t' read -r node_bin npm_bin nodedir <<< "$rt"
+  log "运行时 node：$node_bin"
+  [ -n "$nodedir" ] && log "node 头文件目录（nodedir）：$nodedir"
+
+  # 1. 最小 package.json（只声明 @deepseek-ai/dsh，其余由 npm 递归解析）
+  safe_ver="$(printf '%s' "$version" | tr -cd 'A-Za-z0-9._-')"
+  pkgjson="$target/package.json"
+  cat > "$pkgjson" <<EOF
+{
+  "name": "dsh-vendor-$safe_ver",
+  "private": true,
+  "dependencies": {
+    "@deepseek-ai/dsh": "$version"
+  }
+}
+EOF
+  log "已写最小 package.json：$pkgjson"
+
+  # 2. npm install（--foreground-scripts 使原生模块编译同步、可被日志捕获）
+  #    npm 必须用「node_bin 显式执行 npm-cli.js」来跑：npm 脚本的 #!/usr/bin/env node
+  #    会落到 PATH 上的旧 node（dsh engines 需要 >=26.13.1 或 ^24.22.3），用错会导致
+  #    原生模块 ABI 编错；nodedir 同时给 node-gyp 指明头文件目录。
+  #    注意：nodedir 必须作为「字面 env 赋值前缀」出现，不能用数组展开（展开结果不被当作赋值）。
+  if [ -n "$nodedir" ]; then
+    log "命令：npm_config_nodedir=$nodedir $node_bin $npm_bin install --omit=dev --ignore-engines --no-audit --no-fund --foreground-scripts"
+    if ! ( cd "$target" && npm_config_nodedir="$nodedir" timeout 1800 "$node_bin" "$npm_bin" install --omit=dev --ignore-engines --no-audit --no-fund --foreground-scripts ); then
+      fail "npm install 失败（见日志尾部）"
+    fi
+  else
+    log "命令：$node_bin $npm_bin install --omit=dev --ignore-engines --no-audit --no-fund --foreground-scripts"
+    if ! ( cd "$target" && timeout 1800 "$node_bin" "$npm_bin" install --omit=dev --ignore-engines --no-audit --no-fund --foreground-scripts ); then
+      fail "npm install 失败（见日志尾部）"
+    fi
+  fi
+  log "npm install 完成，已生成 package-lock.json（记录每包 resolved URL 与 integrity）"
+
+  # 3. 完整性检查：第三方依赖 fuzzysort、zod 必须在
+  missing=()
+  for p in fuzzysort zod; do
+    [ -d "$target/node_modules/$p" ] || missing+=("$p")
+  done
+  if [ "${#missing[@]}" -gt 0 ]; then
+    fail "依赖完整性检查失败：缺少 ${missing[*]}（node_modules 不完整，中止）"
+  fi
+  log "依赖完整性检查通过：fuzzysort、zod 均存在"
+
+  # 4. 记录 npm ls --json 依赖树到 tree.json（审计用；失败不中止）
+  if ( cd "$target" && "$node_bin" "$npm_bin" ls --json --all > tree.json 2>/dev/null ); then
+    log "已记录完整依赖树：$target/tree.json"
+  else
+    ( cd "$target" && "$node_bin" "$npm_bin" ls --json > tree.json 2>/dev/null ) || true
+    log "警告：npm ls 完整树记录异常，已尽力写出 $target/tree.json"
+  fi
+
+  # 5. 确认 npm 安装出的 @deepseek-ai/dsh 版本与目标一致
+  installed_ver="$("$node_bin" -e 'try{console.log(require(process.argv[1]).version)}catch(e){process.exit(1)}' "$target/node_modules/@deepseek-ai/dsh/package.json" 2>/dev/null)"
+  if [ "$installed_ver" != "$version" ]; then
+    fail "npm 安装的 @deepseek-ai/dsh 版本不匹配：期望 $version，实际 ${installed_ver:-（无）}"
+  fi
+  log "npm 安装的 @deepseek-ai/dsh 版本：$installed_ver"
+}
+
 # ---------------------------------------------------------------- 各命令实现
 
 usage() {
   cat <<'EOF'
 用法：
   bash scripts/update-vendor.sh --check
-  bash scripts/update-vendor.sh --to <版本> [--dry-run] [--limit N]
-  bash scripts/update-vendor.sh --dry-run [--to <版本>] [--limit N]
+  bash scripts/update-vendor.sh --to <版本> [--with-deps|--no-deps] [--dry-run] [--reuse] [--limit N]
+  bash scripts/update-vendor.sh --dry-run [--to <版本>] [--with-deps|--no-deps] [--limit N]
+
+  --with-deps   下载并校验 @deepseek-ai/* 后，再 npm install 补齐第三方依赖（默认开启）
+  --no-deps     只更新 @deepseek-ai/*，不装第三方依赖（vendor 不完整，仅适配旧布局）
+  --reuse       复用已存在的 vendor-<版本>/deepseek-ai，跳过逐包下载（只装依赖+切换）
+  --dry-run     只产出 vendor-<版本>/，不切换 vendor-current
+  --limit N     仅处理前 N 个 @deepseek-ai/* 包（小规模验证）
 EOF
 }
 
@@ -253,90 +363,103 @@ cmd_update() {
   [ -n "$version" ] || fail "--to 需要指定版本号（或先跑 --check 查看最新版）"
   log "目标版本：$version"
   [ "$dry_run" = "1" ] && log "模式：--dry-run（只下载+校验+解压，不切换）"
+  if [ "$WITH_DEPS" = "1" ]; then
+    log "依赖：--with-deps（默认，npm install 补齐第三方依赖）"
+  else
+    log "依赖：--no-deps（仅 @deepseek-ai/* 官方包）"
+  fi
+  [ "$REUSE" = "1" ] && log "下载：--reuse（复用已下载的 vendor-$version/deepseek-ai，跳过逐包下载）"
 
   # 依赖工具检查
   for tool in npm curl tar openssl node; do
     command -v "$tool" >/dev/null 2>&1 || fail "缺少依赖工具：$tool"
   done
 
-  # 1. 收集包名列表（vendor/deepseek-ai/*/package.json 的 name）
-  log "收集本地包名列表（$VENDOR_AI/*/package.json）"
-  [ -d "$VENDOR_AI" ] || fail "vendor 目录不存在：$VENDOR_AI"
-  local names=() dir name
-  for dir in "$VENDOR_AI"/*/; do
-    [ -d "$dir" ] || continue
-    name="$(node -e 'try{console.log(require(process.argv[1]).name)}catch(e){process.exit(1)}' "$dir/package.json" 2>/dev/null)" || continue
-    names+=("$name")
-  done
-  local total=${#names[@]}
-  log "共 $total 个包"
-  [ "$total" -gt 0 ] || fail "未收集到任何包名"
-
-  if [ -n "$LIMIT" ]; then
-    case "$LIMIT" in
-      ''|*[!0-9]*) fail "--limit 需要正整数" ;;
-    esac
-    names=("${names[@]:0:$LIMIT}")
-    log "已应用 --limit：仅处理前 ${#names[@]} 个包"
-  fi
-
-  # 2. 临时目录 + 目标目录
-  local tmpdir
-  tmpdir="$(mktemp -d "$ROOT/.update-tmp.XXXXXX")" || fail "创建临时目录失败"
   local target="$ROOT/vendor-$version"
   local stage="$target/deepseek-ai"
 
-  if [ -e "$target" ]; then
-    log "目标目录已存在（$target），先清空重建"
-    rm -rf "$target" || fail "清空旧目标目录失败"
+  if [ "$REUSE" = "1" ]; then
+    # 复用模式：vendor-<版本>/deepseek-ai 已存在（例如之前 --dry-run 产出）
+    [ -f "$stage/dsh/lib/bin.js" ] || fail "--reuse 需要已存在的完整 $stage（缺少 dsh/lib/bin.js）"
+    log "复用已下载的包：$stage（$(ls -1 "$stage" 2>/dev/null | wc -l) 个）"
+  else
+    # 1. 收集包名列表（vendor/deepseek-ai/*/package.json 的 name）
+    log "收集本地包名列表（$VENDOR_AI/*/package.json）"
+    [ -d "$VENDOR_AI" ] || fail "vendor 目录不存在：$VENDOR_AI"
+    local names=() dir name
+    for dir in "$VENDOR_AI"/*/; do
+      [ -d "$dir" ] || continue
+      name="$(node -e 'try{console.log(require(process.argv[1]).name)}catch(e){process.exit(1)}' "$dir/package.json" 2>/dev/null)" || continue
+      names+=("$name")
+    done
+    local total=${#names[@]}
+    log "共 $total 个包"
+    [ "$total" -gt 0 ] || fail "未收集到任何包名"
+
+    if [ -n "$LIMIT" ]; then
+      case "$LIMIT" in
+        ''|*[!0-9]*) fail "--limit 需要正整数" ;;
+      esac
+      names=("${names[@]:0:$LIMIT}")
+      log "已应用 --limit：仅处理前 ${#names[@]} 个包"
+    fi
+
+    # 2. 临时目录 + 目标目录
+    local tmpdir
+    tmpdir="$(mktemp -d "$ROOT/.update-tmp.XXXXXX")" || fail "创建临时目录失败"
+
+    if [ -e "$target" ]; then
+      log "目标目录已存在（$target），先清空重建"
+      rm -rf "$target" || fail "清空旧目标目录失败"
+    fi
+    mkdir -p "$stage" || fail "创建目标目录失败"
+
+    # 3. 逐个解析版本 + 下载 + 校验 + 解压（串行）
+    local count=0 shortname pkg_ver tarball integrity expected computed unpackdir
+    for name in "${names[@]}"; do
+      count=$((count + 1))
+      shortname="${name#@deepseek-ai/}"
+      pkg_ver="$(resolve_pkg_version "$name" "$version")" \
+        || fail "无法解析 $name 的目标版本"
+      [ -n "$pkg_ver" ] || fail "无法解析 $name 的目标版本"
+      if [ "$pkg_ver" != "$version" ]; then
+        log "[$count/${#names[@]}] $name → $shortname（独立版本线：$pkg_ver）"
+      else
+        log "[$count/${#names[@]}] $name → $shortname"
+      fi
+
+      tarball="$(download_pkg "$name" "$pkg_ver" "$tmpdir")" \
+        || fail "下载失败：$name@$pkg_ver（已重试 3 次）"
+      log "[$name] 下载完成：$tarball"
+
+      integrity="$(fetch_integrity "$name" "$pkg_ver")" \
+        || fail "无法获取 dist.integrity：$name@$pkg_ver"
+      expected="${integrity#sha512-}"
+      computed="$(openssl dgst -sha512 -binary "$tmpdir/$tarball" | openssl base64 -A)"
+      if [ -z "$expected" ] || [ "$expected" != "$computed" ]; then
+        log "[$name] sha512 校验失败（integrity 不匹配，立即中止）"
+        log "  期望：$expected"
+        log "  实际：$computed"
+        fail "完整性校验不匹配：$name@$pkg_ver"
+      fi
+      log "[$name] sha512 校验通过"
+
+      # 解压：tgz 内是 package/ 目录，重命名为短名后落到 vendor-<ver>/deepseek-ai/<短名>
+      unpackdir="$tmpdir/unpack-$shortname"
+      mkdir -p "$unpackdir" || fail "创建解压目录失败"
+      if ! tar -xzf "$tmpdir/$tarball" -C "$unpackdir"; then
+        fail "解压失败：$name"
+      fi
+      if [ -d "$unpackdir/package" ]; then
+        mv "$unpackdir/package" "$stage/$shortname" || fail "组装失败：$name"
+      else
+        fail "tgz 内缺少 package/ 目录：$name"
+      fi
+    done
+
+    log "下载+校验+解压完成：$stage（$(ls -1 "$stage" | wc -l) 个包）"
+    rm -rf "$tmpdir"
   fi
-  mkdir -p "$stage" || fail "创建目标目录失败"
-
-  # 3. 逐个解析版本 + 下载 + 校验 + 解压（串行）
-  local count=0 shortname pkg_ver tarball integrity expected computed unpackdir
-  for name in "${names[@]}"; do
-    count=$((count + 1))
-    shortname="${name#@deepseek-ai/}"
-    pkg_ver="$(resolve_pkg_version "$name" "$version")" \
-      || fail "无法解析 $name 的目标版本"
-    [ -n "$pkg_ver" ] || fail "无法解析 $name 的目标版本"
-    if [ "$pkg_ver" != "$version" ]; then
-      log "[$count/${#names[@]}] $name → $shortname（独立版本线：$pkg_ver）"
-    else
-      log "[$count/${#names[@]}] $name → $shortname"
-    fi
-
-    tarball="$(download_pkg "$name" "$pkg_ver" "$tmpdir")" \
-      || fail "下载失败：$name@$pkg_ver（已重试 3 次）"
-    log "[$name] 下载完成：$tarball"
-
-    integrity="$(fetch_integrity "$name" "$pkg_ver")" \
-      || fail "无法获取 dist.integrity：$name@$pkg_ver"
-    expected="${integrity#sha512-}"
-    computed="$(openssl dgst -sha512 -binary "$tmpdir/$tarball" | openssl base64 -A)"
-    if [ -z "$expected" ] || [ "$expected" != "$computed" ]; then
-      log "[$name] sha512 校验失败（integrity 不匹配，立即中止）"
-      log "  期望：$expected"
-      log "  实际：$computed"
-      fail "完整性校验不匹配：$name@$pkg_ver"
-    fi
-    log "[$name] sha512 校验通过"
-
-    # 解压：tgz 内是 package/ 目录，重命名为短名后落到 vendor-<ver>/deepseek-ai/<短名>
-    unpackdir="$tmpdir/unpack-$shortname"
-    mkdir -p "$unpackdir" || fail "创建解压目录失败"
-    if ! tar -xzf "$tmpdir/$tarball" -C "$unpackdir"; then
-      fail "解压失败：$name"
-    fi
-    if [ -d "$unpackdir/package" ]; then
-      mv "$unpackdir/package" "$stage/$shortname" || fail "组装失败：$name"
-    else
-      fail "tgz 内缺少 package/ 目录：$name"
-    fi
-  done
-
-  log "下载+校验+解压完成：$stage（$(ls -1 "$stage" | wc -l) 个包）"
-  rm -rf "$tmpdir"
 
   # 基本健全性：确认新 vendor 里有 dsh 入口
   if [ ! -f "$stage/dsh/lib/bin.js" ]; then
@@ -346,13 +469,18 @@ cmd_update() {
     log "警告：新 vendor 缺少 dsh/lib/bin.js（--limit 未包含 dsh，属预期）"
   fi
 
-  # 4. dry-run：到此为止，不切换
+  # 4. --with-deps：npm install 补齐第三方依赖（默认开启）
+  if [ "$WITH_DEPS" = "1" ]; then
+    install_deps "$version" "$target"
+  fi
+
+  # 5. dry-run：到此为止，不切换
   if [ "$dry_run" = "1" ]; then
     log "dry-run 完成：已产出 $target，未切换 vendor-current"
     exit 0
   fi
 
-  # 5. 切换 + 自检 + 失败回滚
+  # 6. 切换 + 自检 + 失败回滚
   local prev_target=""
   if [ -L "$ROOT/vendor-current" ]; then
     prev_target="$(readlink "$ROOT/vendor-current")"
@@ -405,6 +533,18 @@ while [ $# -gt 0 ]; do
     --limit)
       LIMIT="$2"
       shift 2
+      ;;
+    --with-deps)
+      WITH_DEPS=1
+      shift
+      ;;
+    --no-deps)
+      WITH_DEPS=0
+      shift
+      ;;
+    --reuse)
+      REUSE=1
+      shift
       ;;
     -h|--help)
       usage
