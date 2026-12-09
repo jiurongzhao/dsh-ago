@@ -16,7 +16,14 @@ const { WebSocketServer } = require('ws');
 
 // 注意：dsh 的入口是 <包目录>/lib/bin.js，所以默认值必须指到 dsh 包本身，
 // 而不是 @deepseek-ai 这一层的父目录（子智能体复查时发现的真实缺陷）。
-const DSH_VENDOR = process.env.DSH_VENDOR || '/data/local/tmp/dsh-ago/vendor/deepseek-ai/dsh';
+// 工作根目录与 init-root.sh 的 APP_DIR 保持一致，可用 DSH_ROOT 覆盖。
+const DSH_ROOT = process.env.DSH_ROOT || '/data/local/tmp/dsh-ago';
+// 优先用 vendor-current（scripts/update-vendor.sh 更新后指向新版本），
+// 不存在时回退到旧路径 vendor/（保持旧布局兼容）。
+const DSH_VENDOR = process.env.DSH_VENDOR
+  || (fs.existsSync(path.join(DSH_ROOT, 'vendor-current', 'deepseek-ai', 'dsh', 'lib', 'bin.js'))
+    ? path.join(DSH_ROOT, 'vendor-current', 'deepseek-ai', 'dsh')
+    : path.join(DSH_ROOT, 'vendor', 'deepseek-ai', 'dsh'));
 
 /** 从 argv 读 `--name value`，缺省用 fallback。 */
 function argValue(name, fallback) {
@@ -40,6 +47,75 @@ let proxyServer;
 let ptyServer;
 let proxy;
 let shuttingDown = false;
+
+// ---------------------------------------------------------------- 启动时更新检查
+// 异步查一次 npm registry 是否有新版本；不阻塞启动、不自动安装，失败静默。
+// 结果写 ${DSH_STATE:-/data/local/tmp/dsh-ago}/update-check.json。
+function parseVersion(version) {
+  const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(String(version));
+  if (!m) return null;
+  return { major: +m[1], minor: +m[2], patch: +m[3], pre: m[4] ? m[4].split('.') : [] };
+}
+function compareVersion(a, b) {
+  const pa = parseVersion(a); const pb = parseVersion(b);
+  if (!pa || !pb) return String(a).localeCompare(String(b));
+  if (pa.major !== pb.major) return pa.major - pb.major;
+  if (pa.minor !== pb.minor) return pa.minor - pb.minor;
+  if (pa.patch !== pb.patch) return pa.patch - pb.patch;
+  if (!pa.pre.length && !pb.pre.length) return 0;
+  if (!pa.pre.length) return 1;
+  if (!pb.pre.length) return -1;
+  for (let i = 0; i < Math.max(pa.pre.length, pb.pre.length); i += 1) {
+    if (i >= pa.pre.length) return -1;
+    if (i >= pb.pre.length) return 1;
+    const x = pa.pre[i]; const y = pb.pre[i];
+    const nx = /^\d+$/.test(x); const ny = /^\d+$/.test(y);
+    if (nx && ny) { if (+x !== +y) return +x - +y; }
+    else if (nx) return -1;
+    else if (ny) return 1;
+    else if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+function checkUpdates() {
+  if (process.env.DSH_UPDATE_CHECK === 'off') return;
+  const stateDir = process.env.DSH_STATE || DSH_ROOT;
+  const registry = 'https://registry.npmjs.org/@deepseek-ai%2Fdsh';
+  const current = (() => {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(DSH_VENDOR, 'package.json'), 'utf8'));
+      return pkg.version || '';
+    } catch (error) { return ''; }
+  })();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  fetch(registry, { signal: controller.signal })
+    .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+    .then((doc) => {
+      clearTimeout(timer);
+      const tags = doc['dist-tags'] || {};
+      const versions = Object.keys(doc.versions || {});
+      let max = versions[0] || '';
+      for (const v of versions) if (!max || compareVersion(v, max) > 0) max = v;
+      const needsUpdate = Boolean(current && compareVersion(current, max) < 0);
+      const result = {
+        current: current || null,
+        latest: tags.latest || '',
+        alpha: tags.alpha || '',
+        maxVersion: max,
+        needsUpdate,
+        checkedAt: new Date().toISOString(),
+      };
+      try {
+        fs.mkdirSync(stateDir, { recursive: true });
+        fs.writeFileSync(path.join(stateDir, 'update-check.json'), JSON.stringify(result, null, 2));
+      } catch (error) { /* 写文件失败静默 */ }
+      const suffix = needsUpdate ? `（可更新到 ${max}）` : '';
+      console.log(`[update-check] 当前 ${current || '未知'} / 最新 ${max || '未知'}${suffix}`);
+    })
+    .catch(() => { clearTimeout(timer); /* 超时或网络失败：静默 */ });
+}
+void checkUpdates();
 
 // 启动 DSH Web 服务，仅监听本机回环地址。
 dshChild = spawn(

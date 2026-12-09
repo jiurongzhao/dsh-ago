@@ -12,6 +12,11 @@
 #   bash scripts/update-vendor.sh --to <版本> --limit N    # 仅处理前 N 个包（小规模验证）
 #   bash scripts/update-vendor.sh --dry-run                # 用版本序列最新版，只下载+校验+解压
 #
+# 版本解析（重要）：本 monorepo 不是所有包同版本——
+#   361 个 dsh-* 包同步发版（如 0.2.3-alpha.3 → 0.2.3-alpha.4）；
+#   9 个基础包独立发版（cordis/schemastery/cosmokit/cordis-plugin-*/node-addon-system*）。
+# 因此每个包的目标版本按「先试 <版本>，不存在则取该包 versions 里的最大版本」解析。
+#
 # 环境要求：bash、npm、curl、tar、openssl、node。
 # 退出码：0 成功；非 0 出错（含完整性校验失败、自检失败并已回滚）。
 
@@ -41,6 +46,16 @@ log() {
   fi
 }
 
+# 进度日志写到 stderr + 文件：用于「stdout 会被命令替换捕获」的辅助函数，
+# 避免把日志混进返回值（如 download_pkg 的 tarball 文件名）。
+log_err() {
+  local line="[$(date '+%F %T')] $*"
+  echo "$line" >&2
+  if [ -n "$LOG_FILE" ]; then
+    echo "$line" >> "$LOG_FILE"
+  fi
+}
+
 fail() {
   log "错误：$*"
   exit 1
@@ -58,7 +73,47 @@ local_version() {
   node -e 'try{console.log(require(process.argv[1]).version)}catch(e){process.exit(1)}' "$LOCAL_PKG" 2>/dev/null
 }
 
-# 查询 registry：输出单行、以 TAB 分隔的四列：
+# 从 stdin 读一个 JSON 版本号数组，输出其中最大版本（语义化比较）。
+semver_max() {
+  node -e '
+    let s = "";
+    process.stdin.on("data", (c) => (s += c));
+    process.stdin.on("end", () => {
+      const vs = JSON.parse(s);
+      const parse = (v) => {
+        const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(v);
+        if (!m) return null;
+        return { major: +m[1], minor: +m[2], patch: +m[3], pre: m[4] ? m[4].split(".") : [] };
+      };
+      const cmp = (a, b) => {
+        if (!a || !b) return 0;
+        if (a.major !== b.major) return a.major - b.major;
+        if (a.minor !== b.minor) return a.minor - b.minor;
+        if (a.patch !== b.patch) return a.patch - b.patch;
+        const pa = a.pre, pb = b.pre;
+        if (!pa.length && !pb.length) return 0;
+        if (!pa.length) return 1;
+        if (!pb.length) return -1;
+        for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+          if (i >= pa.length) return -1;
+          if (i >= pb.length) return 1;
+          const x = pa[i], y = pb[i];
+          const nx = /^\d+$/.test(x), ny = /^\d+$/.test(y);
+          if (nx && ny) { if (+x !== +y) return +x - +y; }
+          else if (nx) return -1;
+          else if (ny) return 1;
+          else if (x !== y) return x < y ? -1 : 1;
+        }
+        return 0;
+      };
+      let max = vs[0] || "";
+      for (const v of vs) if (!max || cmp(parse(v), parse(max)) > 0) max = v;
+      console.log(max || "");
+    });
+  '
+}
+
+# 查询 registry dsh 元数据：输出单行、以 TAB 分隔的四列：
 #   dist-tags.latest | 版本序列最大版本 | dist-tags.alpha | 是否需要更新(yes/no)
 # 「版本序列最新」取 versions 里的最大语义化版本（与 dist-tags.latest 可能不同，
 # 例如 latest=0.2.2-rc.5 而序列最新=0.2.3-alpha.4）。
@@ -108,21 +163,39 @@ query_check() {
   ' <<< "$json"
 }
 
+# 解析单个包的目标版本：优先 <fallback>（同步发版的 dsh-* 包），
+# 若该版本不存在则取该包 versions 里的最大版本（独立发版的基础包）。
+resolve_pkg_version() {
+  local name="$1" fallback="$2" v
+  v="$(npm view "$name@$fallback" version 2>/dev/null | tr -d '\n')"
+  if [ -n "$v" ]; then
+    echo "$fallback"
+    return 0
+  fi
+  npm view "$name" versions --json 2>/dev/null | semver_max
+}
+
 # 下载单个包（串行调用）。失败重试 2 次（共 3 次），成功输出 tarball 文件名。
 download_pkg() {
   local name="$1" version="$2" tmpdir="$3" attempt tarball
   for attempt in 1 2 3; do
-    log "[$name] 第 $attempt 次下载（npm pack $name@$version）"
+    log_err "[$name] 第 $attempt 次下载（npm pack $name@$version）"
     tarball="$(cd "$tmpdir" && npm pack "$name@$version" --pack-destination "$tmpdir" --silent 2>>"$tmpdir/npm-pack.err" | tail -1)"
     if [ -n "$tarball" ] && [ -f "$tmpdir/$tarball" ]; then
       echo "$tarball"
       return 0
     fi
     tarball=""
-    log "[$name] 第 $attempt 次下载失败，1s 后重试"
+    log_err "[$name] 第 $attempt 次下载失败，1s 后重试"
     sleep 1
   done
   return 1
+}
+
+# 运行 server/test/smoke.mjs（8 项链路自检），用独立端口避免与在运行的服务撞 EADDRINUSE。
+run_smoke() {
+  SMOKE_PROXY_PORT=18080 SMOKE_TERM_PORT=18081 SMOKE_DSH_PORT=17070 \
+    node "$ROOT/server/test/smoke.mjs"
 }
 
 # 取该包该版本的 dist.integrity（sha512-...）。失败重试 2 次。
@@ -219,26 +292,33 @@ cmd_update() {
   fi
   mkdir -p "$stage" || fail "创建目标目录失败"
 
-  # 3. 逐个下载 + 校验 + 解压（串行）
-  local count=0 shortname tarball integrity expected computed unpackdir
+  # 3. 逐个解析版本 + 下载 + 校验 + 解压（串行）
+  local count=0 shortname pkg_ver tarball integrity expected computed unpackdir
   for name in "${names[@]}"; do
     count=$((count + 1))
     shortname="${name#@deepseek-ai/}"
-    log "[$count/${#names[@]}] $name → $shortname"
+    pkg_ver="$(resolve_pkg_version "$name" "$version")" \
+      || fail "无法解析 $name 的目标版本"
+    [ -n "$pkg_ver" ] || fail "无法解析 $name 的目标版本"
+    if [ "$pkg_ver" != "$version" ]; then
+      log "[$count/${#names[@]}] $name → $shortname（独立版本线：$pkg_ver）"
+    else
+      log "[$count/${#names[@]}] $name → $shortname"
+    fi
 
-    tarball="$(download_pkg "$name" "$version" "$tmpdir")" \
-      || fail "下载失败：$name@$version（已重试 3 次）"
+    tarball="$(download_pkg "$name" "$pkg_ver" "$tmpdir")" \
+      || fail "下载失败：$name@$pkg_ver（已重试 3 次）"
     log "[$name] 下载完成：$tarball"
 
-    integrity="$(fetch_integrity "$name" "$version")" \
-      || fail "无法获取 dist.integrity：$name@$version"
+    integrity="$(fetch_integrity "$name" "$pkg_ver")" \
+      || fail "无法获取 dist.integrity：$name@$pkg_ver"
     expected="${integrity#sha512-}"
     computed="$(openssl dgst -sha512 -binary "$tmpdir/$tarball" | openssl base64 -A)"
     if [ -z "$expected" ] || [ "$expected" != "$computed" ]; then
       log "[$name] sha512 校验失败（integrity 不匹配，立即中止）"
       log "  期望：$expected"
       log "  实际：$computed"
-      fail "完整性校验不匹配：$name@$version"
+      fail "完整性校验不匹配：$name@$pkg_ver"
     fi
     log "[$name] sha512 校验通过"
 
@@ -260,10 +340,10 @@ cmd_update() {
 
   # 基本健全性：确认新 vendor 里有 dsh 入口
   if [ ! -f "$stage/dsh/lib/bin.js" ]; then
-    log "警告：新 vendor 缺少 dsh/lib/bin.js（可能 --limit 未包含 dsh，或版本结构有变）"
     if [ -z "$LIMIT" ]; then
       fail "新 vendor 缺少 dsh/lib/bin.js，中止切换"
     fi
+    log "警告：新 vendor 缺少 dsh/lib/bin.js（--limit 未包含 dsh，属预期）"
   fi
 
   # 4. dry-run：到此为止，不切换
@@ -282,10 +362,10 @@ cmd_update() {
   ln -sfn "vendor-$version" "$ROOT/vendor-current" || fail "切换符号链接失败"
   log "已切换：vendor-current → vendor-$version"
 
-  log "运行自检：node server/test/smoke.mjs"
-  if node "$ROOT/server/test/smoke.mjs" >>"$LOG_FILE" 2>&1; then
-    log "自检通过"
-    log "更新完成：$version（旧版本目录已保留，可用 rollback 手工切回）"
+  log "运行自检：node server/test/smoke.mjs（独立端口 18080/18081/17070）"
+  if run_smoke >>"$LOG_FILE" 2>&1; then
+    log "自检通过（8/8）"
+    log "更新完成：$version（旧版本目录已保留，可手工切回）"
     exit 0
   fi
 
@@ -297,7 +377,7 @@ cmd_update() {
     rm -f "$ROOT/vendor-current"
     log "已回滚：移除 vendor-current（回退到旧路径 vendor/）"
   fi
-  if node "$ROOT/server/test/smoke.mjs" >>"$LOG_FILE" 2>&1; then
+  if run_smoke >>"$LOG_FILE" 2>&1; then
     log "回滚后自检通过"
   else
     log "警告：回滚后自检仍失败，请人工介入"
