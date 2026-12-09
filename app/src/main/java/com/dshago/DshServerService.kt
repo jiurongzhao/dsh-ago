@@ -19,7 +19,7 @@ import android.util.Log
  *  - root：node 由 [RootNodeLauncher] 经 `su + nohup` 后台启动（独立进程，App 被杀 node 仍在）；
  *  - 无 root：node 由 ProcessBuilder 从 filesDir/runtime exec（App 子进程，App 被杀随之退出）；
  *  - 前台通知（常驻、不可划掉）+ `START_STICKY`：服务被系统回收后自动重建；
- *  - 监控线程：周期调用 [RootNodeLauncher.launch]（幂等，内部已做 pid/pgrep 或 8080 探测），
+ *  - 监控线程：周期调用 [RootNodeLauncher.launch]（幂等，内部已做 pid 文件 / proc 校验或 8080 探测），
  *    node 意外退出后自动拉起。
  *
  * 无 androidx：纯 android.app.Service + Notification，复用现有 root/bionic exec 通道。
@@ -74,7 +74,7 @@ class DshServerService : Service() {
 
     /**
      * 监控线程：立即执行一次 [RootNodeLauncher.launch]，之后每 [MONITOR_INTERVAL_MS] 检查一次。
-     * launch 是同步 su/pgrep 调用，必须在后台线程跑，不能在 onStartCommand（主线程）里阻塞。
+     * launch 是同步探测（pid 文件 / proc / 8080）调用，必须在后台线程跑，不能在 onStartCommand（主线程）里阻塞。
      */
     private fun startMonitor() {
         if (monitorRunning) return

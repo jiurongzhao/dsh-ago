@@ -56,7 +56,7 @@ object RootNodeLauncher {
      * 供 [FirstRunInitializer] 与 [ensure] 共用。
      */
     fun launch(ctx: Context): Boolean {
-        if (isRunning()) {
+        if (isRunning(ctx)) {
             Log.i(TAG, "[init] start.js 已在运行，跳过启动")
             return true
         }
@@ -68,10 +68,36 @@ object RootNodeLauncher {
         }
     }
 
-    /** 是否已在运行：root 用 pgrep；无 root 用 8080 TCP 探测。 */
-    private fun isRunning(): Boolean {
-        if (hasRoot()) return RootBootstrap.suOut("pgrep -f 'start.js'").isNotBlank()
+    /**
+     * 是否已在运行。
+     *
+     * 根因修复：绝不能用 `pgrep -f 'start.js'` —— 该命令经 `su -c` 执行时，su/sh
+     * 包装进程自身的 cmdline 里就含字符串 "start.js"，pgrep 会匹配到包装进程，
+     * 于是「无 node 运行时也永远返回非空」→ 误判「已在运行」→ 真·首启被跳过。
+     *
+     * 改为：优先校验 pid 文件 + /proc/<pid>/cmdline（须同时含 "node" 与 "start.js"），
+     * 失效时回退 8080 TCP 探测（覆盖无 root 路径与 pid 文件陈旧的情况）。
+     */
+    private fun isRunning(ctx: Context): Boolean {
+        val pidFiles = listOf(File(DIR, "dsh.pid"), File(ctx.filesDir, "dsh.pid"))
+        if (pidFiles.any { procIsNodeStartJs(readPid(it)) }) return true
         return probe8080()
+    }
+
+    /** 读 pid 文件；缺失/非法返回 -1。 */
+    private fun readPid(file: File): Int = runCatching {
+        file.readText().trim().toInt()
+    }.getOrDefault(-1)
+
+    /** 校验 /proc/<pid>/cmdline 是否同时含 "node" 与 "start.js"（排除 su/sh/grep 等包装进程）。 */
+    private fun procIsNodeStartJs(pid: Int): Boolean {
+        if (pid <= 0) return false
+        return runCatching {
+            val cmdline = File("/proc/$pid/cmdline").readBytes()
+                .toString(Charsets.UTF_8)
+                .replace('\u0000', ' ')
+            cmdline.contains("node") && cmdline.contains("start.js")
+        }.getOrDefault(false)
     }
 
     /** 轻量 TCP 探测 8080（连得上即视为服务在跑）。 */
@@ -99,7 +125,7 @@ object RootNodeLauncher {
             RootBootstrap.su("find $DIR/vendor-current -name '*.node' -exec chmod 755 {} \\; 2>/dev/null")
         }
 
-        if (RootBootstrap.suOut("pgrep -f 'start.js'").isNotBlank()) return
+        if (procIsNodeStartJs(readPid(File(DIR, "dsh.pid")))) return
 
         val nodeRel = if (File(DIR, "bin/node").isFile) "./bin/node" else "./node"
         // DSH_VENDOR 必须指到 dsh 包本身（入口是 lib/bin.js）；DSH_ROOT/DSH_STATE 指到运行目录。
@@ -159,7 +185,12 @@ object RootNodeLauncher {
         pb.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile))
 
         return try {
-            pb.start()
+            val proc = pb.start()
+            // 记录子进程 pid 到 pid 文件，供 isRunning() 精确校验（避免 8080 未绑定前的重复拉起）。
+            runCatching {
+                val pid = pidOf(proc)
+                if (pid > 0) File(ctx.filesDir, "dsh.pid").writeText(pid.toString())
+            }
             Log.i(TAG, "[init] 无 root 已 exec node，日志 → ${logFile.absolutePath}")
             true
         } catch (t: Throwable) {
@@ -167,4 +198,11 @@ object RootNodeLauncher {
             false
         }
     }
+
+    /** 反射取 Process 的子进程 pid（API 28 无 Process.pid()；targetSdk 28 不受 hidden API 限制）。 */
+    private fun pidOf(p: Process): Int = runCatching {
+        val f = p.javaClass.getDeclaredField("pid")
+        f.isAccessible = true
+        f.getInt(p)
+    }.getOrDefault(-1)
 }

@@ -1,11 +1,11 @@
 # SELF-CONTAINED：APK 自带运行时（targetSdk 28 + bionic node）
 
-> 状态：**代码集成已完成，但真机验证发现一个上游阻断点** —— dsh 0.2.3-alpha.4 的插件加载器
-> 依赖原生 N-API 扩展 `node-addon-require-builtin`，它只发布了 glibc/musl/darwin/win32 预编译，
-> **没有 android/bionic 版本**，因此 bionic node 能 `node -v`、能跑 `server/start.js`、反代也能
-> 绑定 8080，但 dsh 子进程在 `host preparation` 阶段必然抛
-> `No usable native binding found for node-addon-require-builtin-android-arm64` 并退出。
-> 详见文末「真机验证」与「未验证项 / 阻断点」。
+> 状态：**已真机端到端打通（「装完即用」达成）**。此前的上游阻断点（`node-addon-require-builtin`
+> 缺 android/bionic 预编译）已通过把 `require_builtin.node` 补进
+> `vendor-current/node_modules/node-addon-require-builtin/build/napi/napi-v9-android-arm64/`
+> 解决；另修复了首启误判（`pgrep -f 'start.js'` 会匹配到自身 su/sh 包装进程，见文末）。
+> 真·首启「解压 → bionic node 启动 → 8080 303 → WebView 首绘」全链路已真实通过。
+> 详见文末「真机验证」。
 
 ---
 
@@ -132,7 +132,7 @@ bionic node 直接跑 `server/start.js`（真实路径）：
 
 ---
 
-## 6. 阻断点（如实记录）
+## 6. 阻断点（已解决）
 
 ```
 dsh: fatal uncaught exception: Error: dsh: host preparation failed:
@@ -160,54 +160,90 @@ dsh: fatal uncaught exception: Error: dsh: host preparation failed:
 `libreoffice-kit`、`node-pty` 等 glibc 原生模块（供图像/STT/office/native 命令等可选功能），
 同样无 bionic 版。它们不影响启动，但一旦对应插件被触发会在 bionic 下失败。
 
+**解决方式（已真机验证）**：把 `require_builtin.node` 放进
+`vendor-current/node_modules/node-addon-require-builtin/build/napi/napi-v9-android-arm64/`，
+使 `process.platform='android'` 时的 `local-build` 回退路径能命中（见第 8 节）。
+`runtime.tar.gz` 条目数由 71429 → 71433（新增该原生模块及 build 目录）。
+
 ---
 
 ## 7. 结论与建议
 
 1. **bionic node 自包含的「node 层」已通**：targetSdk 28、`bin/lib/etc` 打包、无 root
    ProcessBuilder exec、`node -v`、`start.js` 反代 8080 全部真实可跑。
-2. **dsh 0.2.3-alpha.4 无法在 bionic node 上启动**：缺 `node-addon-require-builtin` 的
-   android-arm64 构建，这是上游依赖缺口，不是本仓库能绕过的。
-3. 落地自包含有两条路（二选一）：
-   - **补 android-arm64 原生构建**：给 `node-addon-require-builtin`（可能还要 `node-addon-system`
-     等）出 `android-arm64` N-API 预编译（需 NDK 构建机）。
-   - **退回 glibc + root + /data/local/tmp**（现状可用路径，仍依赖 Cortex 容器里的 glibc node）。
-4. 本仓库已完成的 targetSdk 28 + bionic 打包 + 无 root exec 代码是上述任一路径的前置，保留即可。
+2. **dsh 0.2.3-alpha.4 已在 bionic node 上启动成功**：`require_builtin.node` 的
+   android-arm64 本地构建已随包放置，`host preparation` 不再抛原生扩展缺失（见第 8 节）。
+3. 落地自包含已走通「补 android-arm64 原生构建」路线，无需退回 glibc。
+4. 本仓库已完成的 targetSdk 28 + bionic 打包 + 无 root exec 代码是上述路径的前置，保留即可。
 
 ---
 
 ## 8. 最终结果（已真机实测）
 
-- **APK 大小**：317 MB（332,079,728 字节）
+- **APK 大小**：317 MB（332,132,976 字节）
 - **badging**：`sdkVersion:'28'`（minSdk）、`targetSdkVersion:'28'`、`versionName='0.1.0'`
-- **首启自动 exec**：✅ 成功（无 root 路径）。logcat 关键片段：
-  ```
-  [init] tar.gz 解压完成，71429 个文件
-  [init] root 同步：ok=false              ← 本次安装无 magisk su 授权，正确回退无 root
-  [init] 无 root 已 exec node，日志 → /data/user/0/com.dshago/files/dsh.log
-  [init] 启动尝试：root=false ok=true
-  [init] 已写标记 .initialized=0.1.0
-  ```
-  这证明 **targetSdk 28 豁免了 exec-from-data 限制**：bionic `bin/node` 从
-  `filesDir/runtime` 直接被 ProcessBuilder exec（app uid 10102），且 `bin/node` 权限 755。
-- **node 是否起来**：✅ 起来过。`ps -A` 显示 `28211 node-MainThread`；dsh.log 开头
-  `反向代理已监听 http://127.0.0.1:8080`、`[update-check] node v26.14.0`。
-- **8080 返回码**：`000`（connection refused）——反代绑定 8080 后，dsh 子进程因原生扩展
-  缺失崩溃（`DSH 子进程退出：code=1`），反代随即不再服务；父 node 进程残留（`node-MainThread`）。
-- **dsh.log 阻断点**（与第 6 节一致）：
-  ```
-  dsh: fatal uncaught exception: Error: dsh: host preparation failed:
-    No usable native binding found for node-addon-require-builtin-android-arm64 (auto)
-    attempts:
-      optional-package: node-addon-require-builtin-android-arm64 → MODULE_NOT_FOUND
-      local-build: build/nodeabi/node-v147-android-arm64/require_builtin.node → MODULE_NOT_FOUND
-      local-build: build/napi/napi-v9-android-arm64/require_builtin.node → MODULE_NOT_FOUND
-  DSH 子进程退出：code=1 signal=null
-  ```
-- **未验证项**：
-  - root 路径（`/data/local/tmp/dsh-ago` + su nohup）：本次安装无 magisk su 授权
-    （`RootBootstrap.su("id")` 失败），未实际走通；但其用同一 bionic `bin/node` + 同一
-    start.js，结果必与无 root 路径相同（同样卡在原生扩展）。
-  - dsh 完整启动（受上游 `node-addon-require-builtin` android-arm64 缺失阻断，见第 6 节）。
-  - 其他 glibc 原生模块（sharp/sherpa-onnx/koffi/node-pty/libreoffice-kit/node-addon-system）
-    在 bionic 下触发时的行为（不阻断启动，但对应功能会失败）。
+- **runtime.tar.gz**：316 MB，**71433 条目**（含 android-arm64 `require_builtin.node`）
+
+### 8.1 首启误判修复（根因 + 判据）
+
+> 首启曾出现「无解压日志 + 反复 `[init] start.js 已在运行，跳过启动` + WebView 首绘」。
+> 两层根因，已一并修复：
+
+1. **`pgrep -f 'start.js'` 自匹配（代码根因）**：`RootNodeLauncher.isRunning()` 原用
+   `su -c "pgrep -f 'start.js'"` 判活。该命令经 `su` 执行时，su/sh 包装进程自身的 cmdline
+   里就含字符串 `start.js`，`pgrep` 会匹配到包装进程，于是**无 node 运行时也永远返回非空**
+   → 误判「已在运行」→ root 路径永远不启动。真机复现（清掉 node 后）：
+   ```
+   $ tsu -c "pgrep -f 'start.js'"     # 无 node 运行
+   6062 6063                            # ← 匹配到 su/sh 包装进程自身
+   ```
+2. **遗留孤儿 node + 秒开快路径（环境根因）**：无 root 路径的 node 是 App 子进程，
+   `am force-stop` 只杀 App、node 被 init 收养继续服务 8080；`InitActivity` 的 50ms 探测
+   发现 8080 已就绪就直接进 WebView，跳过 `FirstRunInitializer`（不解压）。所以「清空
+   files/runtime 后仍直接秒开」其实是旧 node 在服务。
+
+**判据修复（`RootNodeLauncher.kt`）**：弃用 `pgrep -f`，改为
+**pid 文件 + `/proc/<pid>/cmdline` 校验（须同时含 `node` 与 `start.js`）+ 8080 TCP 回退**：
+- root 路径写 `/data/local/tmp/dsh-ago/dsh.pid`（`echo $!`）；
+- 无 root 路径写 `filesDir/dsh.pid`（反射 `Process.pid` 字段，API 28 无 `Process.pid()`）；
+- `isRunning()` 校验 pid 文件的进程 cmdline，失效回退 8080 探测。
+
+### 8.2 真·首启端到端（清空 runtime + .initialized + kill 旧 node 后冷启）
+
+logcat 真实片段（`am start -W -n com.dshago/.InitActivity`）：
+
+```
+[warm] 8080 未就绪（21ms），走完整初始化
+[init] FirstRunInitializer 开始，version=0.1.0
+[init] 解压 assets/runtime.tar.gz → filesDir/runtime
+[init] tar.gz 解压中… 2000 / 4000 / … / 70000 个条目
+[init] tar.gz 解压完成，71433 个文件
+[init] root 同步：ok=false              ← 无 magisk su 授权，正确回退无 root
+[init] 无 root 已 exec node，日志 → /data/user/0/com.dshago/files/dsh.log
+[init] 启动尝试：started=true
+[init] 已写标记 .initialized=0.1.0
+[init] 服务就绪：http://127.0.0.1:8080/
+[init] 就绪，进入 WebView
+[warm] WebView onPageCommitVisible（328ms）
+```
+
+- **解压**：✅ 71433 个文件（gzip inflate 约 5.3s：21:49:05.762 → 21:49:11.037）
+- **node 启动**：✅ 无 root `ProcessBuilder` exec bionic `bin/node`；`ps -A` 显示
+  `node-MainThread` 父子进程（node parent + dsh 子进程）
+- **8080 返回码**：`303`（`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/`）
+  —— 反代就绪、`set-cookie: dsh-auth-…` 注入鉴权 token，非 5xx
+- **dsh 完整启动**：✅ dsh.log 无 `require_builtin` 报错，出现
+  `[start] 已捕获 dsh 鉴权 token` + `dsh web: http://127.0.0.1:7070/?token=…`
+- **WebView 首绘**：✅ `[warm] WebView onPageCommitVisible（328ms）`
+- **监控自愈**：✅ `kill` 掉 node 后，`DshServerService` 监控线程在下一周期（≤5s）自动
+  `无 root 已 exec node` 重新拉起，pid 文件同步更新
+
+### 8.3 结论
+
+- **「装完即用」达成**：真·首启（清空 runtime + 标记后冷启）自动完成解压 → 启动 →
+  8080 就绪 → WebView 渲染 DSH，全程无需手动命令。
+- 未验证项：root 路径（`/data/local/tmp/dsh-ago` + su nohup）本次无 magisk su 授权
+  （`hasRoot()=false`）未实走；但其用同一 bionic `bin/node` + 同一 `start.js`，且判据已
+  改为 pid 文件 + `/proc` 校验（root 路径 `launchRoot` 同样修复）。
+- 其他 glibc 原生模块（sharp/sherpa-onnx/koffi/node-pty/libreoffice-kit/node-addon-system）
+  在 bionic 下触发时的行为（不阻断启动，但对应功能会失败）。

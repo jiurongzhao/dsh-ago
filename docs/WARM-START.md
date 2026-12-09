@@ -44,7 +44,7 @@
 | 服务常驻时再次启动 | `am start -W` ~123ms；WebView 首绘 ~0.5s | ✅ **<1s** |
 | 杀 App 进程后重新打开（node 仍常驻） | ~123ms（实测 SIGKILL App 进程后 node 被 init 收养幸存，8080 仍 303） | ✅ **<1.5s** |
 | 首次启动（runtime 已解压、node 不在运行） | 5~9s（node 热 ~5s / 冷 ~8s + WebView ~0.5s） | ❌ 取决于 node 冷启动 |
-| 首次启动（清空 runtime，解压） | 未测（~6s 解压 + ~5s node） | ❌ 物理下界，不计入秒开 |
+| 首次启动（清空 runtime，解压） | ~13s（解压 5.3s + node 冷启 ~6s + WebView 0.3s，task-39 实测） | ❌ 物理下界，不计入秒开 |
 | 开机自启后首次打开 | 未验证（无法重启真机） | ⚠️ 预热完成 ≈ 服务常驻场景 |
 
 ## 3. 依赖
@@ -60,7 +60,12 @@
 - **node/dsh 冷启动下界**：node/dsh 热启动 ~5s、冷启动 ~8s（dsh 插件加载 + token 捕获），是「node 不在运行时第一次打开」的硬成本，无法靠 App 侧消除；秒开只覆盖「node 已常驻」的再次打开。
 - **首启解压物理下界**：runtime.tar.gz 约 330MB，解压约 1.06GB；gzip inflate 是 CPU/IO 下界，约 5.3–6.1s，无法靠常驻服务消除（见 `docs/EXTRACTOR-PERF.md`）。
 - **WebView 首绘 vs 前端完全就绪**：首绘（onPageCommitVisible）~0.5s，但 DSH 前端 JS bundle 完全渲染到可交互可能更久；秒开目标保证「进入渲染容器并完成首绘」，不保证前端完全渲染完成。
-- **首启端到端未测**：当前 `runtime.tar.gz` 缺少 `require_builtin.node`（android-arm64 原生模块），导致首启解压后 node 崩溃，无法端到端测量；依赖 startup-levers（task-33）重打包后补测。
+- **首启端到端已测（task-39 修复后）**：`runtime.tar.gz` 已补 `require_builtin.node`
+  （android-arm64），并修复了首启误判（`RootNodeLauncher.isRunning()` 原用
+  `pgrep -f 'start.js'` 会匹配到自身 su/sh 包装进程 → 永远误判「已在运行」→ 首启被跳过；
+  现改为 pid 文件 + `/proc/<pid>/cmdline` 校验 + 8080 回退）。真·首启（清空 runtime 后冷启）
+  实测：解压 71433 文件（~5.3s）→ 无 root exec bionic node → 8080 `303` → WebView 首绘
+  328ms，端到端达成「装完即用」，详见 `docs/SELF-CONTAINED.md` 第 8 节。
 
 ## 5. 复现
 
