@@ -38,7 +38,7 @@
                                                 │    且包内 `dsh version` == 清单 version
                                                 │ ⑥ 原子切换 filesDir/runtime 软链（见 §6）
                                                 │ ⑦ 同步 /data/local/tmp/dsh-ago（无 root 时的兜底路径）
-                                                │ ⑧ 停 node → 起 node（7070/8080/8081）
+                                                │ ⑧ 停 node → 起 node（7070/8080；自研 8081 PTY 已删除）
                                                 │ ⑨ 10s 健康检查 GET http://127.0.0.1:8080/
                                                 │      ├─ 通过 → pruneOldVersions(保留当前 + 上一版) → 完成
                                                 │      └─ 失败 → 切回上一版 + 重启 → 返回失败原因
@@ -108,7 +108,7 @@ scripts/release-runtime.sh --out /tmp/rt.tar.gz --no-node --no-manifest --dry-ru
 脚本做什么：
 
 1. 解析版本号（`vendor-current/.../dsh/package.json` 找不到时回退 `--version`）；
-2. 打 staging：`node` + `server/{start.js,panel.js,static,package.json,node_modules}` +
+2. 打 staging：`node` + `server/{start.js,package.json,node_modules}` +
    `vendor-current`（软链解析成真实内容，保证 wait 后可用）+ `container-bootstrap.sh` + `scripts/container-run.sh`；
 3. `tar -czf` 成 `runtime/dist/runtime-<ver>.tar.gz`；
 4. 算 `size`/`sha256`/解压体积/node 版本，原子写 `runtime/manifest.json`（tmp + mv，python3 校验 JSON）；
@@ -340,10 +340,22 @@ assets 只读塞不进去。所以 `RuntimeUpdater` 的做法是：
 5. **`InitActivity` UI 接入未应用**（§5 片段），同上。
 6. **pax 全局头（`g`）** 当前按「只对下一条目生效」处理（GNU tar 的长路径用 `x`，实测产物无 `g`）；
    若以后出现真正的全局 pax 归档需再补。
-7. **产物体积**：`runtime/dist/runtime-0.2.3-alpha.4.tar.gz`（330MB）留在工作区里供复核，已用
-   `runtime/dist/.gitignore` 排除在版本库外（不会误提交）。要回收空间直接
-   `rm -rf runtime/dist`；重跑脚本可再生成，但 sha256 会变，需同步刷新 `runtime/manifest.json`。
-8. **现存产物已过期**：这份 tar.gz 是在处理「改用官方内置终端」（移除 `server/panel.js`、
-   `server/static/`）**之前**打的，包里还带着我们自研的注入终端。等那批改动落地后，
-   **必须重跑 `scripts/release-runtime.sh` 重新生成产物并刷新清单**再发布，否则 App 内更新
-   会把已经删掉的注入终端重新装回去（脚本本身对缺 `panel.js`/`static/` 是容忍的，不会报错）。
+7. **产物体积**：`runtime/dist/runtime-0.2.3-alpha.4.tar.gz`（329.57 MB，即 345,579,669 字节）
+   留在工作区里供复核，已用 `runtime/dist/.gitignore` 排除在版本库外（不会误提交）。要回收空间
+   直接 `rm -rf runtime/dist`；重跑脚本可再生成，但 sha256 会变，需同步刷新 `runtime/manifest.json`。
+8. **产物已于 2026-12-09 收尾时重建**（原「现存产物已过期」问题已解决）：移除
+   `server/panel.js` / `server/static/` 之后重跑了 `scripts/release-runtime.sh`，
+   新产物与清单如下（脚本自身反查 + 独立 `sha256sum` 双向核对一致）：
+
+   | 项 | 值 |
+   |----|----|
+   | 产物 | `runtime/dist/runtime-0.2.3-alpha.4.tar.gz` |
+   | size | **345,579,669 字节（329.57 MB）** |
+   | sha256 | **`542f01fd95ea1f940b37d03480dee1aac4813d7f761e38779053db1e11d91ead`** |
+   | tar 条目数 | **71,359**（`tar -tzf | wc -l`） |
+   | unpackedBytes | **1,142,713,671**（约 1.06 GB） |
+   | requiredFreeBytes | **1,602,564,707**（约 1.49 GB） |
+   | generatedAt | 2026-12-09T11:20:36Z |
+
+   包内 `server/` 只有 `start.js`、`package.json`、`node_modules/`，**不含** `panel.js` /
+   `static/`；旧注入路径与 8081 PTY 的残留检查见 [FIRST-RUN](FIRST-RUN.md) §九。

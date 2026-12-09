@@ -2,6 +2,12 @@
 
 > 日期：2026-12-09　执行者：root（lead）+ vendor-deps
 > 目的：验证 `scripts/update-vendor.sh` 的完整链路，重点是 `--with-deps`（自包含第三方依赖）
+>
+> **历史存档（2026-12-09 收尾标注）**：本文记录的是**当时**的实测输出，文中出现的
+> `__TERM_TOKEN__` / `panel.js` / `xterm.js` 注入断言与 `--term-port 18601` 命令行都属旧状态。
+> 自研注入终端与 8081 PTY 已删除，`server/start.js` 现在静默忽略 `--term-port`，
+> `scripts/update-vendor.sh` 传给 smoke 的 `SMOKE_TERM_PORT` 只用于断言「该端口无人监听」。
+> 当前产物的真实数字见 [FIRST-RUN](FIRST-RUN.md) §九。
 
 ## 结论先行
 

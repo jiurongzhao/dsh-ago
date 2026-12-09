@@ -1,7 +1,8 @@
 # dsh-ago
 
 > 状态：**非官方衍生工程仓库**（2026-12-09 创建）。
-> 目标：把 DeepSeek Harness（DSH）搬到 Android 上运行 —— 内置 Web 界面 + 一个 root 终端面板。
+> 目标：把 DeepSeek Harness（DSH）搬到 Android 上运行 —— 内置 DSH Web 界面，
+> 终端直接用 **DSH 官方内置的 sidebar 终端**（我们不再自己注入任何前端代码）。
 
 ## 这是什么
 
@@ -9,8 +10,9 @@
 DSH 全部已发布包，以及构建脚本与文档。
 
 它跑起来的样子：App 内嵌一个 Chromium（或降级为系统 WebView）加载本机
-`http://127.0.0.1:8080` 上的 DSH Web 界面；界面底部有一个悬浮按钮，
-点开后是一个 **root 权限** 的交互式终端。
+`http://127.0.0.1:8080` 上的 DSH Web 界面；终端由 DSH 自带的
+`dsh-terminal` / `dsh-client-ui-sidebar-terminal` 等官方插件提供（右侧边栏 shell 标签），
+进程以 **root** 身份运行（由 `su`/`tsu` 拉起），因此终端里也是 root。
 
 **这不是官方仓库**，与 DeepSeek 官方无关。
 
@@ -20,12 +22,11 @@ DSH 全部已发布包，以及构建脚本与文档。
 settings.gradle.kts      Gradle 工程根（include(":app")；gradlew 需自行生成）
 gradle.properties        Gradle 配置
 app/                     Android 工程（Kotlin，包名 com.dshago，minSdk 29）
-  src/main/assets/        运行时资产：node 二进制、入口脚本、static、vendor、依赖
+  src/main/assets/        运行时资产：单文件 runtime.tar.gz（node + server + vendor + 兜底脚本）
   src/main/assets/chromium/browser.apk   内嵌 Chromium（外部产物，需自备）
 server/                  Node 服务端
-  start.js                 反向代理 + HTML 注入 + root PTY（WebSocket）
-  panel.js                 浏览器内的终端面板（悬浮按钮 + xterm）
-  static/                  xterm.js / xterm.css / fit.js 存放处（见其 README）
+  start.js                 反向代理（127.0.0.1:8080 → 7070）+ dsh 子进程管理
+  test/smoke.mjs           链路自检（含「页面无注入」「8081 无监听」断言）
 scripts/                 脚本
   init-root.sh             设备侧 root 初始化（可放 Magisk/KernelSU service.d）
   build-apk.sh             构建机侧预检 + gradlew 封装
@@ -46,7 +47,7 @@ NOTICE                   来源、版本、复制日期与非官方声明
 | 工作目录 | `/data/local/tmp/dsh-ago` |
 | DSH Web 服务（内部） | `127.0.0.1:7070` |
 | 反向代理（App 加载它） | `http://127.0.0.1:8080` |
-| 终端 PTY WebSocket | `ws://127.0.0.1:8081/term`（需 token） |
+| 终端 | DSH 官方内置插件（走 DSH 自身端口，经 8080 反代透传；**无独立 PTY 端口**） |
 | 服务端入口（仓库内） | `server/start.js` |
 | 服务端入口（设备上） | `/data/local/tmp/dsh-ago/start.js`（由 `server/start.js` 平铺而来） |
 | DSH 本体入口 | `vendor/deepseek-ai/dsh/lib/bin.js` |
@@ -107,8 +108,9 @@ vendor/deepseek-ai/
 - APK **约 300-400 MB**，不适合也无法上架应用商店；
 - 终端是 **root** 权限、Chromium 以 **关闭沙箱** 的方式运行、SELinux 被降级为
   permissive、工作目录 `chmod 777`；
-- 三个端口都只绑 `127.0.0.1`，但**同机其它 App 也能连**；反代会把 PTY 的 token
-  注入页面，token 因此对同机 App 可见 —— **token 是唯一防线，而它在同一台设备上并不牢固**；
+- 两个端口（7070 / 8080）都只绑 `127.0.0.1`，但**同机其它 App 也能连**；DSH Web 界面
+  本身要凭 token 访问，而该 token 在同一台设备上并非密不透风 ——
+  **它是唯一防线，而它在同机 App 面前并不牢固**；
 - 云手机厂商的后台清理无法用白名单彻底对抗，实例重置会清掉工作目录；
 - 内嵌的 Chromium APK **许可需自行核对**，本仓库不作任何声明；
 - 依赖预装与 `pm install` 静默安装都**依赖 root**，多用户/工作资料场景不成立。
