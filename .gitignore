@@ -14,3 +14,8 @@ app/src/main/assets/runtime/*
 !app/src/main/assets/runtime/.gitkeep
 # 子智能体临时工作目录
 .bionic-node-work/
+# bionic node 产物（脚本重建，不入库）
+server/prebuilt/bionic-node/bin/
+server/prebuilt/bionic-node/lib/
+server/prebuilt/bionic-node/etc/
+server/prebuilt/bionic-node/SHA256SUMS
