@@ -5,4 +5,6 @@
          不改动既有 strings.xml。 -->
     <string name="shortcut_check_update_short">Check runtime update</string>
     <string name="shortcut_check_update_long">Check and install DSH runtime update (no APK reinstall)</string>
+    <string name="shortcut_kernel_update_short">Check kernel update</string>
+    <string name="shortcut_kernel_update_long">Check and install the browser kernel (Cromite), user-triggered only</string>
 </resources>

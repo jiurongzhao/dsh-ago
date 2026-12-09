@@ -71,6 +71,16 @@
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard">
         </activity>
 
+        <!-- 内核更新页：KernelUpdater 的 UI 入口（检查/安装独立的浏览器内核 APK，如 Cromite）。
+             exported=true 用于静态快捷方式与 `am start -n com.dshago/.KernelActivity` 测试；
+             只有用户点击「安装内核更新」才会下载/安装，没有任何后台自动更新。 -->
+        <activity
+            android:name=".KernelActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard">
+        </activity>
+
         <!-- 主容器：ActivityView 嵌入 Chromium，降级 WebView（内部入口，不再对外） -->
         <activity
             android:name=".MainActivity"

@@ -369,6 +369,8 @@ assets 只读塞不进去。所以 `RuntimeUpdater` 的做法是：
 > 资产已切到 `runtime.tar.zst`，见 `docs/STARTUP-LEVERS.md` §9.7）。
 > 本轮 e2e 在该最终包上**从 pm clear 的全新状态**又跑了一遍：apply **25,900 ms**、`runtime.version=0.2.3-alpha.5`、
 > 8080=200（下面第 3 节的 28,474ms 是同日稍早 gzip 资产包的第一次成功）。
+> 随后又加了 App 内内核更新页（`KernelActivity`），APK 变为 **261,723,029 B**（sha256
+> `622ce3a5b6b55ef1869e47250a41e09c815f75add6888f83192ab8bd297a5381`）；runtime 更新逻辑未变。
 > 上级背景：**上游没有比 0.2.3-alpha.4 更新的版本**（`npm view @deepseek-ai/dsh dist-tags` → `alpha=0.2.3-alpha.4`，`latest=0.2.2-rc.5`），所以测试载荷用 scripts/make-test-runtime.sh 造的**合成版本 0.2.3-alpha.5**（内容 = 本机 runtime，唯一差别是 `vendor-current/node_modules/@deepseek-ai/dsh/package.json` 的 version；文档与日志都按「合成版本」标注）。
 
 ### 0. 测试环境怎么搭（可复现）

@@ -1,6 +1,7 @@
 package com.dshago
 
 import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
 import android.text.InputType
@@ -71,6 +72,13 @@ class UpdateActivity : Activity() {
 
         urlInput?.setText(RuntimeUpdater.manifestUrl(this))
         refreshLocalVersion()
+        handleIntentExtras()
+    }
+
+    /** 复用已打开的页面时重新处理 intent（与 KernelActivity 同理，自动化二次触发必须生效）。 */
+    override fun onNewIntent(intent: android.content.Intent?) {
+        super.onNewIntent(intent)
+        if (intent != null) setIntent(intent)
         handleIntentExtras()
     }
 
@@ -188,6 +196,14 @@ class UpdateActivity : Activity() {
         val result = text("", 13f, 0xFFAAAAAA.toInt(), Gravity.START, top = 12)
         resultView = result
         content.addView(result)
+
+        // 内核是独立组件（单独的浏览器 APK），入口单独一页；同样只在用户点击时才动作。
+        content.addView(button("内核（浏览器）更新…") {
+            startActivity(Intent(this, KernelActivity::class.java))
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(18) })
 
         content.addView(text(
             "提示：更新会下载约 330MB 并解压约 1GB，耗时较长；无 root 时切换后需在容器终端重启服务。",

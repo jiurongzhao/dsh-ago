@@ -3,4 +3,6 @@
     <!-- 静态快捷方式标签（中文） -->
     <string name="shortcut_check_update_short">检查运行环境更新</string>
     <string name="shortcut_check_update_long">检查并安装 DSH 运行环境更新（免重装 APK）</string>
+    <string name="shortcut_kernel_update_short">检查内核更新</string>
+    <string name="shortcut_kernel_update_long">检查并安装浏览器内核（Cromite），仅在你点击时执行</string>
 </resources>

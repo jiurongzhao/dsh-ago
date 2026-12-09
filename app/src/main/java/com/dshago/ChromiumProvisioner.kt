@@ -67,9 +67,9 @@ object ChromiumProvisioner {
      * 只在「第一次见到这个包」时做一次（结果记在 prefs），后续启动零开销；
      * 失败（无 root / 数据目录不可写）只记日志并留待下次。
      */
-    fun prepareSync(ctx: Context) {
-        val pkg = installedPackage(ctx) ?: return
-        if (seeded(ctx, pkg)) return
+    fun prepareSync(ctx: Context): Boolean {
+        val pkg = installedPackage(ctx) ?: return false
+        if (seeded(ctx, pkg)) return true
         val t0 = System.currentTimeMillis()
         val ok = seedFirstRun(ctx, pkg)
         if (ok) {
@@ -78,6 +78,7 @@ object ChromiumProvisioner {
         } else {
             Log.w(TAG, "[kernel] 预置首次运行状态失败（无 root？）：$pkg")
         }
+        return ok
     }
 
     private fun seeded(ctx: Context, pkg: String): Boolean =

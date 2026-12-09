@@ -159,3 +159,47 @@ dumpsys display → Display 16（ActivityView 虚拟显示）
   （已实测：`错误：没有可回滚的上一版 APK`，exit 1）。真正回滚需要先有第二次 `--apply`。
 - Cromite 的「Cromite is loading… stability and security may be affected」提示仍会出现（root/嵌入场景），
   不影响加载。
+
+---
+
+## 7. App 内内核更新（用户点击，2026-12-09 实测）
+
+以前内核只能在命令行跑 `scripts/update-kernel.sh --apply`（root）。现在 App 里也有入口，
+**只在用户点击时执行**，没有任何后台/定时自动更新：
+
+- 入口 1：长按桌面图标 →「检查内核更新」→ `KernelActivity`
+- 入口 2：`UpdateActivity`（运行环境更新页）底部 →「内核（浏览器）更新…」
+
+行为：
+
+1. 「检查内核更新」：只拉清单（5s 超时）+ 读 PackageManager，不下载；
+2. 「安装内核更新」：磁盘预检 → 下载 APK（cacheDir，支持 Range 续传）→ **sha256 必须匹配**
+   → root `pm install -r --user 0` → 校验已装 versionName == 清单 version
+   → 记录内核包名 + 预置「跳过首次运行」prefs（否则 ActivityView 会停在 Welcome 页）；
+3. 失败一律展示真实错误（不把失败说成成功）；无 root 时明确提示需要 root。
+
+真机实测（同一天）：
+
+| 项 | 结果 |
+|---|---|
+| check（本地清单，已装=清单版本） | `installed=153.0.8010.37 remote=153.0.8010.37 available=false`，6ms |
+| **force 重装同版本**（完整链路） | `apply ok=true version=153.0.8010.37 installed=153.0.8010.37 cost=5711ms`；下载 308.8MB（本机回环）、sha256 0.26s、`pm install` 2.9s、版本校验 + FRE 预置通过 |
+| 失败路径（sha256 全 0） | `apply ok=false error=sha256 不一致：实际 9db12af… / 清单 000…（已删除损坏分片）`，3277ms；`dumpsys` 版本仍是 153.0.8010.37（未安装） |
+| UI | 截图见 `/home/sfghhb/kernel-ui.png`（已装/远端版本、清单 URL、检查/安装/强制重装、进度与说明） |
+
+自动化（本机无法注入触摸，用显式 intent；等于「用户点击」的测试替身）：
+
+```bash
+am start -n com.dshago/.KernelActivity --es action kernel_check \
+  --es manifest_url http://127.0.0.1:18080/manifest.json
+am start -n com.dshago/.KernelActivity --es action kernel_apply \
+  --es manifest_url http://127.0.0.1:18080/manifest.json --ez force true
+# logcat: [kernel] check ... / [kernel] progress ... / [kernel] apply ok=...
+```
+
+限制：
+- 清单 URL 默认是 `REPLACE_ME` 占位（`kernel/manifest.json` 的 `manifestUrl` 同理），
+  正式使用要先改成自己的 raw 地址（页面里可编辑并持久化到 `dshago/kernel.manifest.url`）；
+- 安装需要 root；无 root 只能走 `scripts/update-kernel.sh` 或手动装 APK；
+- 安装的是「独立浏览器 APK」，安装后需要重新打开 App 才会用新内核（ActivityView 在启动时解析包名）；
+- 这与官方桌面更新 UI 无关：那个是 desktop profile 专用、更新桌面应用安装包，在 `dsh web` 里不渲染。

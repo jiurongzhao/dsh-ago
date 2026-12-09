@@ -16,4 +16,18 @@
             android:targetPackage="com.dshago"
             android:targetClass="com.dshago.UpdateActivity" />
     </shortcut>
+
+    <!-- 内核（Cromite/Chromium）更新：独立浏览器 APK，和 runtime 是两条管线。
+         同样只在用户点击后才会下载/安装。 -->
+    <shortcut
+        android:shortcutId="check_kernel_update"
+        android:enabled="true"
+        android:icon="@drawable/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_kernel_update_short"
+        android:shortcutLongLabel="@string/shortcut_kernel_update_long">
+        <intent
+            android:action="android.intent.action.MAIN"
+            android:targetPackage="com.dshago"
+            android:targetClass="com.dshago.KernelActivity" />
+    </shortcut>
 </shortcuts>

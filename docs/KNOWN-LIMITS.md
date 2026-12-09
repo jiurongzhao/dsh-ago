@@ -407,6 +407,12 @@ tsu -c 'magisk --sqlite "INSERT OR REPLACE INTO policies (uid,policy,until,loggi
 
 不满足任一前提时 App 会退回系统 WebView（可用，但内核版本旧）。
 
+App 内的内核更新入口（`KernelActivity`，2026-12-09 新增）另外还有三条代价：
+- **必须有 root**（`pm install -r --user 0` 静默安装）；无 root 时页面明确报错，只能走命令行/手动装；
+- **只有用户点击时才下载**（约 309MB），安装期需要约 2× 空间；装完要重新打开 App 才生效；
+- 清单 URL 默认是 `REPLACE_ME` 占位，正式使用必须先配置自己的 raw 地址（页面里可编辑）。
+
+
 ### 12.6 打包与体积（zstd App 侧已落地）
 
 - App 内已带自编 `lib/arm64-v8a/libzstddsh.so`（115,392 B，NEEDED 仅 libc/libm/libdl）。

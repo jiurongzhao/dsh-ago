@@ -20,7 +20,8 @@ dsh web(7070) → 反代(8080，服务端持有 cookie) → 内嵌 Cromite/系�
 Android APK（com.dshago）
  ├─ InitActivity       启动页：解压资产（zstd 优先）→ 起 node → 轮询 8080 → 就绪进 MainActivity
  ├─ MainActivity       ActivityView 嵌入已装内核（Cromite 153），失败回退系统 WebView
- ├─ UpdateActivity     App 内更新 UI（可以 intent 触发：--es action check|apply）
+ ├─ UpdateActivity     App 内 runtime 更新 UI（可以 intent 触发：--es action check|apply）
+ ├─ KernelActivity     内核更新 UI（Cromite；用户点击才下载/安装，需 root，约 309MB）
  ├─ DshServerService   前台服务，5s 监控；node 挂了自动拉起
  ├─ ChromiumProvisioner 动态解析已装内核包名 + 预置「跳过首次运行」prefs
  └─ assets/runtime.tar.zst（249MB）   ← 首启解压成 files/runtime（1.01GB）
@@ -56,6 +57,7 @@ Android APK（com.dshago）
 | 服务自愈 | kill node 后 ≤5s 自动拉起（前台服务监控） | `docs/WARM-START.md` |
 | **内核 `--apply`（首次跑通）** | 323,809,949 B / 292MB 段 **218.5s（1.37 MB/s）** / sha256 通过 / `pm install Success` / 153.0.8010.37 | `docs/KERNEL-UPDATE.md` 实测记录 |
 | **App 内更新 e2e** | apply **25,900 ms**（331MB 本地源）/ 成功切换 alpha.5 / 8080=200 | `docs/RUNTIME-UPDATE.md` 真机记录 |
+| **App 内内核更新（点击）** | 检查 6ms；force 重装 **5,711 ms**（308.8MB 本地源）；坏 sha **3,277 ms** 拒绝、版本不变 | `docs/KERNEL-UPDATE.md` §7 |
 | 更新失败路径 | sha256 不一致 **2.1s** 拒绝；runtime 不切换、服务不断 | 同上 |
 | 反代（无 cookie） | **200 / 0 重定向**；WS `/api/remote.mux` → **101** | `docs/RUNTIME-UPDATE.md`、`KNOWN-LIMITS` 12.2 |
 | 嵌入式内核 | `dumpsys display` 见 `Display 16`；截图显示 DSH UI | `docs/KERNEL-UPDATE.md` §5 |
@@ -123,7 +125,7 @@ docs/                   全部文档（见下）
 |---|---|---|
 | DSH 本体 | `scripts/update-vendor.sh --check / --to <ver>` | ✅（早些时候验证；上游最新就是 0.2.3-alpha.4） |
 | node | `scripts/update-node.sh --check / --switch / --rollback` | ✅ |
-| 内核（Cromite） | `scripts/update-kernel.sh --check / --apply / --rollback` | ✅ `--apply` 本轮首次跑通（下载/校验/安装/复查 + 预置 FRE）；回滚未跑（无上一版） |
+| 内核（Cromite） | `scripts/update-kernel.sh --check / --apply / --rollback`；App 内 `KernelActivity`（用户点击） | ✅ 命令行 `--apply` 本轮首次跑通（下载/校验/安装/复查 + 预置 FRE）；✅ App 内检查/安装实测（5,711ms，失败路径 3,277ms）；回滚未跑（无上一版） |
 | App 内 runtime | 用户点击 `UpdateActivity` 的「开始更新」+ `runtime/manifest.json`（`--es action check|apply` 仅验收用） | ✅ 本轮端到端跑通（**载荷是合成版本 0.2.3-alpha.5**，上游无新版本） |
 | 跟随官方上游 | `scripts/follow-upstream.sh --check / --apply` | ✅ 新增：以 npm 官方 dist-tags 为准，`--apply` 才更新 vendor + zstd 资产 + App 内更新清单（手动执行） |
 
@@ -176,7 +178,9 @@ L3 LD_PRELOAD      → 路径/地址级（PoC，未产品化）
 2. **App 内更新的载荷格式是 gzip**（`RuntimeUpdater` 用内置 `GZIPInputStream`），
    首启资产已经是 zstd；两条通道格式不统一，未做（见 `RUNTIME-UPDATE.md` §8）。
 3. **内核回滚未跑**：第一次 `--apply` 没有 `previous.apk`，`--rollback` 正确拒绝。
-   要验证回滚，需要先跑第二次 `--apply` 产生上一版。
+   要验证回滚，需要先跑第二次 `--apply` 产生上一版。App 内 `KernelActivity` 也还没做「上一版回滚」按钮。
+4. **App 内内核更新只验证了同版本重装**：上游 Cromite 当前就是 153.0.8010.37（= 已装），
+   跨版本升级要等上游发新版才能真测；下载/校验/安装/版本校验/失败路径都已真跑过。
 
 ### P1（体验）
 

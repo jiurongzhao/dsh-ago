@@ -37,6 +37,17 @@ object RootBootstrap {
         text.trim()
     }.getOrDefault("")
 
+    /**
+     * 同上，但可指定超时（毫秒）。用于 `pm install` 这类可能超过 15s 的大文件命令；
+     * 默认仍由无参重载保持 15s。
+     */
+    fun suOut(cmd: String, timeoutMs: Long): String = runCatching {
+        val p = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+        val text = p.inputStream.bufferedReader().use { it.readText() }
+        p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+        text.trim()
+    }.getOrDefault("")
+
     /** 初始化：关 SELinux、建工作目录、授予权限、加入电池白名单。 */
     fun init(ctx: Context) = Thread {
         su("setenforce 0")
