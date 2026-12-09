@@ -8,6 +8,12 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.resolve(HERE, '..');
 const TOKEN = 'test-token-123456';
+// 端口可配：默认 8080/8081，避免与其他测试或本地服务撞车时用 SMOKE_* 覆盖
+const PROXY_PORT = Number(process.env.SMOKE_PROXY_PORT ?? 8080);
+const TERM_PORT = Number(process.env.SMOKE_TERM_PORT ?? 8081);
+const DSH_PORT = Number(process.env.SMOKE_DSH_PORT ?? 7070);
+const BASE = `http://127.0.0.1:${PROXY_PORT}`;
+const WS_BASE = `ws://127.0.0.1:${TERM_PORT}`;
 const results = [];
 function check(name, ok, detail = '') {
   results.push({ name, ok, detail });
@@ -19,7 +25,7 @@ const get = (url) => new Promise((resolve, reject) => {
 });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const child = spawn(process.execPath, [path.join(SERVER, 'start.js')], {
+const child = spawn(process.execPath, [path.join(SERVER, 'start.js'), '--port', String(DSH_PORT), '--proxy-port', String(PROXY_PORT), '--term-port', String(TERM_PORT)], {
   cwd: SERVER,
   env: { ...process.env, DSH_VENDOR: path.join(HERE, 'fake-vendor'), TERM_TOKEN: TOKEN },
   stdio: 'inherit',
@@ -30,25 +36,25 @@ try {
   let ready = false;
   for (let i = 0; i < 40; i += 1) {
     await sleep(250);
-    try { await get('http://127.0.0.1:8080/api/ping'); ready = true; break; } catch { /* retry */ }
+    try { await get(`${BASE}/api/ping`); ready = true; break; } catch { /* retry */ }
   }
   check('反代端口就绪', ready);
   if (!ready) throw new Error('proxy not ready');
 
-  const page = await get('http://127.0.0.1:8080/');
+  const page = await get(`${BASE}/`);
   check('HTML 被注入 token', page.body.includes('__TERM_TOKEN__'));
   check('HTML 被注入 xterm 脚本', page.body.includes('/__dsh/xterm.js') && page.body.includes('/__dsh/panel.js'));
   check('注入位于 </body> 之前', page.body.indexOf('/__dsh/panel.js') < page.body.indexOf('</body>'));
 
-  const ping = await get('http://127.0.0.1:8080/api/ping');
+  const ping = await get(`${BASE}/api/ping`);
   check('普通请求被代理（不注入）', ping.status === 200 && ping.body.includes('fake-dsh') && !ping.body.includes('__dsh'));
 
-  const stat = await get('http://127.0.0.1:8080/__dsh/README.md');
+  const stat = await get(`${BASE}/__dsh/README.md`);
   check('/__dsh/* 静态可访问', stat.status === 200 && stat.body.length > 0);
 
   // token 校验
   const bad = await new Promise((resolve) => {
-    const ws = new WebSocket('ws://127.0.0.1:8081/term?token=wrong');
+    const ws = new WebSocket(`${WS_BASE}/term?token=wrong`);
     ws.on('close', (code) => resolve(code));
     ws.on('error', () => resolve('error'));
     setTimeout(() => resolve('timeout'), 3000);
@@ -58,7 +64,7 @@ try {
   // 正确 token：执行 id，应输出 uid=0
   const out = await new Promise((resolve) => {
     let buf = '';
-    const ws = new WebSocket(`ws://127.0.0.1:8081/term?token=${TOKEN}`);
+    const ws = new WebSocket(`${WS_BASE}/term?token=${TOKEN}`);
     ws.on('open', () => { ws.send(JSON.stringify({ t: 'i', d: 'id\n' })); });
     ws.on('message', (raw) => {
       const m = JSON.parse(raw.toString());
