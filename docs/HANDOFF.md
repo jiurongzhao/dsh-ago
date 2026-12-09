@@ -89,6 +89,7 @@ docs/                   全部文档（见下）
 | `CONTAINER.md` | 容器模式（备选路径） |
 | `CLEANUP.md` | 单版本清理（prune） |
 | `KNOWN-LIMITS.md` | 已知边界与代价（**必读**） |
+| `AGENT-TEAM.md` | 子智能体实战手册（派活模板/成功率/35 个 agent 清单） |
 
 ---
 
