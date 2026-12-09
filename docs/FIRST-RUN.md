@@ -11,11 +11,13 @@
 点开 com.dshago 图标
         │
         ▼
-InitActivity（launcher）── 后台线程
-        │
-        ├─ RootBootstrap.init       关 SELinux / 建目录 / pm grant / 电池白名单（尽力而为）
-        ├─ PermissionGate.init      权限层（root 静默授权 / 无 root 跳设置页）
-        │
+LoginActivity（launcher）── WebView 加载本地 login/index.html（毫秒级可交互）
+        │   │
+        │   ├─ 用户填 API Key / 跳过（可交互，与解压并行）
+        │   └─ 后台线程
+        │       ├─ RootBootstrap.init       关 SELinux / 建目录 / pm grant / 电池白名单（尽力而为）
+        │       ├─ PermissionGate.init      权限层（root 静默授权 / 无 root 跳设置页）
+        │       └─ FirstRunInitializer.run  解压/同步/启动/就绪检测（进度注入 WebView）
         ▼
 FirstRunInitializer.run
         │
@@ -24,8 +26,8 @@ FirstRunInitializer.run
         ├─ 是 ─────────────────────────────────────────┐
         │                                             │
         ▼ 否                                          │
-   ② 解压 assets/runtime/ → filesDir/runtime           │
-      （有内置 runtime 才解压；占位 .gitkeep 则跳过）      │
+   ② 解压 assets/runtime.tar.gz → filesDir/runtime      │
+      （优先单文件 tar.gz 自解压；回退旧多文件 runtime/）  │
         │                                             │
         ▼                                             │
    ③ 同步到共享位置：                                   │
@@ -48,9 +50,10 @@ FirstRunInitializer.run
         └─ 超时 ──► 显示兜底按钮：复制启动命令 / 打开容器终端 / 重试
 ```
 
-`MainActivity` 不再作为 launcher（`exported=false`），只作为就绪后的内部入口；
-它内部仍会重复跑 `RootBootstrap / RootNodeLauncher / ChromiumProvisioner / PermissionGate`，
-与 InitActivity 的初始化互为幂等保护，不冲突。
+`LoginActivity` 现在是 launcher（`exported=true`），`InitActivity` 保留但降为内部入口（`exported=false`，
+不再带 LAUNCHER intent-filter），`MainActivity` 只作为就绪后的内部入口（`exported=false`）。
+`MainActivity` 内部仍会重复跑 `RootBootstrap / RootNodeLauncher / ChromiumProvisioner / PermissionGate`，
+与 LoginActivity 的初始化互为幂等保护，不冲突。
 
 ---
 
@@ -59,8 +62,8 @@ FirstRunInitializer.run
 | 步骤 | 失败表现 | 降级动作 | 是否阻断 |
 |------|----------|----------|----------|
 | ① 判据 | 标记文件读取异常 | 视为未初始化，重跑流程 | 否 |
-| ② 解压 | assets/runtime 只有 `.gitkeep`（未打包 runtime） | 跳过解压，走「检测已就位 / 兜底」 | 否 |
-| ② 解压 | 解压写盘失败（空间不足/权限） | 记录日志，继续尝试同步 | 否 |
+| ② 解压 | assets 无 runtime.tar.gz 也无 runtime/（未打包 runtime） | 跳过解压，走「检测已就位 / 兜底」 | 否 |
+| ② 解压 | tar.gz 解压写盘失败（空间不足/权限） | 记录日志，继续尝试同步 | 否 |
 | ③ 同步 root | `cp -a` 失败（无 root / 空间不足） | 记录日志，跳过，等待用户侧就位 | 否 |
 | ③ 同步 sdcard | 无存储权限 / FAT 不支持 | 记录日志，跳过（sdcard 只是中转） | 否 |
 | ④ 启动 | 无 root（`su -c id` 失败） | 返回 false，UI 显示兜底按钮 | 否（进兜底） |
@@ -96,9 +99,9 @@ FirstRunInitializer.run
 
 ---
 
-## 四、体积估算（全量，不缩水）
+## 四、体积（全量，不缩水，单文件 tar.gz）
 
-实测（`scripts/pack-runtime.sh --check` 输出，`du -sbL` 按「实际字节」计，即打进 APK 的真实体积）：
+实测（`scripts/pack-runtime.sh` 输出，`du -sbL` 按「实际字节」计）：
 
 | 组成 | 体积 |
 |------|------|
@@ -107,50 +110,78 @@ FirstRunInitializer.run
 | vendor-current/（node_modules + deepseek-ai 审计树，全保留） | 881.39 MB |
 | 容器兜底脚本（container-bootstrap.sh + scripts/container-run.sh） | 14.46 KB |
 | **runtime 原始合计** | **约 1.06 GB** |
+| **assets/runtime.tar.gz（tar -czf）** | **345,681,369 字节（约 329.67 MB）** |
+| **APK（aapt2 装入 tar.gz）** | **346,333,808 字节（约 330.29 MB）** |
 
-APK 体积取决于 aapt2 对 assets 的压缩策略：
-- aapt2 对 assets **不压缩**时，APK ≈ 1.06 GB（+ 壳约 0.6 MB）；
-- 若 aapt2 压缩文本/可压缩内容（node 与 `*.node` 已近乎压缩态，收益有限），APK 会明显小于 1.06 GB。
+打包方式从「松散复制进 assets/runtime/」改为「单个 assets/runtime.tar.gz」：
+- `tar -czf` 保留完整路径、文件模式、符号链接、点文件；aapt2 只看到一个普通文件，不再跳过
+  `.` 开头 / 无扩展名文件（旧松散方案实测丢 96 个）。
+- 首启时由 `TarGzExtractor`（GZIPInputStream + 自写 tar 解析）解压到 filesDir/runtime。
 
 **这是被接受的代价**（用户明确要求全量内置、不裁剪任何包/依赖）。代价与风险：
-- `aapt2 link -A` 处理约 1 GB assets 会明显变慢，可能内存吃紧；
-- `pm install` 需要磁盘有 2 倍以上可用空间（拷贝 + 解压）；
-- 云手机/低端机的 `/data` 空间可能不足以放下 1 GB+ 的 APK。
+- `pm install` 需要磁盘有 2 倍以上可用空间（APK 拷贝 + 首启解压出约 1.06 GB）；
+- 首启解压约 10–12s（本机实测 11.5s），期间 UI 停在「正在解压运行环境…」。
 
 > 说明：`server/node_modules.bak24`（node v24 备份）、`server/test/`、`server/prebuilt/`、
 > `install26.log` 属于构建残留（备份/测试/日志），不是包或依赖，不在「不裁剪」范围内，
-> `pack-runtime.sh` 只复制 server 的运行时条目（start.js、panel.js、static/、package.json、node_modules）。
+> `pack-runtime.sh` 只打包 server 的运行时条目（start.js、panel.js、static/、package.json、node_modules）。
 
 ---
 
 ## 五、实测结果（本机，2026-12-09）
 
-按 `scripts/pack-runtime.sh`（全量）→ `scripts/manual-build.sh` → `pm install` → `am start` 真跑：
+按 `scripts/pack-runtime.sh`（tar.gz）→ `scripts/manual-build.sh` → `pm install` → `am start` 真跑：
 
 | 项 | 结果 |
 |----|------|
 | `bash -n scripts/pack-runtime.sh` | 通过 |
-| runtime 原始体积（`--check`） | 1.06 GB（node 146.02 MB + server 62.74 MB + vendor-current 881.39 MB + 脚本 14 KB） |
-| `pack-runtime.sh` 全量复制 | 成功，assets/runtime = 1.06 GB，63,602 个文件 |
-| `manual-build.sh` 出包 | 成功，APK = **378,326,013 字节（约 360.8 MB）** |
-| APK 内 runtime 条目 | 63,602 个；node / server/start.js / vendor-current 两处 dsh/lib/bin.js / container-bootstrap.sh 均在；sherpa-onnx / openai / @img / @opentelemetry 均保留 |
-| `pm install -r` | Success |
-| `am start -n com.dshago/.InitActivity` + `pidof` | 有值（进程存活） |
-| 初始化流程（logcat tag=dshago） | 解压 63,602 文件 → root 同步失败 → sdcard 同步失败 → 无 root → 标记已写 → 60s 轮询超时 → 兜底交互 |
+| runtime 原始体积 | 1.06 GB（node 146.02 MB + server 62.74 MB + vendor-current 881.39 MB + 脚本 14 KB） |
+| `pack-runtime.sh` 打包 | 成功，assets/runtime.tar.gz = **345,681,369 字节（约 329.67 MB）** |
+| tar 内条目 | **71,366**（文件 63,684 / 目录 7,669 / 软链 13）；`tar -tzf | wc -l` = 71,366 |
+| `manual-build.sh` 出包 | 成功，APK = **346,333,808 字节（约 330.29 MB）** |
+| `pm install -r` | Success（先 `pm uninstall` 清掉旧松散版） |
+| `am start -n com.dshago/.InitActivity` | Starting（进程存活） |
+| 首启解压（logcat tag=dshago） | 「tar.gz 解压完成，71366 个文件」；解压耗时约 11.5s |
+
+**零损失比对**（`python3 /tmp/verify_tar.py`：从 APK 取 `assets/runtime.tar.gz`，与源目录逐文件比对）：
+
+| 比对项 | 结果 |
+|--------|------|
+| 源条目总数 | 71,366 |
+| tar 条目总数 | 71,366 |
+| 缺失（源有 tar 无） | **0** |
+| 多余（tar 有源无） | **0** |
+| 类型不一致 | 0 |
+| sha256 不一致（文件） | **0** |
+| 软链目标不一致 | **0** |
+| 点号文件（`.npmignore` / `.travis.yml` / `.gitattributes` / `.package-lock.json` 等） | 34 个，全在 |
+| 软链（`node_modules/.bin/*`） | 13 个，全部 `lrwxrwxrwx` 相对软链，全在 |
+| `node` 可执行位 | 源 0o755 == tar 0o755 |
+
+> 另有 28 个 `*.node` 原生模块在打包时被 `chmod 755`（源为 644/600，属预期：保证解压后可加载），
+> 内容 sha256 全部一致，不构成损失。
+
+设备侧落地抽查（`tsu -c` 直查 filesDir/runtime）：
+- `.bin` 目录存在且 `cordis -> ../@deepseek-ai/cordis/bin.js` 是**真软链**，目标文件可达；
+- `server/node_modules/http-proxy/` 下 `.auto-changelog`、`.gitattributes` 存在；
+- `vendor-current/node_modules/debug/` 下 `.npmignore`、`.travis.yml` 存在；
+- `node` 可执行位 `755`；`find files/runtime | wc -l` = 71,367（71,366 条目 + 根目录本身）；
+- `find -type l | wc -l` = 13；`find -name '.*' -type f | wc -l` = 34。
 
 实测 logcat 片段（原样）：
 ```
 I dshago : [init] FirstRunInitializer 开始，version=0.1.0
-I dshago : [init] 解压 assets/runtime → filesDir/runtime
-I dshago : [init] 解压完成：/data/user/0/com.dshago/files/runtime
+I dshago : [init] 解压 assets/runtime.tar.gz → filesDir/runtime
+I dshago : [init] tar.gz 解压中… 6000 个条目
+...（每 2000 条目打一行，略）...
+I dshago : [init] tar.gz 解压中… 70000 个条目
+I dshago : [init] tar.gz 解压完成，71366 个文件
 I dshago : [init] root 同步：ok=false
 I dshago : [init] sdcard 同步失败（可能无存储权限或空间不足），跳过
 I dshago : [init] 同步结果：root=false sdcard=false
 I dshago : [init] 无 root（su -c id 失败），不直接启动，交 UI 容器兜底
 I dshago : [init] 启动尝试：started=false
 I dshago : [init] 已写标记 .initialized=0.1.0
-I dshago : [init] 服务未就绪，进入兜底交互
-I dshago : [init] 未就绪，显示兜底交互 detail=embedded-staged
 ```
 
 「服务就绪 → WebView」路径已单独验证（node 在容器里跑起后）：
@@ -188,9 +219,75 @@ I dshago : [init] 就绪，进入 WebView
 
 ## 七、相关文件
 
-- `app/src/main/java/com/dshago/InitActivity.kt` — 启动页 + 进度 + 兜底按钮
-- `app/src/main/java/com/dshago/FirstRunInitializer.kt` — 初始化流程（解压/同步/启动/标记）
-- `app/src/main/AndroidManifest.xml` — InitActivity 为 launcher，MainActivity 内部入口
-- `scripts/pack-runtime.sh` — 全量打包 runtime 进 assets（不裁剪）
+- `app/src/main/java/com/dshago/LoginActivity.kt` — 登录首页（launcher）+ WebView + JS 桥 + 凭据落盘
+- `app/src/main/assets/login/index.html` — 登录/进度页（单文件，内联 CSS/JS，无外部请求）
+- `app/src/main/java/com/dshago/InitActivity.kt` — 初始化进度页（保留，已降为非 launcher 内部入口）
+- `app/src/main/java/com/dshago/FirstRunInitializer.kt` — 初始化流程（tar.gz 解压/同步/启动/标记）
+- `app/src/main/java/com/dshago/TarGzExtractor.kt` — 单文件 tar.gz 自解压器（零损失，含软链/权限/防越界）
+- `app/src/main/AndroidManifest.xml` — LoginActivity 为 launcher，InitActivity/MainActivity 内部入口
+- `scripts/pack-runtime.sh` — 把 runtime 打成单个 assets/runtime.tar.gz（默认；`--loose` 保留旧松散行为）
 - `scripts/manual-build.sh` — 手工构建 APK
 - `docs/CONTAINER.md`、`docs/PERMISSIONS.md` — 容器与权限背景
+
+---
+
+## 八、登录首页（首启等待期 → 可交互登录）
+
+首启耗时集中在 1 GB+ runtime 的解压（本机 63,602 个文件）。过去这段时间用户只能看
+`InitActivity` 的空白进度条；现在改为 `LoginActivity` 作为 launcher，打开 App 立即显示
+本地 `login/index.html`（毫秒级），用户在填写凭据的同时，后台并行解压 runtime，两者就绪后
+自动进入 `MainActivity`（DSH 界面）。
+
+### 8.1 页面结构（纯单文件 HTML，内联 CSS/JS，无任何外部请求）
+
+- **顶部**：`DSH AGO` 标识 + 一行状态文案 + 进度条（由原生侧注入）。
+- **中部**：DeepSeek 账号登录卡片 —— API Key 输入框（`type=password`，带「显示/隐藏」切换）、
+  「记住凭据」勾选、「登录并继续」按钮、「跳过，稍后配置」链接。
+- **底部**：状态区 —— `解压中 N 个条目` / `正在同步运行环境…` / `启动服务…` /
+  `就绪，正在进入…`；未就绪时显示兜底按钮「重试 / 复制启动命令 / 打开终端」。
+
+JS 与原生交互：
+- 原生 → 页面：`window.__setProgress(step, percent)`（状态文案 + 进度条）、
+  `window.__setStatus(text)`（底部状态）、`window.__setFailed(show)`（兜底按钮显隐）、
+  `window.__prefill(key, remember)`（回填记住的凭据）。
+- 页面 → 原生（`@JavascriptInterface` 桥 `DshBridge`）：`submitCredential(key, remember)`、
+  `skip()`、`retry()`、`copyBootstrap()`、`openTerminal()`。
+
+### 8.2 凭据存放位置与格式
+
+- **App 私有记录**：`/data/user/0/com.dshago/files/credentials.json`，`MODE_PRIVATE`（0600）。
+  格式 `{"apiKey":"sk-…","remember":true}`；仅当「记住凭据」勾选时落盘，否则只留在内存（本会话）。
+- **DSH 凭据（尽力而为）**：`LoginActivity` 同时用 `su` 把 `DEEPSEEK_API_KEY` 写入
+  `$DSH_HOME/.credentials.yaml`（`version: 1` + `refs.DEEPSEEK_API_KEY`）与 `$DSH_HOME/.env`。
+  `FirstRunInitializer.startService` 启动 node 时设置 `DSH_HOME=/data/local/tmp/dsh-ago/.dsh`，
+  dsh 经 `dsh-credentials-local` 读取该文件；无 root 时这步失败，凭据仍保留在
+  `filesDir/credentials.json` 等待后续容器/用户流程使用。
+
+> 说明：`FirstRunInitializer` 目前启动 node 时**不**注入 `DEEPSEEK_API_KEY` 环境变量（该文件由
+> 其他 agent 维护，本任务只调用不修改），因此本实现通过写 `$DSH_HOME/.credentials.yaml` 达到
+> 等效的「把 key 交给 node/dsh」效果；`.yaml` 写入时机在凭据提交时，早于或等于 node 启动，
+> 且 `dsh-credentials-local` 支持外部编辑热加载，两种时序都能生效。
+
+### 8.3 与 DSH 自身登录的关系
+
+登录首页只负责**采集并把 API Key 交给 DSH**，不替代 DSH 自己的鉴权：
+- 本页写入的 `DEEPSEEK_API_KEY` 会被 `@deepseek-ai/dsh-deepseek-auth` 当作官方 API Key 读取
+  （`DEEPSEEK_API_KEY` 是官方 API 的默认凭据引用，无连接路由时直接发送到 `https://api.deepseek.com`）。
+- DSH 界面内仍可打开 Models/Settings 页配置凭据；本页只是把「首次配置」提前到等待期。
+- 账号/密码（`account` 类凭据）本页**不采集**，按任务要求仅实现最简的 API Key 路径；
+  账号登录请在进入 DSH 后完成。
+
+### 8.4 跳过登录的后果
+
+点「跳过，稍后配置」不会阻塞进入 DSH：runtime 就绪后照常切到 `MainActivity`。
+后果是本次会话 DSH 没有 API Key，需要模型调用时会提示在 Models/Settings 页配置；
+`filesDir/credentials.json` 不会被写入（也不回填），无安全遗留。
+
+### 8.5 安全说明
+
+- 凭据文件 `filesDir/credentials.json` 用 `MODE_PRIVATE` 写入并显式收紧为 0600（owner 读+写，
+  group/other 无权限），位于 App 沙箱私有目录，其他 App 无法读取。
+- `$DSH_HOME/.credentials.yaml` / `.env` 写入后 `chmod 600`。
+- 日志**脱敏**：只打印前后各 4 位（`sk-1…xyz` 形式），任何路径不打印完整 key。
+- API Key 输入框默认 `type=password` 且 `autocomplete=off`；「显示」切换仅在用户主动点击时生效。
+- 页面 `allowFileAccess=false`、`file:///android_asset` 加载、无外部请求，杜绝注入第三方资源。

@@ -10,7 +10,8 @@ import java.net.URL
  * 首次启动自动初始化（「装完即用」）。
  *
  * 目标：用户安装 APK 后第一次点开，无需手动敲任何命令，自动完成：
- *   ① 解压 assets/runtime/ 到 App 私有目录（幂等，用 [AssetExtractor]）
+ *   ① 解压内置 runtime（优先单文件 assets/runtime.tar.gz，用 [TarGzExtractor]；
+ *      回退旧的多文件 assets/runtime/，用 [AssetExtractor]）到 App 私有目录（幂等）
  *   ② 复制/同步到可执行共享位置 /data/local/tmp/dsh-ago（root 模式）
  *      以及 /sdcard/dsh-ago（容器可读，失败则跳过）
  *   ③ 有 root 时用 su 直接后台启动 node 服务（nohup ./node server/start.js）
@@ -19,7 +20,8 @@ import java.net.URL
  *
  * 全程通过 `(step, progress)` 回调进度给 UI；每步结果同时写 logcat（tag = dshago）。
  *
- * 体积现实（见 docs/FIRST-RUN.md）：全量 runtime 约 1.06 GB（打包后 APK 约 360 MB）。
+ * 体积现实（见 docs/FIRST-RUN.md）：全量 runtime 约 1.06 GB，打成单个
+ * assets/runtime.tar.gz 后约 330 MB（APK 约 330 MB），首启自解压约 11s。
  * 本类不负责裁剪，只负责「有 runtime 就解压/启动，没有就优雅降级」。
  */
 object FirstRunInitializer {
@@ -68,8 +70,16 @@ object FirstRunInitializer {
     }
 
     /**
-     * 是否有内置 runtime：assets/runtime 下存在 .gitkeep / README.txt 之外的真实条目。
-     * 打包脚本 scripts/pack-runtime.sh 会把 node / server / vendor-current 塞进这里。
+     * 是否内置单文件 runtime.tar.gz（零损失打包，见 scripts/pack-runtime.sh 默认行为）。
+     */
+    fun hasTarGz(ctx: Context): Boolean = runCatching {
+        val names = ctx.assets.list("") ?: emptyArray()
+        names.contains("runtime.tar.gz")
+    }.getOrDefault(false)
+
+    /**
+     * 是否有内置 runtime：优先 assets/runtime.tar.gz，其次回退旧的多文件
+     * assets/runtime/（存在 .gitkeep / README.txt 之外的真实条目）。
      */
     fun hasEmbeddedRuntime(ctx: Context): Boolean = runCatching {
         val names = ctx.assets.list("runtime") ?: emptyArray()
@@ -134,20 +144,36 @@ object FirstRunInitializer {
     /** 首次初始化：解压 → 同步 → 启动 → 写标记。返回一个可读的阶段描述。 */
     private fun doInit(ctx: Context, onProgress: (String, Int) -> Unit): String {
         // ① 解压内置 runtime 到 App 私有目录（App 可直接写；再经 root 搬到可执行目录）
-        val embedded = hasEmbeddedRuntime(ctx)
+        //    优先单文件 runtime.tar.gz（零损失）；不存在则回退旧的多文件 assets/runtime/。
+        val embedded = hasEmbeddedRuntime(ctx) || hasTarGz(ctx)
         if (embedded) {
             onProgress("正在解压运行环境…", 12)
-            log("解压 assets/runtime → filesDir/runtime")
             val local = File(ctx.filesDir, "runtime")
-            runCatching {
-                AssetExtractor.extract(ctx, "runtime", local.absolutePath)
-            }.onSuccess {
-                log("解压完成：${local.absolutePath}")
-            }.onFailure {
-                log("解压失败：${it.message}")
+            if (hasTarGz(ctx)) {
+                log("解压 assets/runtime.tar.gz → filesDir/runtime")
+                runCatching {
+                    val stats = TarGzExtractor.extract(ctx, "runtime.tar.gz", local.absolutePath) { entries, _ ->
+                        if (entries % 2000 == 0) {
+                            log("tar.gz 解压中… ${entries} 个条目")
+                            onProgress("正在解压运行环境…（${entries} 个条目）", 20)
+                        }
+                    }
+                    log("tar.gz 解压完成，${stats.totalEntries} 个文件")
+                }.onFailure {
+                    log("tar.gz 解压失败：${it.message}")
+                }
+            } else {
+                log("解压 assets/runtime → filesDir/runtime")
+                runCatching {
+                    AssetExtractor.extract(ctx, "runtime", local.absolutePath)
+                }.onSuccess {
+                    log("解压完成：${local.absolutePath}")
+                }.onFailure {
+                    log("解压失败：${it.message}")
+                }
             }
         } else {
-            log("assets/runtime 无内置 runtime（占位），跳过解压")
+            log("assets 无内置 runtime（占位），跳过解压")
         }
 
         // ② 同步到共享位置（root 目录可执行；sdcard 供容器读，失败跳过）

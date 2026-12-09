@@ -1,2 +1,0 @@
-此目录由 scripts/pack-runtime.sh 填充（node + vendor + server），内容不入库。
-见 docs/FIRST-RUN.md。
