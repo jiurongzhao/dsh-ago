@@ -526,11 +526,10 @@ plugin/dshago-updates/            DSH client 插件（注册 settings.general.gr
 | 点「检查更新」 | 行内 `检查完成 · 100%`；控制服务 `runtimeUpdateAvailable=true`、`kernelUpdateAvailable=false`；按钮变 `更新` |
 | 点「更新」 | 行内进度：下载 316.17 MB（本机源）→ 解压 71,453 条目 → 原子切换 → 重启 node → 健康检查通过；控制服务最终 `{"runtime":"0.2.3-alpha.5","stage":"更新完成","busy":false,"error":null}`；设备 `runtime.version=0.2.3-alpha.5`、软链切换、8080=200 |
 | 更新后 | 新 runtime 里插件仍在（`[start] 更新入口插件已启用（--patch …runtime-0.2.3-alpha.5/plugin/…）`）；页面需刷新（node 重启会断开 WS） |
-| 刷新后检查 | 行内 `已是最新`；版本显示 `运行环境 0.2.3-alpha.5` |
+| 刷新后检查 | 无新版本时按钮回到 `检查更新`（**不再显示自定义「已是最新」**，与官方空闲态一致）；版本显示 `运行环境 0.2.3-alpha.5` |
 | 内核 | `kernelUpdateAvailable=false`（已装 153.0.8010.37 = 清单），行内不安装；内核安装成功/失败链路此前用 KernelActivity 同逻辑实测（**5,711 ms / 3,277 ms**） |
 
-截图（已入库）：`docs/images/official-updates-row-initial.png`（初始）、
-`docs/images/official-updates-row-progress.png`（更新中）、`docs/images/official-updates-row-latest.png`（已是最新）。
+截图（已入库）：`docs/images/official-updates-row-initial.png`（初始）、`docs/images/official-updates-row-progress.png`（更新中）、`docs/images/official-updates-row-idle.png`（检查完无更新，按钮仍是「检查更新」）。
 
 **限制**：bridge 文件经 8080 对任何本机进程可见（与 8080 已认证通道同信任级，见 KNOWN-LIMITS 12.8）；
 插件必须随 runtime 一起发布，手写 runtime 漏掉 `plugin/` 会让入口消失；官方 updater 那个 desktop 按钮本身仍不可用（web profile 没有 desktop carrier）。
@@ -570,7 +569,7 @@ cmdline 是 `.../files/runtime-2.3-alpha.5/bin/node .../vendor-current/.../lib/b
 - 清单切回 `manifest-alpha.5.json`；行内 `[检查更新]` → `[更新]` → 下载/解压/切换 `runtime-0.2.3-alpha.5` → 重启 → 健康检查通过；
 - `logcat`：`健康检查通过；清理旧版本：runtime-2.3-alpha.4`；设备上只余 `runtime-2.3-alpha.5`；
 - 结果：`runtime.version=0.2.3-alpha.5`、8080=200、插件仍在（`[start] 更新入口插件已启用 …runtime-0.2.3-alpha.5/plugin/…`）；
-- 刷新后检查：行内 `已是最新`；截图 `docs/images/official-updates-row-after-reupgrade.png`。
+- 刷新后检查：无更新，按钮回到 `检查更新`（2026-12-10 用户定调：无新版本界面用官方空闲态，不显示「已是最新」）；截图 `docs/images/official-updates-row-idle.png`。
 
 ### 11.4 行为说明
 

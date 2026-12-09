@@ -7,8 +7,10 @@
  * runtime/kernel versions and offers a single user-initiated action:
  *
  *   idle → 检查更新     POST /check, then poll /status every second
- *        → 更新 / 已是最新
+ *        → 更新            (runtime or kernel update available)
+ *        → idle            (nothing to update: button returns to 检查更新)
  *   update             POST /apply {targets:['runtime','kernel']}, then poll
+ *        → idle            (everything applied: button returns to 检查更新)
  *
  * Update traffic never originates on its own: mounting the row only reads the
  * bridge descriptor and `/status`; every write is a click. Without a control
@@ -37,6 +39,8 @@ window.__ModuleLoader__.load({
     /**
      * Idle polls tolerated before an operation is treated as finished when no
      * `busy` frame was ever observed (the App may enqueue the job asynchronously).
+     * A status frame already at 100% with `busy=false` settles at once: the
+     * operation completed between the POST and the first poll.
      */
     const NO_BUSY_GRACE_TICKS = 3;
 
@@ -48,17 +52,15 @@ window.__ModuleLoader__.load({
         unavailableHint: '控制服务未就绪，请确认 DSH AGO 已启动。',
         loading: '正在读取版本…',
         check: '检查更新',
-        checking: '正在检查…',
+        checking: '正在检查更新…',
         apply: '更新',
         applying: '正在更新…',
-        upToDate: '已是最新',
         working: '处理中…',
         progress: '{stage} · {percent}%',
         applyDone: '更新完成',
         refreshHint: '运行环境已更新，请刷新页面。',
         timeout: '更新超时，请稍后重试。',
         tooltipCheck: '检查运行环境与内核是否有更新',
-        tooltipRecheck: '重新检查更新',
         tooltipApply: '更新运行环境与内核',
         tooltipUnavailable: '控制服务未就绪，点击重试',
       },
@@ -69,17 +71,15 @@ window.__ModuleLoader__.load({
         unavailableHint: 'The control service is not ready; make sure DSH AGO is running.',
         loading: 'Reading versions…',
         check: 'Check for updates',
-        checking: 'Checking…',
+        checking: 'Checking for updates…',
         apply: 'Update',
         applying: 'Updating…',
-        upToDate: 'Up to date',
         working: 'Working…',
         progress: '{stage} · {percent}%',
         applyDone: 'Update finished',
         refreshHint: 'Runtime updated. Refresh the page.',
         timeout: 'The update timed out; try again later.',
         tooltipCheck: 'Check the runtime and kernel for updates',
-        tooltipRecheck: 'Check for updates again',
         tooltipApply: 'Update the runtime and kernel',
         tooltipUnavailable: 'Control service not ready; click to retry',
       },
@@ -263,13 +263,16 @@ window.__ModuleLoader__.load({
             setNotice({ tone: 'info', text: `${t('refreshHint')}${detail === undefined ? '' : ` ${detail}`}` });
             return;
           }
+          // A finished check with nothing to update is the resting state: the
+          // row goes back to idle (button 检查更新) instead of showing a custom
+          // "up to date" label.
           if (mode === 'check') {
-            setChecked(true);
-            if (!updatesAvailable(next)) return;
-            setNotice(null);
+            const hasUpdate = updatesAvailable(next);
+            setChecked(hasUpdate);
+            if (hasUpdate) setNotice(null);
             return;
           }
-          setChecked(true);
+          setChecked(updatesAvailable(next));
           const runtimeChanged = runtimeBefore !== undefined
             && next !== null
             && textOf(next.runtime) !== undefined
@@ -312,7 +315,12 @@ window.__ModuleLoader__.load({
           } else {
             idleTicks += 1;
           }
-          const settled = sawBusy ? idleTicks >= 1 : idleTicks >= NO_BUSY_GRACE_TICKS;
+          // `percent === 100 && !busy` without ever seeing a busy frame means the
+          // operation already finished between the POST and this first poll.
+          const alreadyFinished = next.busy !== true && next.percent === 100;
+          const settled = sawBusy
+            ? idleTicks >= 1
+            : alreadyFinished || idleTicks >= NO_BUSY_GRACE_TICKS;
           if (settled) {
             settle('done', undefined, next);
             return;
@@ -386,15 +394,11 @@ window.__ModuleLoader__.load({
         ? t('checking')
         : phase === 'applying'
           ? t('applying')
-          : checked
-            ? available ? t('apply') : t('upToDate')
-            : t('check');
+          : checked && available ? t('apply') : t('check');
       const variant = checked && available ? 'primary' : 'outline';
       const tooltip = !ready
         ? t('tooltipUnavailable')
-        : checked
-          ? available ? t('tooltipApply') : t('tooltipRecheck')
-          : t('tooltipCheck');
+        : checked && available ? t('tooltipApply') : t('tooltipCheck');
 
       let subtitle;
       if (!ready) subtitle = t('unavailable');
@@ -409,7 +413,11 @@ window.__ModuleLoader__.load({
       // `idle` is the resting stage, so it reads as "no stage yet" until the
       // first poll after a click reports the real one.
       const stage = snapshot !== null ? textOf(snapshot.stage) : undefined;
-      const activeStage = stage !== undefined && stage !== 'idle' ? stage : undefined;
+      // Only a live `busy` frame describes work in progress; the stage text a
+      // finished operation leaves behind (检查完成 / 已是最新（…）) must not
+      // surface as progress.
+      const activeStage = snapshot !== null && snapshot.busy === true
+        && stage !== undefined && stage !== 'idle' ? stage : undefined;
       const percent = snapshot !== null
         && typeof snapshot.percent === 'number'
         && Number.isFinite(snapshot.percent)
