@@ -2,7 +2,7 @@
 
 > 更新时间：2026-12-09 23:45（Asia/Shanghai）
 > 仓库：`https://gitee.com/zhao-jiurong/dsh-ago`（公开）
-> 当前 HEAD：`5630dbe`（本地提交，未推送）
+> 当前 HEAD：见 `git log -1`（本轮新增 4 个 commit：功能 1 + 文档 3）
 > **必读顺序**：本文 → `docs/KNOWN-LIMITS.md`（尤其第 12 节，今天新增的边界）→ `docs/AGENT-TEAM.md`
 
 ## 0. 一句话概括
