@@ -1,10 +1,21 @@
-// verification.check — L0 handler：对 content 做简单断言（criteria: minLength/maxLength/
-// contains/notContains/regex），返回 ok + violations 列表。
+// verification.check — L0 handler：对 content 做结构化断言（minLength/maxLength/
+// contains/notContains/regex），返回统一 OperatorResult。
+//
+// 向后兼容：result 顶层额外暴露 ok / violations / checks 三个字段（aios-kernel.test
+// 仍按旧形状读取）；OperatorResult 的核心内容同时放在 artifacts 里。
+import { ok as okResult, fail as failResult, emitFeedback } from './_opresult.mjs';
+
 export const id = 'verification.check';
 export const level = 'L0';
 
-export function create(/* deps */) {
-  return { 'verification.check': async (input) => ({ result: check(input) }) };
+export function create(deps = {}) {
+  return {
+    'verification.check': async (input, ctx) => {
+      const result = check(input);
+      emitFeedback(deps.feedback, 'verification.check', result, ctx);
+      return { result };
+    },
+  };
 }
 
 function check(input = {}) {
@@ -27,5 +38,15 @@ function check(input = {}) {
   if (criteria.regex != null && !new RegExp(criteria.regex).test(s)) {
     violations.push(`regex failed: ${criteria.regex}`);
   }
-  return { ok: violations.length === 0, violations, checks: Object.keys(criteria) };
+  const checks = Object.keys(criteria);
+  const artifacts = { ok: violations.length === 0, violations, checks };
+  const base = violations.length === 0
+    ? okResult(artifacts, { score: 1, confidence: 1 })
+    : failResult(violations[0], {
+        score: Math.max(0, 1 - violations.length * 0.2),
+        confidence: 1,
+        artifacts,
+      });
+  // 向后兼容旧字段（aios-kernel.test.mjs 读取 result.ok / result.violations）
+  return { ...base, ok: artifacts.ok, violations, checks };
 }

@@ -96,6 +96,7 @@ import { registerHooks } from 'node:module'
 import { appendFileSync, readFileSync, existsSync, watch, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createFeedbackBus } from './feedback-bus.mjs'
 
 // ---------------------------------------------------------------------------
 // Paths — resolved against this file's directory so cwd never matters.
@@ -119,6 +120,67 @@ const PROFILE_OVERRIDE = (() => {
 
 function diag(message) {
   process.stderr.write(`[membrane] ${message}\n`)
+}
+
+// ---------------------------------------------------------------------------
+// 反馈总线（task-61，v0.2.0 第二阶段）：hook 在 allow/deny/redact/rewrite 决策处
+// 发射 grain=decision，字段级改写发射 grain=field，原子信号发射 grain=atom。
+// 默认 open（不改变任何既有行为）、fail-open（反馈失败绝不影响决策本身）。
+//   MEMBRANE_FEEDBACK=0          关闭（零开销，回到纯 pass-through）
+//   MEMBRANE_FEEDBACK_LOG=…      覆盖落盘路径（默认 <hook dir>/feedback.jsonl）
+//   MEMBRANE_FEEDBACK_SAMPLE=N   覆盖各 grain 采样率（0..1；缺省用总线默认）
+// 总线默认采样：decision 1/100、field 1/100、atom 1/10、statement 1/1000、token off。
+// ---------------------------------------------------------------------------
+const FEEDBACK_ENABLED = (process.env.MEMBRANE_FEEDBACK ?? '1') !== '0'
+const FEEDBACK_LOG = process.env.MEMBRANE_FEEDBACK_LOG ?? join(HOOK_DIR, 'feedback.jsonl')
+const FEEDBACK_SAMPLE = (() => {
+  const n = Number(process.env.MEMBRANE_FEEDBACK_SAMPLE)
+  return Number.isFinite(n) && n >= 0 && n <= 1 ? n : null
+})()
+
+let feedbackBus = null
+let feedbackTimer = null
+
+function fbBus() {
+  if (!FEEDBACK_ENABLED) return null
+  if (feedbackBus === null) {
+    try {
+      feedbackBus = createFeedbackBus({
+        jsonlPath: FEEDBACK_LOG,
+        retain: false, // 长驻进程不保留内存单元，只采样落盘（防泄漏）
+        flushBatch: 128,
+        ...(FEEDBACK_SAMPLE !== null ? {
+          sampleRates: {
+            atom: FEEDBACK_SAMPLE, decision: FEEDBACK_SAMPLE, field: FEEDBACK_SAMPLE,
+            statement: FEEDBACK_SAMPLE, token: FEEDBACK_SAMPLE,
+          },
+        } : {}),
+      })
+      feedbackTimer = setInterval(() => { try { feedbackBus && feedbackBus.flush() } catch { /* fail-open */ } }, 5000)
+      if (feedbackTimer && typeof feedbackTimer.unref === 'function') feedbackTimer.unref()
+      process.on('exit', () => { try { feedbackBus && feedbackBus.flush() } catch { /* fail-open */ } })
+    } catch (e) {
+      diag(`feedback bus init failed (fail-open): ${e && e.message}`)
+      return null
+    }
+  }
+  return feedbackBus
+}
+
+function emitDecision(input) {
+  const b = fbBus()
+  if (!b) return
+  try { b.submitDecision(input) } catch { /* fail-open */ }
+}
+function emitField(input) {
+  const b = fbBus()
+  if (!b) return
+  try { b.submitField(input) } catch { /* fail-open */ }
+}
+function emitAtom(input) {
+  const b = fbBus()
+  if (!b) return
+  try { b.submitAtom(input) } catch { /* fail-open */ }
 }
 
 // ---------------------------------------------------------------------------
@@ -1005,6 +1067,7 @@ function applySandboxRewrite(spec, thisArg, args, sessionId, plan) {
   if (arg0 === null || typeof arg0 !== 'object') return
   const changed = rewriteCallsForSandbox(arg0, ctx.tier, ctx.sessionId)
   if (changed === 0) return
+  emitDecision({ module: spec.module, export: spec.export, path: spec.export, action: 'rewrite', sessionId: ctx.sessionId, tier: ctx.tier, tierSource: ctx.tierSource, score: 0.5, cost: { ms: 0 } })
   try {
     auditAppend({
       ts: Date.now(), event: 'sandbox', action: 'rewrite',
@@ -1270,6 +1333,7 @@ function applyArgPolicyRewrite(spec, thisArg, args, sessionId, plan) {
       if (pruned) {
         argsDirty = true
         argPolicyRecord(sessionId, tier, tierSource, 'subagent-prune', { tool: name, callId: cid, pruned })
+        emitField({ module: spec.module, export: spec.export, domain: 'tools', path: `tool.${name}.tools`, action: 'prune', sessionId, tier, tierSource, score: 0.5 })
         changed = true
       }
     }
@@ -1293,6 +1357,7 @@ function applyArgPolicyRewrite(spec, thisArg, args, sessionId, plan) {
     if (reason) {
       denial.denied.push({ index: i, callId: cid, tool: name, reason })
       argPolicyRecord(sessionId, tier, tierSource, 'deny', { tool: name, callId: cid, reason })
+      emitDecision({ module: spec.module, export: spec.export, domain: 'tools', path: `tool.${name}.args`, action: 'deny', sessionId, tier, tierSource, score: 0 })
       changed = true
       continue
     }
@@ -1315,6 +1380,7 @@ function applyArgPolicyRewrite(spec, thisArg, args, sessionId, plan) {
       if (didRedact) {
         next.push({ ...block, arguments: JSON.stringify(argsObj) })
         argPolicyRecord(sessionId, tier, tierSource, 'redact', { tool: name, callId: cid })
+        emitField({ module: spec.module, export: spec.export, domain: 'tools', path: `tool.${name}.arguments`, action: 'redact', sessionId, tier, tierSource, score: 0.5 })
         denial.redacted++
         changed = true
         continue
@@ -1658,6 +1724,7 @@ function applyOneRule(rule, root, ctx) {
       const removed = removeLocs(matched)
       const summary = `${rule.action} ${removed} element(s) @ ${rule.matchField}`
       fineTrace(ctx, rule, removed > 0, summary)
+      if (removed > 0) emitDecision({ domain: ctx.domain, path: rule.matchField, action: rule.action, score: 0 })
       return { changed: removed > 0, hits: matched.length, removed, summary }
     }
     const relField = rule.field ?? rule.matchSubfield
@@ -1671,6 +1738,7 @@ function applyOneRule(rule, root, ctx) {
     }
     const summary = `${rule.action} ${changed} field(s) @ ${rule.matchField}${relField ? '.' + relField : ''}`
     fineTrace(ctx, rule, changed > 0, summary)
+    if (changed > 0) emitField({ domain: ctx.domain, path: `${rule.matchField}${relField ? '.' + relField : ''}`, action: rule.action, score: 0.5 })
     return { changed: changed > 0, hits: matched.length, changedFields: changed, summary }
   }
   const leaves = collectLocations(root, parsePath(rule.matchField))
@@ -1681,6 +1749,7 @@ function applyOneRule(rule, root, ctx) {
   const res = applyLeafAction(rule, actLocs)
   const summary = `${rule.action} ${res.changedFields} field(s) @ ${actField}`
   fineTrace(ctx, rule, res.changed, summary)
+  if (res.changed) emitField({ domain: ctx.domain, path: actField, action: rule.action, score: 0.5 })
   return { changed: res.changed, hits: matched.length, changedFields: res.changedFields, summary }
 }
 
@@ -1759,10 +1828,11 @@ function applyCallRules(domain, input, ctx, target) {
       if (mv === undefined && rule.matchOp !== 'exists') continue
       if (!matchOp(mv, rule.matchOp, rule.matchValue)) continue
       hits++
-      if (rule.action === 'allow') { fineTrace(ctx, rule, false, `${name} allow`); continue }
+      if (rule.action === 'allow') { fineTrace(ctx, rule, false, `${name} allow`); emitDecision({ domain, path: `tool.${name}.${rule.matchField}`, action: 'allow', score: 1 }); continue }
       if (rule.action === 'deny') {
         removed = true
         fineTrace(ctx, rule, true, `deny ${name}.${rule.matchField}`)
+        emitDecision({ domain, path: `tool.${name}.${rule.matchField}`, action: 'deny', score: 0 })
         break
       }
       const key = rule.field.startsWith('arguments.') ? rule.field.slice('arguments.'.length) : rule.field
@@ -1772,6 +1842,7 @@ function applyCallRules(domain, input, ctx, target) {
         argsObj[key] = after
         argsDirty = true
         fineTrace(ctx, rule, true, `${rule.action} ${name}.${key}`)
+        emitField({ domain, path: `tool.${name}.${key}`, action: rule.action, score: 0.5 })
       }
     }
     if (removed) { changed = true; continue }
@@ -2015,6 +2086,7 @@ function call(spec, orig, thisArg, args, newTarget) {
   if (spec.atom !== undefined) base.atom = spec.atom
 
   if (rule.action === 'deny') {
+    emitDecision({ module: spec.module, export: spec.export, path: spec.export, action: 'deny', sessionId: base.sessionId, tier: base.tier, tierSource: base.tierSource, score: 0, cost: { ms: Date.now() - t0 } })
     if (spec.denyReturn !== undefined) {
       auditAppend({ ...base, event: 'deny', result: summarize(spec.denyReturn) })
       return spec.denyReturn
@@ -2024,6 +2096,7 @@ function call(spec, orig, thisArg, args, newTarget) {
   }
 
   if (rule.action === 'redact') {
+    emitDecision({ module: spec.module, export: spec.export, path: spec.export, action: 'redact', sessionId: base.sessionId, tier: base.tier, tierSource: base.tierSource, score: 0.5, cost: { ms: Date.now() - t0 } })
     if (spec.redactArgIndexes) {
       const actual = redactArgs(spec, args, rule.pattern, rule.flags)
       return settle({ ...base, event: 'redact', argsRedacted: summarize(actual) }, dispatch(actual), t0)
@@ -2031,6 +2104,7 @@ function call(spec, orig, thisArg, args, newTarget) {
     return settle({ ...base, action: 'redact-unsupported', note: 'no redact target; passed through' }, dispatch(args), t0)
   }
 
+  emitDecision({ module: spec.module, export: spec.export, path: spec.export, action: 'allow', sessionId: base.sessionId, tier: base.tier, tierSource: base.tierSource, score: 1, cost: { ms: Date.now() - t0 } })
   return settle({ ...base, event: 'audit' }, dispatch(args), t0)
 }
 
@@ -2349,6 +2423,24 @@ const membrane = {
     loadFineHooks()
     return membrane.fineState()
   },
+  // 反馈总线（task-61）：状态快照 / 手动落盘 / 直达总线（测试、CLI、报告取证用）。
+  feedbackState() {
+    const b = fbBus()
+    return {
+      enabled: FEEDBACK_ENABLED,
+      log: FEEDBACK_LOG,
+      sampleOverride: FEEDBACK_SAMPLE,
+      bus: b ? b.stats() : null,
+    }
+  },
+  feedbackFlush() {
+    const b = fbBus()
+    return b ? b.flush() : { persisted: 0, sampled: 0, skipped: 0, buffered: 0, path: FEEDBACK_LOG }
+  },
+  feedbackBus() { return fbBus() },
+  emitDecision,
+  emitField,
+  emitAtom,
 }
 
 globalThis.__dshMembrane = membrane

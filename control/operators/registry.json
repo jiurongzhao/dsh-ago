@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "kind": "dsh-ago/operator-registry",
-  "generatedAt": "2026-12-10T06:34:58.283Z",
+  "generatedAt": "2026-12-10T07:43:33.549Z",
   "manifestMode": "static",
   "note": "28 域算子 manifest 写死（无运行时自发现）。域数按任务枚举为 29（28 核心 + 1 可选的 self-extension）；计数说明见 countingNotes。",
   "countingNotes": [
@@ -57,13 +57,13 @@
     }
   ],
   "counts": {
-    "domains": 29,
-    "requiredDomains": 28,
+    "domains": 32,
+    "requiredDomains": 31,
     "optionalDomains": 1,
-    "entries": 89,
-    "l0": 59,
-    "l1": 30,
-    "withTokens": 29
+    "entries": 106,
+    "l0": 73,
+    "l1": 33,
+    "withTokens": 32
   },
   "domains": [
     {
@@ -226,13 +226,14 @@
       "title": "反思域",
       "summary": "回看轨迹、自我批评并调整后续策略",
       "optional": false,
-      "entryCount": 3,
-      "l0": 2,
+      "entryCount": 4,
+      "l0": 3,
       "l1": 1,
       "entryIds": [
         "reflection.trace",
         "reflection.critique",
-        "reflection.adjust"
+        "reflection.adjust",
+        "reflection.reflect"
       ]
     },
     {
@@ -240,13 +241,15 @@
       "title": "验证域",
       "summary": "对断言/产物做检查、交叉校验并给出裁决",
       "optional": false,
-      "entryCount": 3,
-      "l0": 2,
+      "entryCount": 5,
+      "l0": 4,
       "l1": 1,
       "entryIds": [
         "verification.check",
         "verification.crosscheck",
-        "verification.verdict"
+        "verification.verdict",
+        "verification.llm_judge",
+        "verification.self_consistency"
       ]
     },
     {
@@ -269,13 +272,14 @@
       "title": "上下文域",
       "summary": "上下文的装配、窗口化与裁剪",
       "optional": false,
-      "entryCount": 3,
-      "l0": 2,
+      "entryCount": 4,
+      "l0": 3,
       "l1": 1,
       "entryIds": [
         "context.attach",
         "context.window",
-        "context.prune"
+        "context.prune",
+        "context.pack"
       ]
     },
     {
@@ -283,13 +287,17 @@
       "title": "检索域",
       "summary": "匹配、取回与重排外部/内部内容",
       "optional": false,
-      "entryCount": 3,
-      "l0": 2,
+      "entryCount": 7,
+      "l0": 6,
       "l1": 1,
       "entryIds": [
         "retrieval.match",
         "retrieval.fetch",
-        "retrieval.rank"
+        "retrieval.rank",
+        "retrieval.query_rewrite",
+        "retrieval.retrieve",
+        "retrieval.rerank",
+        "retrieval.verify"
       ]
     },
     {
@@ -451,13 +459,55 @@
       "title": "元域",
       "summary": "对 registry / 调用树 / 计划本身的算子",
       "optional": false,
+      "entryCount": 4,
+      "l0": 2,
+      "l1": 2,
+      "entryIds": [
+        "meta.registry",
+        "meta.introspect",
+        "meta.plan",
+        "meta.replan"
+      ]
+    },
+    {
+      "id": "thinking",
+      "title": "思考域",
+      "summary": "候选生成、树搜索与最优选择",
+      "optional": false,
+      "entryCount": 2,
+      "l0": 1,
+      "l1": 1,
+      "entryIds": [
+        "thinking.best_of_n",
+        "thinking.tot"
+      ]
+    },
+    {
+      "id": "memory",
+      "title": "记忆域（分页）",
+      "summary": "短期/长期记忆的分页与合并",
+      "optional": false,
       "entryCount": 3,
       "l0": 2,
       "l1": 1,
       "entryIds": [
-        "meta.registry",
-        "meta.introspect",
-        "meta.plan"
+        "memory.page_in",
+        "memory.page_out",
+        "memory.consolidate"
+      ]
+    },
+    {
+      "id": "skills",
+      "title": "技能库域",
+      "summary": "可复用技能的记录、检索与衰减",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 3,
+      "l1": 0,
+      "entryIds": [
+        "skills.record",
+        "skills.lookup",
+        "skills.decay"
       ]
     },
     {
@@ -1622,9 +1672,9 @@
         "maxDepth": 1,
         "maxCalls": 4
       },
-      "impl": "control/operator-runtime.mjs#verification.check",
+      "impl": "control/operators/handlers/verification-check.mjs#verification.check",
       "domain": "verification",
-      "status": "stub"
+      "status": "wired"
     },
     {
       "id": "verification.crosscheck",
@@ -1896,9 +1946,9 @@
         "maxCalls": 8,
         "tokens": 1024
       },
-      "impl": "control/operator-runtime.mjs#context.prune",
+      "impl": "control/operators/handlers/context-pack.mjs#context.prune",
       "domain": "context",
-      "status": "stub"
+      "status": "wired"
     },
     {
       "id": "retrieval.match",
@@ -3122,6 +3172,543 @@
       "impl": "control/operator-runtime.mjs#self-extension.install",
       "domain": "self-extension",
       "status": "stub"
+    },
+    {
+      "id": "verification.llm_judge",
+      "level": "L0",
+      "kind": "evaluate",
+      "input": {
+        "type": "Any",
+        "fields": [
+          "statement",
+          "question?",
+          "groundTruth?"
+        ]
+      },
+      "output": {
+        "type": "OperatorResult",
+        "fields": [
+          "status",
+          "score",
+          "confidence",
+          "cost",
+          "artifacts",
+          "error"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operators/handlers/verification-ai.mjs#verification.llm_judge",
+      "domain": "verification",
+      "status": "wired"
+    },
+    {
+      "id": "verification.self_consistency",
+      "level": "L0",
+      "kind": "evaluate",
+      "input": {
+        "type": "Any",
+        "fields": [
+          "question",
+          "samples?"
+        ]
+      },
+      "output": {
+        "type": "OperatorResult",
+        "fields": [
+          "status",
+          "score",
+          "confidence",
+          "cost",
+          "artifacts",
+          "error"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operators/handlers/verification-ai.mjs#verification.self_consistency",
+      "domain": "verification",
+      "status": "wired"
+    },
+    {
+      "id": "thinking.best_of_n",
+      "level": "L0",
+      "kind": "select",
+      "input": {
+        "type": "Any",
+        "fields": [
+          "prompt",
+          "n?"
+        ]
+      },
+      "output": {
+        "type": "OperatorResult",
+        "fields": [
+          "status",
+          "score",
+          "confidence",
+          "cost",
+          "artifacts",
+          "error"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operators/handlers/thinking.mjs#thinking.best_of_n",
+      "domain": "thinking",
+      "status": "wired"
+    },
+    {
+      "id": "thinking.tot",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "Any",
+        "fields": [
+          "problem",
+          "maxNodes?",
+          "maxDepth?",
+          "branchFactor?",
+          "threshold?"
+        ]
+      },
+      "output": {
+        "type": "OperatorResult",
+        "fields": [
+          "status",
+          "score",
+          "confidence",
+          "cost",
+          "artifacts",
+          "error"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 4,
+        "maxCalls": 24,
+        "tokens": 2048
+      },
+      "impl": "control/operators/handlers/thinking.mjs#thinking.tot",
+      "domain": "thinking",
+      "status": "wired"
+    },
+    {
+      "id": "reflection.reflect",
+      "level": "L0",
+      "kind": "evaluate",
+      "input": {
+        "type": "Any",
+        "fields": [
+          "error",
+          "trace?",
+          "plan?"
+        ]
+      },
+      "output": {
+        "type": "OperatorResult",
+        "fields": [
+          "status",
+          "score",
+          "confidence",
+          "cost",
+          "artifacts",
+          "error"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operators/handlers/reflection.mjs#reflection.reflect",
+      "domain": "reflection",
+      "status": "wired"
+    },
+    {
+      "id": "meta.replan",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "Any",
+        "fields": [
+          "error",
+          "goal?",
+          "plan?"
+        ]
+      },
+      "output": {
+        "type": "OperatorResult",
+        "fields": [
+          "status",
+          "score",
+          "confidence",
+          "cost",
+          "artifacts",
+          "error"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 4,
+        "maxCalls": 24,
+        "tokens": 2048
+      },
+      "impl": "control/operators/handlers/reflection.mjs#meta.replan",
+      "domain": "meta",
+      "status": "wired"
+    },
+    {
+      "id": "retrieval.query_rewrite",
+      "level": "L0",
+      "kind": "transform",
+      "input": {
+        "type": "Any",
+        "fields": [
+          "query",
+          "history?"
+        ]
+      },
+      "output": {
+        "type": "OperatorResult",
+        "fields": [
+          "status",
+          "score",
+          "confidence",
+          "cost",
+          "artifacts",
+          "error"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operators/handlers/retrieval-pipeline.mjs#retrieval.query_rewrite",
+      "domain": "retrieval",
+      "status": "wired"
+    },
+    {
+      "id": "retrieval.retrieve",
+      "level": "L0",
+      "kind": "retrieve",
+      "input": {
+        "type": "Any",
+        "fields": [
+          "query",
+          "k?",
+          "corpus?"
+        ]
+      },
+      "output": {
+        "type": "OperatorResult",
+        "fields": [
+          "status",
+          "score",
+          "confidence",
+          "cost",
+          "artifacts",
+          "error"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operators/handlers/retrieval-pipeline.mjs#retrieval.retrieve",
+      "domain": "retrieval",
+      "status": "wired"
+    },
+    {
+      "id": "retrieval.rerank",
+      "level": "L0",
+      "kind": "select",
+      "input": {
+        "type": "Any",
+        "fields": [
+          "query",
+          "candidates",
+          "k?"
+        ]
+      },
+      "output": {
+        "type": "OperatorResult",
+        "fields": [
+          "status",
+          "score",
+          "confidence",
+          "cost",
+          "artifacts",
+          "error"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operators/handlers/retrieval-pipeline.mjs#retrieval.rerank",
+      "domain": "retrieval",
+      "status": "wired"
+    },
+    {
+      "id": "retrieval.verify",
+      "level": "L0",
+      "kind": "evaluate",
+      "input": {
+        "type": "Any",
+        "fields": [
+          "claim",
+          "evidence?"
+        ]
+      },
+      "output": {
+        "type": "OperatorResult",
+        "fields": [
+          "status",
+          "score",
+          "confidence",
+          "cost",
+          "artifacts",
+          "error"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operators/handlers/retrieval-pipeline.mjs#retrieval.verify",
+      "domain": "retrieval",
+      "status": "wired"
+    },
+    {
+      "id": "memory.page_in",
+      "level": "L0",
+      "kind": "store",
+      "input": {
+        "type": "Any",
+        "fields": [
+          "key",
+          "content"
+        ]
+      },
+      "output": {
+        "type": "OperatorResult",
+        "fields": [
+          "status",
+          "score",
+          "confidence",
+          "cost",
+          "artifacts",
+          "error"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operators/handlers/memory-paging.mjs#memory.page_in",
+      "domain": "memory",
+      "status": "wired"
+    },
+    {
+      "id": "memory.page_out",
+      "level": "L0",
+      "kind": "store",
+      "input": {
+        "type": "Any",
+        "fields": [
+          "key"
+        ]
+      },
+      "output": {
+        "type": "OperatorResult",
+        "fields": [
+          "status",
+          "score",
+          "confidence",
+          "cost",
+          "artifacts",
+          "error"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operators/handlers/memory-paging.mjs#memory.page_out",
+      "domain": "memory",
+      "status": "wired"
+    },
+    {
+      "id": "memory.consolidate",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "Any",
+        "fields": [
+          "keys?",
+          "items?"
+        ]
+      },
+      "output": {
+        "type": "OperatorResult",
+        "fields": [
+          "status",
+          "score",
+          "confidence",
+          "cost",
+          "artifacts",
+          "error"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 4,
+        "maxCalls": 24,
+        "tokens": 2048
+      },
+      "impl": "control/operators/handlers/memory-paging.mjs#memory.consolidate",
+      "domain": "memory",
+      "status": "wired"
+    },
+    {
+      "id": "context.pack",
+      "level": "L0",
+      "kind": "transform",
+      "input": {
+        "type": "Any",
+        "fields": [
+          "items",
+          "maxTokens?"
+        ]
+      },
+      "output": {
+        "type": "OperatorResult",
+        "fields": [
+          "status",
+          "score",
+          "confidence",
+          "cost",
+          "artifacts",
+          "error"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operators/handlers/context-pack.mjs#context.pack",
+      "domain": "context",
+      "status": "wired"
+    },
+    {
+      "id": "skills.record",
+      "level": "L0",
+      "kind": "store",
+      "input": {
+        "type": "Any",
+        "fields": [
+          "name",
+          "code?",
+          "description?"
+        ]
+      },
+      "output": {
+        "type": "OperatorResult",
+        "fields": [
+          "status",
+          "score",
+          "confidence",
+          "cost",
+          "artifacts",
+          "error"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operators/handlers/skills.mjs#skills.record",
+      "domain": "skills",
+      "status": "wired"
+    },
+    {
+      "id": "skills.lookup",
+      "level": "L0",
+      "kind": "retrieve",
+      "input": {
+        "type": "Any",
+        "fields": [
+          "query"
+        ]
+      },
+      "output": {
+        "type": "OperatorResult",
+        "fields": [
+          "status",
+          "score",
+          "confidence",
+          "cost",
+          "artifacts",
+          "error"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operators/handlers/skills.mjs#skills.lookup",
+      "domain": "skills",
+      "status": "wired"
+    },
+    {
+      "id": "skills.decay",
+      "level": "L0",
+      "kind": "transform",
+      "input": {
+        "type": "Any",
+        "fields": [
+          "decay?",
+          "threshold?"
+        ]
+      },
+      "output": {
+        "type": "OperatorResult",
+        "fields": [
+          "status",
+          "score",
+          "confidence",
+          "cost",
+          "artifacts",
+          "error"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operators/handlers/skills.mjs#skills.decay",
+      "domain": "skills",
+      "status": "wired"
     }
   ]
 }

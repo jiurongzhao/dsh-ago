@@ -21,6 +21,7 @@ const http = require('http');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { pathToFileURL } = require('url');
 const { spawn, spawnSync } = require('child_process');
 const httpProxy = require('http-proxy');
 
@@ -2095,6 +2096,144 @@ function serveMode(req, res) {
   });
 }
 
+// ------------------------------------------------- 能力算子调用入口（operator）
+// 同源路由（与 mode/tier/bridge 一致，不经上游 dsh、不碰 cookie、不阻塞启动）：
+//   GET  /__dshago/operator/list               → { ok, count, l0, l1, domains, operators:[{id,domain,level,kind,status,impl}] }
+//   POST /__dshago/operator {opId,input,budget} → 内部调 runtime.call；错误码 400(未知算子)/429(超预算)/
+//                                                 403(未授权)/501(未实现)/500(失败)；日志统一 `[operator]`。
+// 可选鉴权：设置 DSHAGO_OPERATOR_TOKEN 后，需 Authorization: Bearer <token>、x-dshago-operator-token 或 ?token=<token>。
+// 内核懒加载（首次请求才 import control/aios-kernel.mjs），加载失败只影响本路由，不阻塞启动。
+const OPERATOR_ROUTE = '/__dshago/operator';
+const OPERATOR_LIST_ROUTE = '/__dshago/operator/list';
+const OPERATOR_BODY_LIMIT = 64 * 1024;
+const OPERATOR_TOKEN = process.env.DSHAGO_OPERATOR_TOKEN || null;
+
+let operatorKernelPromise = null;
+function loadOperatorKernel() {
+  if (operatorKernelPromise === null) {
+    const kernelPath = path.join(CONTROL_DIR === null ? path.join(DSH_ROOT, 'control') : CONTROL_DIR, 'aios-kernel.mjs');
+    operatorKernelPromise = import(pathToFileURL(kernelPath).href).then((m) => {
+      const factory = typeof m.createAiosKernel === 'function' ? m.createAiosKernel : m.createKernel;
+      return factory({});
+    });
+  }
+  return operatorKernelPromise;
+}
+
+/** runtime 结果 code → HTTP 状态码（成功/未知算子/超预算/未授权/未实现/失败）。 */
+function operatorHttpStatus(code) {
+  if (code === 'OPERATOR_NOT_FOUND') return 400;
+  if (code === 'BUDGET_EXCEEDED') return 429;
+  if (code === 'CALL_NOT_ALLOWED') return 403;
+  if (code === 'NOT_IMPLEMENTED') return 501;
+  if (code === 'OK') return 200;
+  return 500;
+}
+
+/** 可选 token 鉴权：未配置 DSHAGO_OPERATOR_TOKEN 时一律放行（同源内部接口）。 */
+function operatorTokenOk(req, url) {
+  if (!OPERATOR_TOKEN) return true;
+  const bearer = String(req.headers.authorization ?? '');
+  if (bearer.startsWith('Bearer ') && bearer.slice(7).trim() === OPERATOR_TOKEN) return true;
+  if (req.headers['x-dshago-operator-token'] === OPERATOR_TOKEN) return true;
+  if (url.searchParams.get('token') === OPERATOR_TOKEN) return true;
+  return false;
+}
+
+/** GET /__dshago/operator/list：列出 registry 全部算子（含 domain/level/impl）。 */
+function serveOperatorList(req, res) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    sendModeJson(res, 405, { ok: false, error: 'method not allowed' });
+    return;
+  }
+  loadOperatorKernel().then((kernel) => {
+    const reg = kernel.registry;
+    const operators = reg.entries.map((e) => ({
+      id: e.id, domain: e.domain, level: e.level, kind: e.kind ?? null,
+      status: e.status, impl: e.impl ?? null,
+    }));
+    sendModeJson(res, 200, {
+      ok: true, count: operators.length, l0: reg.counts.l0, l1: reg.counts.l1,
+      domains: reg.counts.domains, operators,
+    });
+  }).catch((error) => {
+    console.error('[operator] 内核加载失败：', error.message);
+    sendModeJson(res, 500, { ok: false, error: `operator kernel unavailable: ${error.message}` });
+  });
+}
+
+/** POST /__dshago/operator {opId,input,budget}：校验后内部调 runtime.call。 */
+function serveOperator(req, res, url) {
+  if (req.method !== 'POST') {
+    res.writeHead(405, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Allow: 'POST',
+    });
+    res.end(JSON.stringify({ ok: false, error: 'method not allowed' }));
+    return;
+  }
+  if (!operatorTokenOk(req, url)) {
+    sendModeJson(res, 401, { ok: false, error: 'unauthorized' });
+    return;
+  }
+  readRequestBody(req, OPERATOR_BODY_LIMIT).then((text) => {
+    let body;
+    try { body = JSON.parse(text); } catch { body = null; }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      sendModeJson(res, 400, { ok: false, error: 'body 必须是 JSON 对象 {opId,input,budget}' });
+      return;
+    }
+    const opId = typeof body.opId === 'string' ? body.opId.trim() : '';
+    if (!opId || opId.length > 200 || /[\u0000-\u001f\u007f]/.test(opId)) {
+      sendModeJson(res, 400, { ok: false, error: 'opId 必须是非空字符串（≤200 字符、无控制字符）' });
+      return;
+    }
+    const input = body.input === undefined ? {} : body.input;
+    if (input !== null && typeof input !== 'object') {
+      sendModeJson(res, 400, { ok: false, error: 'input 必须是对象' });
+      return;
+    }
+    let budget = body.budget === undefined || body.budget === null ? null : body.budget;
+    if (budget !== null && (typeof budget !== 'object' || Array.isArray(budget))) {
+      sendModeJson(res, 400, { ok: false, error: 'budget 必须是 {maxDepth,maxCalls,tokens}' });
+      return;
+    }
+    if (budget !== null) {
+      const clean = {};
+      for (const key of ['maxDepth', 'maxCalls', 'tokens']) {
+        if (budget[key] === undefined || budget[key] === null) continue;
+        if (!Number.isFinite(budget[key])) {
+          sendModeJson(res, 400, { ok: false, error: `budget.${key} 必须是数字` });
+          return;
+        }
+        clean[key] = budget[key];
+      }
+      budget = clean;
+    }
+    loadOperatorKernel().then((kernel) => kernel.call(opId, input, budget ? { budget } : {})).then((node) => {
+      const httpStatus = operatorHttpStatus(node?.code);
+      const payload = {
+        ok: httpStatus === 200,
+        opId,
+        status: node?.status ?? 'error',
+        code: node?.code ?? 'ERROR',
+        result: node?.result ?? null,
+        opResult: node?.opResult ?? null,
+        durationMs: node?.durationMs ?? 0,
+      };
+      console.log(`[operator] ${opId} → ${node?.status ?? 'error'}（HTTP ${httpStatus}，${node?.durationMs ?? 0}ms）`);
+      sendModeJson(res, httpStatus, payload);
+    }).catch((error) => {
+      console.error(`[operator] ${opId} 调用失败：`, error.message);
+      sendModeJson(res, 500, { ok: false, error: `operator call failed: ${error.message}` });
+    });
+  }).catch(() => {
+    if (!res.headersSent) sendModeJson(res, 400, { ok: false, error: 'invalid body' });
+    else if (!res.destroyed) res.destroy();
+  });
+}
+
 proxyServer = http.createServer((req, res) => {
   let url;
   try {
@@ -2118,6 +2257,15 @@ proxyServer = http.createServer((req, res) => {
   // per-session 档位表（策略层，可选）：读写 control/session-tiers.json，hook 侧热加载。
   if (url.pathname === TIER_ROUTE) {
     serveTier(req, res, url);
+    return;
+  }
+  // 能力算子调用入口：同源路由，不经上游 dsh、不阻塞启动。
+  if (url.pathname === OPERATOR_LIST_ROUTE) {
+    serveOperatorList(req, res);
+    return;
+  }
+  if (url.pathname === OPERATOR_ROUTE) {
+    serveOperator(req, res, url);
     return;
   }
   // cleanUrl：不含 token 的原始路径，供内部重试使用。

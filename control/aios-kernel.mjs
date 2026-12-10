@@ -10,8 +10,12 @@
  *   - Managers     —— context（token 预算/裁剪）、memory（短期/长期/分页）、
  *                      storage（路径白名单）、tool（算子查找/权限）。
  *   - Syscall      —— sys.op.call / sys.context.assemble / sys.memory.read|write /
- *                      sys.storage.read|write|list / sys.tool.list；
+ *                      sys.storage.read|write|list / sys.tool.list / sys.loop.run；
  *                      全部经 operator-runtime 的预算/循环/调用树。
+ *
+ * v0.2.0：createAiosKernel({feedbackBus, closedLoop}) 注入反馈总线与闭环调度器；
+ *   sys.op.call 返回统一 OperatorResult（附 opResult 字段）并提交反馈；
+ *   sys.loop.run(goal, plan) 走 ClosedLoop（executor 接 kernel runtime，复用同一 feedbackBus）。
  *
  * 与 registry 对接：新增 L0 算子（memory.append/memory.read/context.assemble/retrieval.web）
  * 与 L1 算子（manager.context/manager.memory/manager.storage/manager.tool），
@@ -33,10 +37,13 @@ import { fileURLToPath } from 'node:url';
 import {
   loadRegistry,
   createRuntime,
+  normalizeOperatorResult,
   REGISTRY_PATH,
   ERR,
   OperatorError,
 } from './operator-runtime.mjs';
+import { createFeedbackBus } from './feedback-bus.mjs';
+import { createClosedLoop, normalizeOpNode } from './closed-loop.mjs';
 import { createL0Handlers } from './operators/handlers/index.mjs';
 import { create as createManagerHandlers } from './operators/handlers/managers.mjs';
 
@@ -407,12 +414,32 @@ export class Scheduler {
 // Syscall —— 全部经 operator-runtime 的预算/循环/调用树
 // ---------------------------------------------------------------------------
 export function createSyscalls(rt, managers, opts = {}) {
-  const deny = (opId) => ({ opId, status: 'not_allowed', code: ERR.CALL_NOT_ALLOWED, result: { code: ERR.CALL_NOT_ALLOWED, opId } });
+  const feedbackBus = opts.feedbackBus ?? null;
+  const closedLoop = opts.closedLoop ?? null;
+
+  const deny = (opId) => {
+    const node = { opId, status: 'not_allowed', code: ERR.CALL_NOT_ALLOWED, result: { code: ERR.CALL_NOT_ALLOWED, opId } };
+    const opResult = normalizeOperatorResult(node);
+    if (feedbackBus && typeof feedbackBus.submit === 'function') {
+      feedbackBus.submit({
+        opId,
+        status: opResult.status,
+        score: opResult.score,
+        confidence: opResult.confidence,
+        cost: opResult.cost,
+        errorType: opResult.error,
+      });
+    }
+    return { ...node, opResult };
+  };
+
+  // sys.op.call：统一返回 OperatorResult（附 opResult 字段）并提交反馈；拒绝路径不经 rt.call。
+  const callOp = (opId, input, o) => managers.tool.allowed(opId)
+    ? rt.call(opId, input ?? {}, o)
+    : Promise.resolve(deny(opId));
 
   const table = {
-    'sys.op.call': (opId, input, o) => managers.tool.allowed(opId)
-      ? rt.call(opId, input ?? {}, o)
-      : Promise.resolve(deny(opId)),
+    'sys.op.call': callOp,
 
     'sys.context.assemble': (o = {}) => rt.call('manager.context', { action: 'assemble', sections: o.sections, memory: o.memory, maxTokens: o.maxTokens }),
 
@@ -429,6 +456,16 @@ export function createSyscalls(rt, managers, opts = {}) {
     'sys.tool.list': () => rt.call('manager.tool', { action: 'list' }),
   };
 
+  // 新增闭环 syscall：sys.loop.run(goal, plan) 走 feedback/closed-loop。
+  if (closedLoop) {
+    table['sys.loop.run'] = (goal, plan, o = {}) => {
+      const steps = Array.isArray(plan) ? plan : (plan?.steps ?? plan?.ops ?? null);
+      const runOpts = { ...(o ?? {}) };
+      if (steps) runOpts.planner = () => ({ goal, steps });
+      return closedLoop.run(goal, runOpts);
+    };
+  }
+
   const call = (name, ...args) => {
     const fn = table[name];
     if (!fn) return Promise.reject(new OperatorError(ERR.OPERATOR_NOT_FOUND, `unknown syscall: ${name}`));
@@ -439,11 +476,14 @@ export function createSyscalls(rt, managers, opts = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// 内核工厂
+// 内核工厂（v0.2.0：feedbackBus / closedLoop 注入 + sys.loop.run）
 // ---------------------------------------------------------------------------
-export function createKernel(opts = {}) {
+export function createAiosKernel(opts = {}) {
   const registry = opts.registry ?? loadRegistry(REGISTRY_PATH);
   const kernelRegistry = buildKernelRegistry(registry, opts.entries ?? AIOS_ENTRIES);
+
+  // 反馈总线：未注入时默认建一个仅内存（不落盘）的 bus，保证 sys.op.call / closed-loop 总有反馈可提交。
+  const feedbackBus = opts.feedbackBus ?? createFeedbackBus({ jsonlPath: null });
 
   const managers = {
     context: new ContextManager(opts.context),
@@ -452,6 +492,8 @@ export function createKernel(opts = {}) {
     tool: new ToolManager({ byId: kernelRegistry.byId, allow: opts.tool?.allow }),
   };
 
+  // 能力算子 handler 内部自带 deps.feedback 提交；这里不给 handlers 注入 feedback，
+  // 反馈统一由 createRuntime 的 feedbackBus 在每次顶层 call 归一后提交，避免双重计数。
   const handlers = {
     ...createL0Handlers({ managers }),
     ...createManagerHandlers({ managers }),
@@ -461,10 +503,28 @@ export function createKernel(opts = {}) {
     handlers,
     traceFile: null,
     enforceCanCall: opts.enforceCanCall === true,
+    feedbackBus,
   });
 
   const scheduler = new Scheduler(opts.scheduler);
-  const syscall = createSyscalls(rt, managers, opts);
+
+  // closed-loop：默认接 kernel 的 runtime 作为 operator 执行器（走 kernel registry + 预算/调用树），
+  // 并复用同一 feedbackBus；调用方可注入自己的 closedLoop / closedLoopOpts 覆盖。
+  const closedLoop = opts.closedLoop ?? createClosedLoop({
+    bus: feedbackBus,
+    executor: async (opId, input, ctx = {}) => {
+      const node = await rt.call(opId, input ?? {}, {
+        budget: ctx.runtimeBudget ?? { maxDepth: 4, maxCalls: 24 },
+        cancelToken: ctx.cancelToken,
+        sessionId: ctx.sessionId,
+        planId: ctx.planId,
+      });
+      return normalizeOpNode(node);
+    },
+    ...(opts.closedLoopOpts ?? {}),
+  });
+
+  const syscall = createSyscalls(rt, managers, { ...opts, feedbackBus, closedLoop });
 
   return {
     registry: kernelRegistry,
@@ -473,6 +533,8 @@ export function createKernel(opts = {}) {
     handlers,
     scheduler,
     syscall,
+    feedbackBus,
+    closedLoop,
     call: (opId, input, o) => rt.call(opId, input, o),
     run: (plan, o) => rt.run(plan, o),
     stats: () => ({
@@ -485,9 +547,13 @@ export function createKernel(opts = {}) {
       memory: managers.memory.stats(),
       storage: managers.storage.stats(),
       tool: managers.tool.stats(),
+      feedback: feedbackBus.stats(),
     }),
   };
 }
+
+/** 向后兼容别名：旧调用方 import { createKernel } 仍可用。 */
+export const createKernel = createAiosKernel;
 
 // ---------------------------------------------------------------------------
 // 直接运行：演示各 syscall + 调度，打印统计

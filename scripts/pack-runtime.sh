@@ -187,16 +187,20 @@ FUSE_BIN_DEST="native/fuse-guard/build/android-arm64/fuse-guard"
 FUSE_SCRIPT_SRC="$REPO/scripts/deep-fuse.sh"
 # 控制膜：runtime 根 control/。缺任一必需文件直接失败（否则 App 里 tier 会静默失效）。
 CONTROL_SRC="$REPO/control"
-# 必需文件（v0.1.6 新增：operator-runtime / aios-kernel / operators / hooks 字段级钩子）
+# 必需文件（v0.1.6 新增：operator-runtime / aios-kernel / operators / hooks 字段级钩子；
+#          v0.2.0 新增：feedback-bus / closed-loop / 能力算子 handlers）
 CONTROL_REQUIRED_FILES=(
   hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json
   pm-shim.mjs seccomp-shim.mjs flock-shim.mjs flock-loader.mjs flock-hooks.mjs
-  sandbox-exec.sh README.md operator-runtime.mjs aios-kernel.mjs
+  sandbox-exec.sh README.md operator-runtime.mjs aios-kernel.mjs feedback-bus.mjs closed-loop.mjs
   operators/registry.json operators/operator-test.mjs
   hooks/memory.json hooks/retrieval.json hooks/system.json hooks/thinking.json hooks/tools.json
   operators/handlers/index.mjs operators/handlers/managers.mjs operators/handlers/memory.mjs
   operators/handlers/context-assemble.mjs operators/handlers/retrieval-web.mjs
   operators/handlers/tool-bash.mjs operators/handlers/verification-check.mjs
+  operators/handlers/_opresult.mjs operators/handlers/verification-ai.mjs operators/handlers/thinking.mjs
+  operators/handlers/reflection.mjs operators/handlers/retrieval-pipeline.mjs
+  operators/handlers/memory-paging.mjs operators/handlers/context-pack.mjs operators/handlers/skills.mjs
 )
 CONTROL_REQUIRED_DIRS=(hooks operators operators/handlers)
 for required in "${CONTROL_REQUIRED_FILES[@]}"; do
