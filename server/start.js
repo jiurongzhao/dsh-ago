@@ -1003,6 +1003,16 @@ function buildDshEnv(plan) {
 
   if (CONTROL_HOOK !== null) tokens.push(optionToken('--import', CONTROL_HOOK));
 
+  // AST 逐语句插桩（实验性，默认 off）：DSHAGO_AST=on 且 control/ast-loader.mjs 存在时
+  // 作为额外 --import 注入；loader 自身只对白名单模块变换、失败透传原文（fail-open）。
+  const astLoader = CONTROL_DIR !== null ? path.join(CONTROL_DIR, 'ast-loader.mjs') : null;
+  if (String(process.env.DSHAGO_AST ?? '').toLowerCase() === 'on' && astLoader !== null && fs.existsSync(astLoader)) {
+    tokens.push(optionToken('--import', astLoader));
+    console.log('[ast] loader=on (statement-level, experimental)');
+  } else if (String(process.env.DSHAGO_AST ?? '').toLowerCase() === 'on') {
+    console.warn('[ast] DSHAGO_AST=on 但缺 control/ast-loader.mjs，跳过');
+  }
+
   if (plan.pm) {
     if (CONTROL_PM_SHIM !== null && fs.existsSync(CONTROL_PM_SHIM)) {
       tokens.push(optionToken('--import', CONTROL_PM_SHIM));
@@ -1547,6 +1557,14 @@ function scanToken(text) {
     for (const waiter of tokenWaiters) waiter(upstreamToken);
     tokenWaiters = [];
     console.log('[start] 已捕获 dsh 鉴权 token');
+  } else if (m && m[1] && upstreamToken !== m[1]) {
+    // dsh 重启后 token 轮换：旧会话 cookie 已失效。清掉缓存的 cookie 并允许立即重握手，
+    // 否则反代会一直拿旧 cookie 请求，dsh 返回 200 登录页而不是 401，浏览器就停在登录界面。
+    upstreamToken = m[1];
+    sessionCookie = null;
+    sessionRetryAt = 0;
+    console.log('[start] dsh token 轮换，重置反代会话 cookie（将重新握手）');
+    ensureSessionCookie(true).catch(() => {});
   }
 }
 dshChild.stdout.on('data', (chunk) => { const text = chunk.toString(); scanToken(text); process.stdout.write(text); });
