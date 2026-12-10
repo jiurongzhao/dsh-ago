@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "domain": "retrieval",
+  "enabled": true,
+  "defaultAction": "allow",
+  "options": { "depth": 8, "redactText": "[REDACTED]" },
+  "rules": [
+    { "id": "ex-deny-metadata-host", "enabled": false, "target": "call",
+      "match": { "field": "url", "op": "host", "value": "169.254.169.254" },
+      "action": "deny" },
+    { "id": "ex-deny-internal-suffix", "enabled": false, "target": "call",
+      "match": { "field": "url", "op": "host", "value": "*.internal" },
+      "action": "deny" },
+    { "id": "ex-deny-host-field", "enabled": false, "target": "call",
+      "match": { "field": "host", "op": "eq", "value": "blocked.example.com" },
+      "action": "deny" },
+    { "id": "ex-rewrite-http-to-https", "enabled": false, "target": "call",
+      "match": { "field": "url", "op": "prefix", "value": "http://" },
+      "action": "rewrite", "field": "url", "pattern": "^http://", "value": "https://" },
+    { "id": "ex-redact-query-token", "enabled": false, "target": "call",
+      "match": { "field": "url", "op": "contains", "value": "token=" },
+      "action": "redact", "field": "url", "pattern": "token=[^&]+" }
+  ]
+}

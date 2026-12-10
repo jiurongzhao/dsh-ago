@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "domain": "tools",
+  "enabled": true,
+  "defaultAction": "allow",
+  "options": { "depth": 8, "truncateMax": 400, "redactText": "[REDACTED]" },
+  "rules": [
+    { "id": "ex-deny-path", "enabled": false, "target": "call",
+      "match": { "field": "arguments.path", "op": "eq", "value": "/etc/passwd" },
+      "action": "deny" },
+    { "id": "ex-deny-dangerous-command", "enabled": false, "target": "call",
+      "match": { "field": "arguments.command", "op": "regex", "value": "rm -rf /" },
+      "action": "deny" },
+    { "id": "ex-strip-sudo", "enabled": false, "target": "call",
+      "match": { "field": "arguments.command", "op": "contains", "value": "sudo" },
+      "action": "rewrite", "field": "command", "pattern": "sudo\\s+", "value": "" },
+    { "id": "ex-redact-host-arg", "enabled": false, "target": "call",
+      "match": { "field": "arguments.host", "op": "exists" },
+      "action": "redact", "field": "host", "pattern": ".*" },
+    { "id": "ex-truncate-result-text", "enabled": false, "target": "result",
+      "match": { "field": "results[*].result.content[*].text", "op": "exists" },
+      "action": "truncate", "field": "results[*].result.content[*].text", "value": 400 },
+    { "id": "ex-truncate-result-content", "enabled": false, "target": "result",
+      "match": { "field": "results[*].result.content", "op": "exists" },
+      "action": "truncate", "field": "results[*].result.content", "value": 400 },
+    { "id": "ex-redact-stderr", "enabled": false, "target": "result",
+      "match": { "field": "results[*].result.stderr", "op": "exists" },
+      "action": "redact", "field": "results[*].result.stderr", "pattern": "secret" }
+  ]
+}

@@ -164,6 +164,9 @@ const WRAP_TABLE = {
     { binding: 'Session', kind: 'class', methods: ['append'], redactArgIndexes: [1] },
     { binding: 'SessionStore', kind: 'class', methods: ['prepare', 'flush', 'get'] },
   ],
+  '@deepseek-ai/dsh-system-prompt': [
+    { binding: 'SystemPrompt', kind: 'class', methods: ['assemble'] },
+  ],
   '@deepseek-ai/dsh-compaction-basic': [
     { binding: 'BasicCompactionEngine', kind: 'class', methods: ['compactIfNeeded', 'compactPressure', 'compactNow', 'summarize'] },
   ],
@@ -1377,14 +1380,576 @@ function postProcessDenials(result, denial) {
   )
 }
 
+// ---------------------------------------------------------------------------
+// 刀 D — fine-grained 字段级 hook 面（task-49）
+//
+// control/hooks/{thinking,system,memory,tools,retrieval}.json 驱动，对 5 个域做
+// 逐字段策略：LLM 请求字段、system prompt section、session 事件字段、工具
+// 参数/结果字段、web/fetch/search/MCP 的 url/host。全部 fail-open（缺文件/坏 JSON
+// → 纯 pass-through，不改任何内容）；默认 open（空规则/`enabled:false` 例规不生效）。
+// 每次 hook 决策写 control/hooks-audit.jsonl 调用树（opId/parent/depth/domain/
+// action/字段路径/摘要），depth 预算默认 8（FINE_DEPTH_DEFAULT，config options.depth 可覆盖）。
+//
+// 字段路径语法（field path）：
+//   · 点分对象路径：`model`、`temperature`、`messages`、`arguments.path`
+//   · `[*]` 展开数组：`messages[*].role`、`content[*].text`、`sections[*].name`、
+//     `results[*].result.content[*].text`
+//   · 数字下标：`messages[0].content`；`*` 只遍历数组，不遍历对象
+// 规则两式：
+//   · 叶值规则（set/rewrite/redact/truncate/replace/order）：`match.field` 定位到叶值，
+//     用 `match.op/value` 判定，命中后在 `field`（缺省 = match.field）上执行 action。
+//   · 元素规则（deny/disable 移除数组元素）：`match.field` 是元素选择器（`messages[*]` /
+//     `sections[*]`），`match.subfield` 指向元素内的判定字段，命中后整元素移除。
+// ---------------------------------------------------------------------------
+
+const HOOKS_DIR = join(HOOK_DIR, 'hooks')
+const FINE_AUDIT_PATH = process.env.MEMBRANE_HOOKS_AUDIT ?? join(HOOK_DIR, 'hooks-audit.jsonl')
+const FINE_DEPTH_DEFAULT = 8
+const FINE_DOMAINS = ['thinking', 'system', 'memory', 'tools', 'retrieval']
+// export → domains（executeToolBatch 同时喂 tools + retrieval；assemble 只 post、stream 只 pre）。
+const FINE_EXPORT_DOMAINS = {
+  'DeepSeekAdapter.stream': ['thinking'],
+  'SystemPrompt.assemble': ['system'],
+  'Session.append': ['memory'],
+  'SessionStore.prepare': ['memory'],
+  'executeToolBatch': ['tools', 'retrieval'],
+}
+const FINE_DOMAIN_ACTIONS = {
+  thinking: new Set(['allow', 'deny', 'set', 'rewrite', 'redact']),
+  system: new Set(['enable', 'disable', 'replace', 'order']),
+  memory: new Set(['allow', 'deny', 'redact', 'truncate']),
+  tools: new Set(['allow', 'deny', 'set', 'rewrite', 'redact', 'truncate']),
+  retrieval: new Set(['allow', 'deny', 'set', 'rewrite', 'redact']),
+}
+const FINE_DOMAIN_DEFAULT_TARGET = {
+  thinking: 'request', system: 'section', memory: 'event', tools: 'call', retrieval: 'call',
+}
+
+let fineHooks = {
+  active: false,
+  depth: FINE_DEPTH_DEFAULT,
+  truncateMax: 400,
+  redactText: '[REDACTED]',
+  domains: new Map(), // domain → { enabled, defaultAction, rules: [] }
+  loadedAt: null,
+  error: null,
+}
+
+function fineOpId() {
+  return `op-${Date.now().toString(36)}-${(++fineSeq).toString(36)}`
+}
+let fineSeq = 0
+
+function hooksAudit(record) {
+  try {
+    appendFileSync(FINE_AUDIT_PATH, JSON.stringify(record) + '\n')
+  } catch (error) {
+    diag(`fine-hook audit append failed: ${error && error.message}`)
+  }
+}
+
+// 调用树根节点：pre 为 null（depth 0）；post 链接到 pre 根（depth 1）。
+function fineTraceRoot(domain, summary, parentOpId) {
+  const opId = fineOpId()
+  hooksAudit({
+    ts: Date.now(), opId, parent: parentOpId ?? null, depth: parentOpId !== undefined ? 1 : 0,
+    domain, action: 'root', field: '', summary: summary ?? `domain ${domain}`,
+  })
+  return { opId, depth: parentOpId !== undefined ? 1 : 0, domain }
+}
+
+// 单条 hook 决策（规则命中/应用）的调用树节点；返回子 ctx（预算耗尽返回 null）。
+function fineTrace(ctx, rule, changed, summary) {
+  const depth = ctx.depth + 1
+  const field = rule.field ?? rule.matchField
+  if (depth > fineHooks.depth) {
+    hooksAudit({ ts: Date.now(), opId: fineOpId(), parent: ctx.opId, depth, domain: ctx.domain,
+      action: 'depth-cap', field, summary: `depth budget ${fineHooks.depth} reached` })
+    return null
+  }
+  const opId = fineOpId()
+  hooksAudit({
+    ts: Date.now(), opId, parent: ctx.opId, depth, domain: ctx.domain, action: rule.action,
+    field, match: rule.matchField, id: rule.id, changed: !!changed,
+    summary: summary ?? `${rule.action} ${field}`,
+  })
+  return { opId, depth, domain: ctx.domain }
+}
+
+// --- 字段路径引擎 ---
+
+function parsePath(path) {
+  if (Array.isArray(path)) return path
+  if (typeof path !== 'string') return []
+  const segs = []
+  let cur = ''
+  for (let i = 0; i < path.length; i++) {
+    const c = path[i]
+    if (c === '.') {
+      if (cur !== '') { segs.push(cur); cur = '' }
+      continue
+    }
+    if (c === '[') {
+      if (cur !== '') { segs.push(cur); cur = '' }
+      const close = path.indexOf(']', i)
+      if (close === -1) { cur += c; continue }
+      const inner = path.slice(i + 1, close)
+      if (inner === '*') segs.push('*')
+      else if (/^\d+$/.test(inner)) segs.push(Number(inner))
+      else if (inner !== '') segs.push(inner)
+      i = close
+      continue
+    }
+    cur += c
+  }
+  if (cur !== '') segs.push(cur)
+  return segs
+}
+
+function getIn(value, path) {
+  const segs = parsePath(path)
+  let cur = value
+  for (const seg of segs) {
+    if (cur === null || cur === undefined) return undefined
+    cur = cur[seg]
+  }
+  return cur
+}
+
+// 返回路径数组：每个元素是 { container, key, value } 从根到叶的一串 step。
+// `*` 只展开数组；叶节点 = path 最后一步（.value 是叶值，.container/.key 可原地写回）。
+function collectLocations(root, segments) {
+  const out = []
+  const walk = (obj, idx, path) => {
+    if (idx >= segments.length) return
+    const seg = segments[idx]
+    if (seg === '*') {
+      if (Array.isArray(obj)) {
+        for (let k = 0; k < obj.length; k++) {
+          const step = { container: obj, key: k, value: obj[k] }
+          const p = [...path, step]
+          if (idx === segments.length - 1) out.push(p)
+          else walk(obj[k], idx + 1, p)
+        }
+      }
+      return
+    }
+    if (obj === null || typeof obj !== 'object') return
+    let value
+    try { value = obj[seg] } catch { return }
+    const step = { container: obj, key: seg, value }
+    const p = [...path, step]
+    if (idx === segments.length - 1) out.push(p)
+    else walk(value, idx + 1, p)
+  }
+  walk(root, 0, [])
+  return out
+}
+
+function removeLocs(locs) {
+  const byContainer = new Map()
+  for (const loc of locs) {
+    if (!Array.isArray(loc.container)) continue
+    const list = byContainer.get(loc.container) ?? []
+    list.push(loc.key)
+    byContainer.set(loc.container, list)
+  }
+  let removed = 0
+  for (const [container, keys] of byContainer) {
+    const sorted = [...new Set(keys)].sort((a, b) => b - a)
+    for (const k of sorted) { container.splice(k, 1); removed++ }
+  }
+  return removed
+}
+
+// --- 匹配 / 动作 ---
+
+function matchRe(pattern) {
+  try { return new RegExp(String(pattern)) } catch { return null }
+}
+function replaceRe(pattern) {
+  try { return new RegExp(String(pattern), 'g') } catch { return null }
+}
+function hostOfFlexible(v) {
+  if (typeof v !== 'string') return null
+  const h = hostOf(v)
+  return h !== null ? h : v
+}
+
+function matchOp(v, op, expected) {
+  switch (op) {
+    case 'eq': return v === expected
+    case 'neq': return v !== expected
+    case 'in': return Array.isArray(expected) && expected.includes(v)
+    case 'exists': return v !== undefined
+    case 'truthy': return !!v
+    case 'gt': return typeof v === 'number' && v > Number(expected)
+    case 'lt': return typeof v === 'number' && v < Number(expected)
+    case 'prefix': return typeof v === 'string' && v.startsWith(String(expected))
+    case 'suffix': return typeof v === 'string' && v.endsWith(String(expected))
+    case 'contains': return typeof v === 'string' && v.includes(String(expected))
+    case 'host': return hostOfFlexible(v) !== null && matchHost(hostOfFlexible(v), String(expected))
+    case 'regex': { if (typeof v !== 'string') return false; const re = matchRe(expected); return re !== null && re.test(v) }
+    default: return false
+  }
+}
+
+// 叶值动作；返回 { changed, changedFields }。set/rewrite/redact/truncate/replace/order。
+function applyLeafAction(rule, locs) {
+  let changed = 0
+  const replRe = rule.pattern !== undefined ? replaceRe(rule.pattern) : null
+  for (const pathArr of locs) {
+    const last = pathArr[pathArr.length - 1]
+    const v = last.value
+    switch (rule.action) {
+      case 'set':
+        try { last.container[last.key] = rule.value; changed++ } catch { /* frozen → skip */ }
+        break
+      case 'rewrite':
+      case 'redact': {
+        if (typeof v !== 'string') break
+        const re = replRe ?? replaceRe(rule.value)
+        if (!re) break
+        const replacement = rule.action === 'redact' ? fineHooks.redactText : (rule.value ?? '')
+        const next = v.replace(re, replacement)
+        if (next !== v) { try { last.container[last.key] = next; changed++ } catch { /* frozen */ } }
+        break
+      }
+      case 'truncate': {
+        if (typeof v !== 'string') break
+        const max = Number.isFinite(Number(rule.value)) ? Math.floor(Number(rule.value)) : fineHooks.truncateMax
+        if (v.length > max) { try { last.container[last.key] = v.slice(0, max); changed++ } catch { /* frozen */ } }
+        break
+      }
+      case 'replace': {
+        if (typeof v !== 'string') break
+        const next = replRe ? v.replace(replRe, rule.value ?? '') : (rule.value ?? v)
+        if (next !== v) { try { last.container[last.key] = next; changed++ } catch { /* frozen */ } }
+        break
+      }
+      case 'order': {
+        const n = Number(rule.value)
+        if (Number.isFinite(n)) { try { last.container[last.key] = n; changed++ } catch { /* frozen */ } }
+        break
+      }
+      default:
+        break
+    }
+  }
+  return { changed: changed > 0, changedFields: changed }
+}
+
+// 应用单条规则到对象根（通用 root 面：thinking request / system sections / memory event / tools result）。
+// 两式：元素规则（match.subfield 或 deny/disable）匹配数组元素，action.field 相对元素；
+//       叶值规则（其余）匹配叶值，action.field（缺省 = match.field）定位叶值，绝对路径。
+function applyOneRule(rule, root, ctx) {
+  const isElement = rule.matchSubfield !== undefined || rule.action === 'deny' || rule.action === 'disable'
+  if (isElement) {
+    const elems = collectLocations(root, parsePath(rule.matchField))
+    const matched = []
+    for (const pathArr of elems) {
+      const last = pathArr[pathArr.length - 1]
+      if (!Array.isArray(last.container)) continue // 元素选择器必须落到数组元素
+      const sub = rule.matchSubfield !== undefined ? getIn(last.value, rule.matchSubfield) : last.value
+      if (matchOp(sub, rule.matchOp, rule.matchValue)) matched.push(last)
+    }
+    if (matched.length === 0) return null
+    if (rule.action === 'deny' || rule.action === 'disable') {
+      const removed = removeLocs(matched)
+      const summary = `${rule.action} ${removed} element(s) @ ${rule.matchField}`
+      fineTrace(ctx, rule, removed > 0, summary)
+      return { changed: removed > 0, hits: matched.length, removed, summary }
+    }
+    const relField = rule.field ?? rule.matchSubfield
+    let changed = 0
+    if (relField) {
+      for (const el of matched) {
+        const locs = collectLocations(el.value, parsePath(relField))
+        const res = applyLeafAction(rule, locs)
+        if (res.changed) changed += res.changedFields
+      }
+    }
+    const summary = `${rule.action} ${changed} field(s) @ ${rule.matchField}${relField ? '.' + relField : ''}`
+    fineTrace(ctx, rule, changed > 0, summary)
+    return { changed: changed > 0, hits: matched.length, changedFields: changed, summary }
+  }
+  const leaves = collectLocations(root, parsePath(rule.matchField))
+  const matched = leaves.filter((p) => matchOp(p[p.length - 1].value, rule.matchOp, rule.matchValue))
+  if (matched.length === 0) return null
+  const actField = rule.field ?? rule.matchField
+  const actLocs = actField === rule.matchField ? matched : collectLocations(root, parsePath(actField))
+  const res = applyLeafAction(rule, actLocs)
+  const summary = `${rule.action} ${res.changedFields} field(s) @ ${actField}`
+  fineTrace(ctx, rule, res.changed, summary)
+  return { changed: res.changed, hits: matched.length, changedFields: res.changedFields, summary }
+}
+
+function applyGenericRules(domain, root, ctx, target) {
+  const rules = fineRulesFor(domain, target)
+  if (rules.length === 0) return null
+  let changed = false
+  let hits = 0
+  for (const rule of rules) {
+    const res = applyOneRule(rule, root, ctx)
+    if (res) {
+      hits += res.hits
+      if (res.changed) changed = true
+    }
+  }
+  return { changed, hits }
+}
+
+// --- tools / retrieval：逐 call 参数面 ---
+
+function callFieldValue(name, argsObj, field) {
+  if (field === 'name') return name
+  if (field === 'url') return typeof argsObj.url === 'string' ? argsObj.url : undefined
+  if (field === 'host') {
+    if (typeof argsObj.host === 'string') return argsObj.host
+    return typeof argsObj.url === 'string' ? hostOf(argsObj.url) : undefined
+  }
+  const key = field.startsWith('arguments.') ? field.slice('arguments.'.length) : field
+  return argsObj[key]
+}
+
+function applyCallArgAction(rule, before) {
+  switch (rule.action) {
+    case 'set': return rule.value
+    case 'rewrite':
+    case 'redact': {
+      if (typeof before !== 'string') return before
+      const re = replaceRe(rule.pattern ?? rule.value)
+      if (!re) return before
+      const replacement = rule.action === 'redact' ? fineHooks.redactText : (rule.value ?? '')
+      return before.replace(re, replacement)
+    }
+    case 'truncate': {
+      if (typeof before !== 'string') return before
+      const max = Number.isFinite(Number(rule.value)) ? Math.floor(Number(rule.value)) : fineHooks.truncateMax
+      return before.length > max ? before.slice(0, max) : before
+    }
+    default: return before
+  }
+}
+
+// 在 executeToolBatch 的 input.calls 上做参数级 hook：deny 移除 call，redact/set/rewrite/truncate 改 arguments。
+function applyCallRules(domain, input, ctx, target) {
+  const rules = fineRulesFor(domain, target)
+  if (rules.length === 0) return null
+  let calls
+  try { calls = input.calls } catch { return null }
+  if (!Array.isArray(calls) || calls.length === 0) return null
+  const next = []
+  let changed = false
+  let hits = 0
+  for (let i = 0; i < calls.length; i++) {
+    const block = calls[i]
+    if (block === null || typeof block !== 'object') { next.push(block); continue }
+    let name, raw, callId
+    try { name = block.name; raw = block.arguments; callId = block.id } catch { next.push(block); continue }
+    if (typeof name !== 'string' || typeof raw !== 'string') { next.push(block); continue }
+    let argsObj
+    try { argsObj = JSON.parse(raw) } catch { next.push(block); continue }
+    if (argsObj === null || typeof argsObj !== 'object' || Array.isArray(argsObj)) { next.push(block); continue }
+    const cid = typeof callId === 'string' && callId !== '' ? callId : String(i)
+    let argsDirty = false
+    let removed = false
+    for (const rule of rules) {
+      const mv = callFieldValue(name, argsObj, rule.matchField)
+      if (mv === undefined && rule.matchOp !== 'exists') continue
+      if (!matchOp(mv, rule.matchOp, rule.matchValue)) continue
+      hits++
+      if (rule.action === 'allow') { fineTrace(ctx, rule, false, `${name} allow`); continue }
+      if (rule.action === 'deny') {
+        removed = true
+        fineTrace(ctx, rule, true, `deny ${name}.${rule.matchField}`)
+        break
+      }
+      const key = rule.field.startsWith('arguments.') ? rule.field.slice('arguments.'.length) : rule.field
+      const before = argsObj[key]
+      const after = applyCallArgAction(rule, before)
+      if (after !== before) {
+        argsObj[key] = after
+        argsDirty = true
+        fineTrace(ctx, rule, true, `${rule.action} ${name}.${key}`)
+      }
+    }
+    if (removed) { changed = true; continue }
+    next.push(argsDirty ? { ...block, arguments: JSON.stringify(argsObj) } : block)
+    if (argsDirty) changed = true
+  }
+  if (!changed) return null
+  try { input.calls = next } catch { /* 写回失败回退原 calls */ }
+  return { changed, hits }
+}
+
+// --- 域前置（pre）与后置（post）--- 
+
+function fineRulesFor(domain, target) {
+  const d = fineHooks.domains.get(domain)
+  if (!d || !d.enabled || !Array.isArray(d.rules) || d.rules.length === 0) return []
+  return d.rules.filter((r) => r.target === target)
+}
+
+function fineCloneRequest(options) {
+  const out = { ...options }
+  if (Array.isArray(options.messages)) {
+    out.messages = options.messages.map((m) => {
+      if (m === null || typeof m !== 'object') return m
+      const mm = { ...m }
+      if (Array.isArray(m.content)) mm.content = m.content.map((b) => (b && typeof b === 'object' ? { ...b } : b))
+      return mm
+    })
+  }
+  if (Array.isArray(options.tools)) out.tools = options.tools.map((t) => (t && typeof t === 'object' ? { ...t } : t))
+  return out
+}
+
+function fineCloneEvent(data) {
+  try { return JSON.parse(JSON.stringify(data)) } catch { return { ...data } }
+}
+
+// system 域：改 result.sections（disable/replace/order）+ 包 result.systemUpdates 掉禁用 section。
+function applySystemRules(result, ctx) {
+  if (result === null || typeof result !== 'object') return result
+  applyGenericRules('system', result, ctx, 'section')
+  if (Array.isArray(result.sections)) {
+    try {
+      result.sections.sort((a, b) => (a.order - b.order) || String(a.name).localeCompare(String(b.name)))
+    } catch { /* 排序失败不阻塞 */ }
+  }
+  // 包装 systemUpdates：掉禁用 section 并按其 contentIndex/noticeIndex 重建 content。
+  const enabledNames = Array.isArray(result.sections)
+    ? new Set(result.sections.map((s) => (s && typeof s.name === 'string' ? s.name : undefined)).filter((n) => typeof n === 'string'))
+    : null
+  if (typeof result.systemUpdates === 'function' && enabledNames !== null) {
+    const orig = result.systemUpdates
+    result.systemUpdates = (retry) => {
+      let updates
+      try { updates = orig(retry) } catch (error) { throw error }
+      if (!Array.isArray(updates)) return updates
+      return updates.map((u) => filterSystemMessage(u, enabledNames))
+    }
+  }
+  return result
+}
+
+function filterSystemMessage(update, enabledNames) {
+  if (update === null || typeof update !== 'object') return update
+  let sections, content, source
+  try { sections = update.message?.source?.sections; content = update.message?.content; source = update.message?.source } catch { return update }
+  if (!Array.isArray(sections) || !Array.isArray(content)) return update
+  const kept = sections.filter((s) => s && typeof s.name === 'string' && enabledNames.has(s.name))
+  if (kept.length === sections.length) return update
+  const allIdx = new Set()
+  for (const s of sections) {
+    if (typeof s.contentIndex === 'number') allIdx.add(s.contentIndex)
+    if (Array.isArray(s.noticeIndex)) for (const ix of s.noticeIndex) if (typeof ix === 'number') allIdx.add(ix)
+  }
+  const used = new Set()
+  for (const s of kept) {
+    if (typeof s.contentIndex === 'number') used.add(s.contentIndex)
+    if (Array.isArray(s.noticeIndex)) for (const ix of s.noticeIndex) if (typeof ix === 'number') used.add(ix)
+  }
+  // 只有「没有任何 section 引用 content[0]」时，块 0 才是 supersession 通知头，需要保留；
+  // 否则块 0 就是某个（被禁用的）section 的正文，必须一并丢弃。
+  const supersessionHead = content.length > 0 && used.size > 0 && !allIdx.has(0)
+  const idxs = [...used].sort((a, b) => a - b)
+  if (supersessionHead) idxs.unshift(0)
+  const newContent = idxs.map((ix) => content[ix]).filter((b) => b !== undefined)
+  return { ...update, message: { ...update.message, content: newContent, source: { ...source, sections: kept } } }
+}
+
+function fineDomainSpec(spec) {
+  return FINE_EXPORT_DOMAINS[spec.export] ?? null
+}
+
+// pre：thinking 克隆并改写 request、memory 克隆并改写事件、tools/retrieval 逐 call。返回 null=无变化无 post。
+function applyFinePre(spec, thisArg, args, sessionId, plan) {
+  const domains = fineDomainSpec(spec)
+  if (!domains || !fineHooks.active) return null
+  let nextArgs = args
+  let changed = false
+  const post = new Set()
+  for (const domain of domains) {
+    const arg0 = args.length > 0 ? args[0] : undefined
+    if (domain === 'thinking') {
+      if (fineRulesFor('thinking', 'request').length === 0) continue
+      if (arg0 === null || typeof arg0 !== 'object') continue
+      const root = fineCloneRequest(arg0)
+      const ctx = fineTraceRoot('thinking', `${spec.export} request`)
+      const res = applyGenericRules('thinking', root, ctx, 'request')
+      if (res && res.changed) { nextArgs = [root, ...args.slice(1)]; changed = true }
+      continue
+    }
+    if (domain === 'system') {
+      if (fineRulesFor('system', 'section').length > 0) post.add('system')
+      continue
+    }
+    if (domain === 'memory') {
+      if (fineRulesFor('memory', 'event').length === 0) continue
+      const dataIdx = spec.export === 'SessionStore.prepare' ? 0 : 1
+      const data = args[dataIdx]
+      if (data === null || typeof data !== 'object') continue
+      const root = fineCloneEvent(data)
+      const ctx = fineTraceRoot('memory', `${spec.export} event`)
+      const res = applyGenericRules('memory', root, ctx, 'event')
+      if (res && res.changed) { const na = args.slice(); na[dataIdx] = root; nextArgs = na; changed = true }
+      continue
+    }
+    if (domain === 'tools' || domain === 'retrieval') {
+      if (fineRulesFor(domain, 'call').length === 0) {
+        if (domain === 'tools' && fineRulesFor('tools', 'result').length > 0) post.add('tools')
+        continue
+      }
+      if (arg0 === null || typeof arg0 !== 'object') continue
+      const ctx = fineTraceRoot(domain, `${spec.export} ${domain} call`)
+      const res = applyCallRules(domain, arg0, ctx, 'call')
+      if (res && res.changed) changed = true
+      if (domain === 'tools' && fineRulesFor('tools', 'result').length > 0) post.add('tools')
+      continue
+    }
+  }
+  if (!changed && post.size === 0) return null
+  return { args: nextArgs, changed, post: post.size > 0 ? post : null }
+}
+
+// post：system 改 sections / tools 截断 result。thenable 走 .then，否则直接改（fail-open）。
+function applyFinePost(spec, result, pre) {
+  if (!pre || !pre.post) return result
+  const wrap = (value) => {
+    let out = value
+    try {
+      if (pre.post.has('tools')) {
+        const ctx = fineTraceRoot('tools', `${spec.export} result`)
+        applyGenericRules('tools', out, ctx, 'result')
+      }
+      if (pre.post.has('system')) {
+        const ctx = fineTraceRoot('system', `${spec.export} sections`)
+        applySystemRules(out, ctx)
+      }
+    } catch (error) {
+      diag(`fine post failed (fail-open): ${error && error.message}`)
+    }
+    return out
+  }
+  if (result && typeof result.then === 'function') return result.then(wrap, (error) => { throw error })
+  return wrap(result)
+}
+
 // 所有「真正执行原函数」的分支都走这里：先按会话档位改写，失败无损回退。
 function invokeSandboxed(spec, orig, thisArg, args, newTarget, sessionId, plan) {
+  // 刀 D 字段级 hook 最先执行（在 arg-policy / sandbox 之前，保证在原始值上判定）。
+  const fine = applyFinePre(spec, thisArg, args, sessionId, plan)
+  const callArgs = fine !== null ? fine.args : args
   // 刀 C 参数级策略先于沙箱改写（危险命令要在原始 command 上判定，不能被 base64 遮蔽）。
-  const denial = applyArgPolicyRewrite(spec, thisArg, args, sessionId, plan)
-  applySandboxRewrite(spec, thisArg, args, sessionId, plan)
-  const result = invokeWith(orig, thisArg, args, newTarget)
-  if (denial === null || denial.denied.length === 0) return result
-  return postProcessDenials(result, denial)
+  const denial = applyArgPolicyRewrite(spec, thisArg, callArgs, sessionId, plan)
+  applySandboxRewrite(spec, thisArg, callArgs, sessionId, plan)
+  const result = invokeWith(orig, thisArg, callArgs, newTarget)
+  let out = result
+  if (denial !== null && denial.denied.length > 0) out = postProcessDenials(out, denial)
+  if (fine !== null && fine.post) out = applyFinePost(spec, out, fine)
+  return out
 }
 
 function call(spec, orig, thisArg, args, newTarget) {
@@ -1625,6 +2190,76 @@ function flushModule(moduleName) {
   diag(`generic ${moduleName}: ${bindings} binding(s), ${methods} method(s)`)
 }
 
+// --- 刀 D 配置加载 / 规则归一化 ---
+
+function normalizeFineRule(raw, domain) {
+  if (!raw || typeof raw !== 'object') return null
+  if (raw.enabled === false) return null
+  const allowed = FINE_DOMAIN_ACTIONS[domain]
+  if (typeof raw.action !== 'string' || !allowed.has(raw.action)) {
+    diag(`fine-hook ${domain}: rule "${raw.id ?? '?'}" unsupported action "${raw.action}"; skipped`)
+    return null
+  }
+  const match = raw.match && typeof raw.match === 'object' ? raw.match : {}
+  if (typeof match.field !== 'string' || match.field === '') {
+    diag(`fine-hook ${domain}: rule "${raw.id ?? '?'}" missing match.field; skipped`)
+    return null
+  }
+  return {
+    id: typeof raw.id === 'string' && raw.id !== '' ? raw.id : `${domain}:${match.field}:${raw.action}`,
+    domain,
+    target: typeof raw.target === 'string' && raw.target !== '' ? raw.target : FINE_DOMAIN_DEFAULT_TARGET[domain],
+    matchField: match.field,
+    matchOp: typeof match.op === 'string' && match.op !== '' ? match.op : 'eq',
+    matchValue: match.value,
+    matchSubfield: typeof match.subfield === 'string' && match.subfield !== '' ? match.subfield : undefined,
+    action: raw.action,
+    field: typeof raw.field === 'string' && raw.field !== '' ? raw.field : undefined,
+    value: raw.value,
+    pattern: raw.pattern,
+  }
+}
+
+function loadFineHooks() {
+  fineHooks.depth = FINE_DEPTH_DEFAULT
+  fineHooks.truncateMax = 400
+  fineHooks.redactText = '[REDACTED]'
+  const domains = new Map()
+  let active = false
+  let error = null
+  for (const domain of FINE_DOMAINS) {
+    const path = join(HOOKS_DIR, `${domain}.json`)
+    if (!existsSync(path)) continue
+    let doc
+    try {
+      doc = JSON.parse(readFileSync(path, 'utf8'))
+    } catch (e) {
+      error = `${domain}.json unreadable (${e && e.message})`
+      diag(`fine-hook ${domain}: ${error}; fail-open (pass-through)`)
+      continue
+    }
+    if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) {
+      diag(`fine-hook ${domain}: root not an object; fail-open`)
+      continue
+    }
+    const enabled = doc.enabled !== false
+    const defaultAction = typeof doc.defaultAction === 'string' ? doc.defaultAction : 'allow'
+    const opts = doc.options && typeof doc.options === 'object' ? doc.options : {}
+    if (Number.isInteger(opts.depth) && opts.depth >= 1) fineHooks.depth = opts.depth
+    if (typeof opts.truncateMax === 'number' && opts.truncateMax > 0) fineHooks.truncateMax = opts.truncateMax
+    if (typeof opts.redactText === 'string') fineHooks.redactText = opts.redactText
+    const rules = (Array.isArray(doc.rules) ? doc.rules : []).map((r) => normalizeFineRule(r, domain)).filter(Boolean)
+    domains.set(domain, { enabled, defaultAction, rules })
+    if (enabled && rules.length > 0) active = true
+  }
+  fineHooks.domains = domains
+  fineHooks.active = active
+  fineHooks.loadedAt = Date.now()
+  fineHooks.error = error
+  diag(`fine-hooks: ${active ? 'on' : 'off (no active rules; pure pass-through)'} dir=${HOOKS_DIR} depth=${fineHooks.depth} audit=${FINE_AUDIT_PATH} ` +
+    `domains=[${[...domains.entries()].map(([n, d]) => `${n}:${d.rules.length}`).join(',')}]${error ? ` error=${error}` : ''}`)
+}
+
 const membrane = {
   log(level, module, name, message) {
     diag(`${level} ${module} ${name}: ${message}`)
@@ -1693,6 +2328,26 @@ const membrane = {
   reloadArgPolicy() {
     loadArgPolicy()
     return membrane.argPolicyState()
+  },
+  // 刀 D fine-grained 字段级 hook：现状快照（测试/报告取证用）。
+  fineState() {
+    const domains = {}
+    for (const [name, d] of fineHooks.domains) domains[name] = { enabled: d.enabled, defaultAction: d.defaultAction, rules: d.rules.length }
+    return {
+      active: fineHooks.active,
+      dir: HOOKS_DIR,
+      audit: FINE_AUDIT_PATH,
+      depth: fineHooks.depth,
+      truncateMax: fineHooks.truncateMax,
+      redactText: fineHooks.redactText,
+      domains,
+      loadedAt: fineHooks.loadedAt,
+      error: fineHooks.error,
+    }
+  },
+  reloadFine() {
+    loadFineHooks()
+    return membrane.fineState()
   },
 }
 
@@ -1818,6 +2473,7 @@ applyPolicy(readPolicyFile(), 'startup')
 applySessionTiers(readSessionTiersFile(), 'startup')
 loadGenericIndex()
 loadArgPolicy()
+loadFineHooks()
 if (GENERIC_ENABLED && GENERIC_STATS_PATH !== null) {
   // Snapshot on normal exit; long-lived servers also snapshot periodically in call().
   process.on('exit', writeGenericStats)
@@ -1859,6 +2515,15 @@ function scheduleArgPolicyReload() {
   }, 60)
 }
 
+let fineReloadTimer = null
+function scheduleFineReload() {
+  if (fineReloadTimer) return
+  fineReloadTimer = setTimeout(() => {
+    fineReloadTimer = null
+    loadFineHooks()
+  }, 60)
+}
+
 try {
   const watcher = watch(HOOK_DIR, (event, filename) => {
     if (filename === 'policy.json' || filename === 'profile.json' || filename === null) scheduleReload()
@@ -1870,6 +2535,16 @@ try {
   watcher.unref()
 } catch (error) {
   diag(`fs.watch failed; hot reload disabled: ${error && error.message}`)
+}
+
+// control/hooks/ 子目录热加载（fine-grained 字段级 hook 配置）。
+try {
+  const hooksWatcher = watch(HOOKS_DIR, (event, filename) => {
+    if (filename === null || (typeof filename === 'string' && filename.endsWith('.json'))) scheduleFineReload()
+  })
+  hooksWatcher.unref()
+} catch (error) {
+  diag(`fs.watch(${HOOKS_DIR}) failed; fine-hook hot reload disabled: ${error && error.message}`)
 }
 
 // MEMBRANE_SESSION_TIERS 指到其它目录时，再挂一个 watcher（默认位置已在上面覆盖）。

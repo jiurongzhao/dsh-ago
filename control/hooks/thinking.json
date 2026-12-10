@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "domain": "thinking",
+  "enabled": true,
+  "defaultAction": "allow",
+  "options": { "depth": 8, "truncateMax": 400, "redactText": "[REDACTED]" },
+  "rules": [
+    { "id": "ex-set-model", "enabled": false, "target": "request",
+      "match": { "field": "model", "op": "eq", "value": "deepseek-chat" },
+      "action": "set", "field": "model", "value": "deepseek-reasoner" },
+    { "id": "ex-cap-max-tokens", "enabled": false, "target": "request",
+      "match": { "field": "maxTokens", "op": "gt", "value": 8192 },
+      "action": "set", "field": "maxTokens", "value": 8192 },
+    { "id": "ex-force-effort", "enabled": false, "target": "request",
+      "match": { "field": "reasoningEffort", "op": "eq", "value": "max" },
+      "action": "set", "field": "reasoningEffort", "value": "high" },
+    { "id": "ex-rewrite-secret", "enabled": false, "target": "request",
+      "match": { "field": "messages[*].content[*].text", "op": "regex", "value": "SECRET_\\d+" },
+      "action": "rewrite", "field": "messages[*].content[*].text", "pattern": "SECRET_\\d+", "value": "REDACTED" },
+    { "id": "ex-redact-api-key", "enabled": false, "target": "request",
+      "match": { "field": "messages[*].content[*].text", "op": "regex", "value": "api[_-]?key" },
+      "action": "redact", "field": "messages[*].content[*].text", "pattern": "api[_-]?key" },
+    { "id": "ex-drop-tool-messages", "enabled": false, "target": "request",
+      "match": { "field": "messages[*]", "subfield": "role", "op": "eq", "value": "tool" },
+      "action": "deny" }
+  ]
+}

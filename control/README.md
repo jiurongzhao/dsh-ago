@@ -36,7 +36,32 @@
 | `atoms.json` | 刀 B 原子注册表 |
 | `pm-shim.mjs` | pro/deep 的 PM 垫片 |
 | `seccomp-shim.mjs` | deep 档第二个 `--import`：早期装 seccomp denylist（fail-open） |
+| `flock-shim.mjs` + `flock-loader.mjs` + `flock-hooks.mjs` | Android 上把 `@deepseek-ai/node-addon-system/flock` 短接成 no-op（`registerHooks()`，**非** `register()`），解除会话写租约阻断；loader 是第一个 `--import`，容器/linux 透传官方 addon |
 | `sandbox-exec.sh` | per-session 沙箱执行器（`/system/bin/sh`；deep/pro 的 bash/exec 命令改写经过它） |
+| `operator-runtime.mjs` | 算子 IR 调度器（`loadRegistry` / `createRuntime` / `call` / `run(plan)`；预算/循环/调用树）。**43 测试** |
+| `aios-kernel.mjs` | AIOS 最小内核（Scheduler + Context/Memory/Storage/Tool Managers + `sys.*`），复用 operator-runtime。**33 测试** |
+
+## 1b. 算子 / AIOS / hooks 配置索引（v0.1.6 新增）
+
+| 路径 | 说明 |
+|---|---|
+| `operators/registry.json` | 算子唯一 manifest：29 域 / 89 条目（L0 59 / L1 30）；10 字段/条目；`knownCycles` 1 条已知环 |
+| `operators/handlers/index.mjs` | 汇总 L0 handler（tool-bash / memory / context-assemble / retrieval-web / verification-check） |
+| `operators/handlers/managers.mjs` | L1 元算子（manager.context/memory/storage/tool） |
+| `operators/handlers/{memory,context-assemble,retrieval-web,verification-check,tool-bash}.mjs` | 各 L0 算子实现 |
+| `operators/{meta.plan,orchestrator.loop,tool.bash}` | 3 个 shell 参考脚本（handler 的 shell 参考，非运行时加载） |
+| `operators/operator-test.mjs` | registry 静态校验测试（`node control/operators/operator-test.mjs`） |
+| `operator-runtime.test.mjs` | 调度器测试（43 passed）；`aios-kernel.test.mjs` 内核测试（33 passed） |
+| `operator-trace.jsonl` | 调用树审计（运行时重写；`MEMBRANE_*` 可改路径） |
+| `hooks/thinking.json` | thinking 域（LLM 请求字段：`stream(options)` 的 request） |
+| `hooks/system.json` | system 域（`SystemPrompt.assemble` 的 sections + systemUpdates） |
+| `hooks/memory.json` | memory 域（`Session.append` / `SessionStore.prepare` 事件 data） |
+| `hooks/tools.json` | tools 域（`executeToolBatch` 的 call/result 字段） |
+| `hooks/retrieval.json` | retrieval 域（web/fetch/search/MCP 的 url/host） |
+| `hooks-audit.jsonl` | 字段级 hook 运行时审计（调用树 JSONL） |
+
+> 字段级 hook 的规则 schema / 两式规则 / 各域动作 / fail-open 语义见 `hooks-report.md`；
+> 算子 IR schema / 调度语义 / 预算见 `operator-report.md`；AIOS 内核接口见 `aios-report.md`。
 
 ## 2. 审计文件（全部 append-only）
 

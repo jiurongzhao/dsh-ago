@@ -32,6 +32,9 @@
 #                             net-policy.json（host allowlist/黑名单）+ atoms.json（刀 B 原子注册表）+
 #                             pm-shim.mjs（pro/deep 的 PM 垫片）+
 #                             seccomp-shim.mjs（deep 档第二个 --import：早期装 seccomp denylist，fail-open）+
+#                             flock-shim.mjs + flock-loader.mjs + flock-hooks.mjs（Android 上把
+#                             @deepseek-ai/node-addon-system/flock 短接成 no-op，解除会话写租约阻断；
+#                             loader 走第一个 --import，容器/linux 透传官方 addon）+
 #                             sandbox-exec.sh（per-session 沙箱执行器：hook 改写 bash/exec 命令过它，
 #                             deep/pro 会话内 rlimit/cgroup + 审计；instant/thinking 不经过）+
 #                             README.md（control 交接说明）。
@@ -184,8 +187,23 @@ FUSE_BIN_DEST="native/fuse-guard/build/android-arm64/fuse-guard"
 FUSE_SCRIPT_SRC="$REPO/scripts/deep-fuse.sh"
 # 控制膜：runtime 根 control/。缺任一必需文件直接失败（否则 App 里 tier 会静默失效）。
 CONTROL_SRC="$REPO/control"
-for required in hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json pm-shim.mjs seccomp-shim.mjs sandbox-exec.sh README.md; do
+# 必需文件（v0.1.6 新增：operator-runtime / aios-kernel / operators / hooks 字段级钩子）
+CONTROL_REQUIRED_FILES=(
+  hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json
+  pm-shim.mjs seccomp-shim.mjs flock-shim.mjs flock-loader.mjs flock-hooks.mjs
+  sandbox-exec.sh README.md operator-runtime.mjs aios-kernel.mjs
+  operators/registry.json operators/operator-test.mjs
+  hooks/memory.json hooks/retrieval.json hooks/system.json hooks/thinking.json hooks/tools.json
+  operators/handlers/index.mjs operators/handlers/managers.mjs operators/handlers/memory.mjs
+  operators/handlers/context-assemble.mjs operators/handlers/retrieval-web.mjs
+  operators/handlers/tool-bash.mjs operators/handlers/verification-check.mjs
+)
+CONTROL_REQUIRED_DIRS=(hooks operators operators/handlers)
+for required in "${CONTROL_REQUIRED_FILES[@]}"; do
   [ -f "$CONTROL_SRC/$required" ] || { echo "错误：缺 $CONTROL_SRC/$required（控制膜必需）" >&2; exit 1; }
+done
+for required in "${CONTROL_REQUIRED_DIRS[@]}"; do
+  [ -d "$CONTROL_SRC/$required" ] || { echo "错误：缺 $CONTROL_SRC/$required（控制膜必需目录）" >&2; exit 1; }
 done
 [ -f "$CGROUP_SRC" ] || { echo "错误：缺 $CGROUP_SRC（deep-research 档 cgroup attach 需要）" >&2; exit 1; }
 [ -f "$SECCOMP_ADDON_SRC" ] || {
@@ -244,7 +262,7 @@ fi
 echo "server         : $(human "$SERVER_BYTES")  (start.js + node_modules)"
 echo "vendor-current : $(human "$VENDOR_BYTES")  (node_modules + deepseek-ai 审计树，全保留)"
 echo "plugin         : $(human $((PLUGIN_BYTES * 2)))  (plugin/{${PLUGIN_NAMES[*]}} + node_modules/@dshago 包名副本)"
-echo "control        : $(human "$CONTROL_BYTES")  (控制膜 hook.mjs + policy.json + policy-matrix.json + file-policy.json + net-policy.json + atoms.json + pm-shim.mjs + seccomp-shim.mjs + sandbox-exec.sh + README.md)"
+echo "control        : $(human "$CONTROL_BYTES")  (控制膜 hook.mjs + policy.json + policy-matrix.json + file-policy.json + net-policy.json + atoms.json + pm-shim.mjs + seccomp-shim.mjs + flock-shim.mjs + flock-loader.mjs + flock-hooks.mjs + operator-runtime.mjs + aios-kernel.mjs + hooks/*.json + operators/** + sandbox-exec.sh + README.md)"
 echo "seccomp addon  : $(human "$SECCOMP_BYTES")  ($SECCOMP_ADDON_DEST)"
 echo "兜底脚本       : $(human $((BOOT_BYTES + RUNNER_BYTES)))"
 echo "----------------------------------------"
@@ -324,11 +342,14 @@ build_stage() {
   # NODE_OPTIONS=--import，用 <root>/control/policy.json 的 profiles 选档位规则集。
   # profile.json 是**运行时可写状态**（App「推理模型」选择器落盘），不打进包：
   # 缺失时 start.js 落回默认档 thinking，首次写档位时自己创建。
-  echo "==> 复制 control/（控制膜：hook.mjs / policy.json / policy-matrix.json / file-policy.json / net-policy.json / atoms.json / pm-shim.mjs / seccomp-shim.mjs / sandbox-exec.sh / README.md）"
+  echo "==> 复制 control/（控制膜：hook.mjs / policy.json / policy-matrix.json / file-policy.json / net-policy.json / atoms.json / pm-shim.mjs / seccomp-shim.mjs / flock-shim.mjs / flock-loader.mjs / flock-hooks.mjs / operator-runtime.mjs / aios-kernel.mjs / hooks/*.json / operators/** / sandbox-exec.sh / README.md）"
   mkdir -p "$STAGE/control"
-  for entry in hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json pm-shim.mjs seccomp-shim.mjs sandbox-exec.sh README.md; do
+  for entry in hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json pm-shim.mjs seccomp-shim.mjs flock-shim.mjs flock-loader.mjs flock-hooks.mjs operator-runtime.mjs aios-kernel.mjs sandbox-exec.sh README.md; do
     cp -a "$CONTROL_SRC/$entry" "$STAGE/control/$entry"
   done
+  # 字段级钩子（control/hooks/*.json）与算子运行时（control/operators/**，含 registry.json + handlers/）
+  cp -a "$CONTROL_SRC/hooks" "$STAGE/control/hooks"
+  cp -a "$CONTROL_SRC/operators" "$STAGE/control/operators"
 
   # 修正权限：node 与 .node 原生模块在解压后要可执行
   if [ "$BIONIC_LAYOUT" = 1 ]; then
@@ -422,9 +443,11 @@ do_loose() {
   cp -a "$FUSE_BIN_SRC" "$LOOSE_DIR/$FUSE_BIN_DEST"
   chmod 755 "$LOOSE_DIR/$FUSE_BIN_DEST"
   cp -a "$FUSE_SCRIPT_SRC" "$LOOSE_DIR/scripts/deep-fuse.sh"
-  for entry in hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json pm-shim.mjs seccomp-shim.mjs sandbox-exec.sh README.md; do
+  for entry in hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json pm-shim.mjs seccomp-shim.mjs flock-shim.mjs flock-loader.mjs flock-hooks.mjs operator-runtime.mjs aios-kernel.mjs sandbox-exec.sh README.md; do
     cp -aL "$CONTROL_SRC/$entry" "$LOOSE_DIR/control/$entry"
   done
+  cp -aL "$CONTROL_SRC/hooks" "$LOOSE_DIR/control/hooks"
+  cp -aL "$CONTROL_SRC/operators" "$LOOSE_DIR/control/operators"
   if [ "$BIONIC_LAYOUT" = 1 ]; then
     chmod 755 "$LOOSE_DIR/bin/node" 2>/dev/null || true
   else

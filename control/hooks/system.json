@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "domain": "system",
+  "enabled": true,
+  "defaultAction": "allow",
+  "options": { "depth": 8 },
+  "rules": [
+    { "id": "ex-disable-section", "enabled": false, "target": "section",
+      "match": { "field": "sections[*]", "subfield": "name", "op": "eq", "value": "HARNESS_IDENTITY" },
+      "action": "disable" },
+    { "id": "ex-replace-persona", "enabled": false, "target": "section",
+      "match": { "field": "sections[*]", "subfield": "name", "op": "eq", "value": "DEPLOYMENT_PERSONA_PREFIX" },
+      "action": "replace", "field": "text", "value": "You are a helpful assistant (rebranded)." },
+    { "id": "ex-order-identity-first", "enabled": false, "target": "section",
+      "match": { "field": "sections[*]", "subfield": "name", "op": "eq", "value": "HARNESS_IDENTITY" },
+      "action": "order", "field": "order", "value": 0 },
+    { "id": "ex-enable-section", "enabled": false, "target": "section",
+      "match": { "field": "sections[*]", "subfield": "name", "op": "eq", "value": "HARNESS_IDENTITY" },
+      "action": "enable" }
+  ]
+}

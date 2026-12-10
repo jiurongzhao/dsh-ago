@@ -486,6 +486,9 @@ function resolveRuntimeRoot(controlDir) {
 const CONTROL_DIR = resolveControlDir();
 const CONTROL_HOOK = CONTROL_DIR === null ? null : path.join(CONTROL_DIR, 'hook.mjs');
 const CONTROL_PM_SHIM = CONTROL_DIR === null ? null : path.join(CONTROL_DIR, 'pm-shim.mjs');
+// flock 重定向入口：Android 上把 @deepseek-ai/node-addon-system/flock 短接到
+// control/flock-shim.mjs（见 flock-loader.mjs / flock-hooks.mjs），解除 Android 会话写租约阻断。
+const CONTROL_FLOCK_LOADER = CONTROL_DIR === null ? null : path.join(CONTROL_DIR, 'flock-loader.mjs');
 const RUNTIME_ROOT = resolveRuntimeRoot(CONTROL_DIR);
 const DSH_HOME_DIR = process.env.DSH_HOME || path.join(RUNTIME_ROOT, '.dsh');
 const MEMBRANE_TIER = readModeProfile().tier;
@@ -544,6 +547,22 @@ function probeDirChain(base) {
   return out;
 }
 
+/**
+ * 从 base 一路向上到根的祖先链。realpath / git 探测（dsh-workspace-changes、dsh-skill-filesystem
+ * 的 findProjectRoot 会逐级向上 `access(.git)`/`realpath`）在 PM 下需要每一级目录都可读，否则
+ * 建会话报 `cannot resolve ".../files/.git": --allow-fs-read`。读白名单把工作区祖先链补全。
+ */
+function ancestorChain(base) {
+  const out = [];
+  let cur = path.resolve(base);
+  for (;;) {
+    out.push(cur);
+    if (cur === path.sep) break;
+    cur = path.dirname(cur);
+  }
+  return out;
+}
+
 /** pro/deep 档的子进程 PM 白名单：读覆盖 runtime/DSH_HOME/workspace/node，写只给状态与临时。 */
 function buildPmAllowlist() {
   const tmp = process.env.TMPDIR && process.env.TMPDIR !== '' ? process.env.TMPDIR : '/tmp';
@@ -553,7 +572,7 @@ function buildPmAllowlist() {
 
   const readSeed = [
     RUNTIME_ROOT, CONTROL_DIR, DSH_HOME_DIR, path.join(DSH_HOME_DIR, 'workspace'),
-    nodePrefix, nodeDir, tmp, '/tmp', '/proc',
+    nodePrefix, nodeDir, tmp, '/tmp', '/data/local/tmp', '/proc',
   ];
   // per-session 档位表由 hook 读取；DSHAGO_SESSION_TIERS_FILE 指到 control/ 之外时也要放行读。
   readSeed.push(path.dirname(sessionTiersFile()));
@@ -561,13 +580,24 @@ function buildPmAllowlist() {
   if (process.env.NODE_EXTRA_CA_CERTS) readSeed.push(path.dirname(process.env.NODE_EXTRA_CA_CERTS));
   readSeed.push('/etc/ssl/certs', '/system/etc/security/cacerts', '/etc/hosts', '/etc/resolv.conf');
   if (process.env.DSH_STATE) readSeed.push(process.env.DSH_STATE);
+  // 工作区祖先链（realpath / git 探测逐级向上读）：RUNTIME_ROOT 与 nodePrefix 各自的
+  // 拼写（/data/user/0/… 与 /data/data/…）都要覆盖到根，否则 .git 探测被 PM 拒。
+  readSeed.push(...ancestorChain(RUNTIME_ROOT), ...ancestorChain(nodePrefix));
   // 逃生舱：PM 按 realpath 判定，runtime 根里的符号链接（vendor-current → 别的目录、
   // 外挂 plugin 目录）指向根外时会被拒。DSHAGO_PM_ALLOW_READ/_WRITE 用逗号或冒号
   // 分隔补充白名单条目，供这类部署显式放行（默认空 = 行为不变）。
   const extra = (value) => String(value ?? '').split(/[,:]/).map((piece) => piece.trim()).filter(Boolean);
   readSeed.push(...extra(process.env.DSHAGO_PM_ALLOW_READ));
 
-  const writeSeed = [DSH_HOME_DIR, path.join(DSH_HOME_DIR, 'workspace'), tmp, '/tmp'];
+  // 写白名单：DSH_HOME/workspace + 运行时根与 node bin（Node PM 的「project directory」就落在
+  // <runtime>/bin，缺它建会话报 `failed to ensure project directory ".../runtime/bin"`）+
+  // 临时目录（TMPDIR、/tmp、真机 /data/local/tmp、runtime/tmp）。
+  const writeSeed = [
+    DSH_HOME_DIR, path.join(DSH_HOME_DIR, 'workspace'),
+    RUNTIME_ROOT, path.join(RUNTIME_ROOT, 'tmp'),
+    nodeDir, nodePrefix,
+    tmp, '/tmp', '/data/local/tmp',
+  ];
   if (home !== null) writeSeed.push(path.join(home, '.cache'), path.join(home, '.npm'));
   if (process.env.DSH_STATE) writeSeed.push(process.env.DSH_STATE);
   writeSeed.push(...extra(process.env.DSHAGO_PM_ALLOW_WRITE));
@@ -911,10 +941,53 @@ function resolveSeccompShim() {
   return null;
 }
 
+/**
+ * Android 真机无 bash（只有 /system/bin/sh）。dsh 的 bash 工具（dsh-tool-bash → bash-local）
+ * 以 `spawn bash -c <cmd>` 沿 PATH 解析可执行文件；真机 PATH 里没有 bash → 报 EACCES/ENOENT。
+ * 在 node 同目录 <runtime>/bin 放一个 bash 包装脚本（#!/system/bin/sh → exec /system/bin/sh "$@"），
+ * 并让 buildDshEnv 把该目录前置到 dsh 子进程 PATH，bash 工具即命中 shim、落到 mksh 执行。
+ * 只在 Android 生效（容器/Linux 有真 bash，绝不能覆盖）。返回 shim 所在目录；非 Android 返回 null。
+ */
+function ensureBashShim() {
+  if (process.platform !== 'android') return null;
+  const binDir = path.dirname(process.execPath);
+  const shim = path.join(binDir, 'bash');
+  const content = '#!/system/bin/sh\nexec /system/bin/sh "$@"\n';
+  try {
+    let current = null;
+    try { current = fs.readFileSync(shim, 'utf8'); } catch { /* 不存在：下面写新的 */ }
+    if (current !== content) {
+      fs.writeFileSync(shim, content, { mode: 0o755 });
+      console.log(`[start] bash shim=on (${shim} → /system/bin/sh)`);
+    }
+  } catch (error) {
+    console.warn(`[start] bash shim 写入失败（${error.message}），bash 工具可能仍 EACCES`);
+    return null;
+  }
+  // 补一次可执行位；shim 已存在且权限不可改（如首次由 root 预置）时忽略，不因此丢弃 PATH 前置。
+  try { fs.chmodSync(shim, 0o755); } catch { /* 忽略 */ }
+  return binDir;
+}
+
 /** 组装 dsh 子进程的环境：控制膜 --import、档位、PM flags（pro/deep）。 */
 function buildDshEnv(plan) {
   const env = { ...process.env };
   const tokens = [];
+
+  // Android 真机：把 <runtime>/bin 前置到 PATH，让 bash 工具的 `spawn bash -c` 命中上面的 shim。
+  const bashShimDir = ensureBashShim();
+  if (bashShimDir !== null) {
+    env.PATH = `${bashShimDir}${path.delimiter}${env.PATH ?? ''}`;
+  }
+
+  // flock 重定向**最早**装（所有档位）：必须在任何业务模块 import flock 之前把
+  // registerHooks() 的 resolve 钩子挂进解析链（同步 hooks，与 hook.mjs/pm-shim.mjs 同链）。
+  // flock-loader 自身是同步的（registerHooks + 打日志），不触发 libuv 线程池，所以不影响
+  // 紧随其后的 seccomp「最早装」的线程覆盖语义。
+  // Android 才真正生效；容器/linux 上 loader 只打 [flock] shim=off 并透传官方 addon。
+  if (CONTROL_FLOCK_LOADER !== null && fs.existsSync(CONTROL_FLOCK_LOADER)) {
+    tokens.push(optionToken('--import', CONTROL_FLOCK_LOADER));
+  }
 
   // deep 档：seccomp denylist 必须**最早**装（seccomp 是 per-thread 的，晚于某线程创建的过滤器
   // 不覆盖那个线程）。实测（control/deep-gaps-report.md §2.3）：把 seccomp --import 排在
@@ -1354,6 +1427,13 @@ console.log(`[start] 控制膜：tier=${MEMBRANE_TIER} profile=${TIER_PLAN.profi
   ` fuse=${TIER_PLAN.fuse ? (FUSE.on ? `on(${FUSE.policy.mount})` : `skip(${FUSE.reason})`) : 'off'}`);
 console.log(`[start] 膜文件：hook=${CONTROL_HOOK ?? '(未找到 control/hook.mjs，跳过)'} audit=${MEMBRANE_ENV.MEMBRANE_LOG ?? path.join(CONTROL_DIR ?? '', 'audit.jsonl')}`);
 console.log(`[start] 会话档位表（per-session 策略层）：${sessionTiersFile()}（GET/POST/DELETE /__dshago/tier）`);
+// flock 重定向：Android 上 shim=on（@deepseek-ai/node-addon-system/flock → control/flock-shim.mjs，
+// 解除会话写租约阻断）；容器/linux 上 shim=off（透传官方 addon）。loader 缺失时注明。
+{
+  const flockInjected = CONTROL_FLOCK_LOADER !== null && fs.existsSync(CONTROL_FLOCK_LOADER);
+  console.log(`[flock] shim=${process.platform === 'android' ? 'on' : 'off'}` +
+    `${flockInjected ? '' : ' (缺 control/flock-loader.mjs)'} (platform=${process.platform})`);
+}
 
 const dshArgs = [path.join(DSH_VENDOR, 'lib', 'bin.js'), '--profile', 'web'];
 for (const patch of pluginPatchFiles()) {

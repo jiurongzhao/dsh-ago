@@ -201,3 +201,83 @@ hook 只包**执行面**，不改模型请求（代码路径证据）：
 就无法产生四档 token/耗时、effort 表。现场证据、计划方法与**重跑前置条件**见
 `control/benchmark-report.md`（§4：① 登录官方账号/配 API Key ② 确认 `GET /__dshago/mode` 档位
 ③ 重派任务，报告可覆盖）。重跑前 token 平价仅有上文 §9.1 的静态结论，无实测数据。
+
+> **v0.1.6 已补测**：设备登录后（账号 `190******43`、模型 `DeepSeek-V4.1-Flash`）四档与
+> effort 三档**全部真正完成**，基准表见 §10.2（§9.2 的 BLOCKED 就此解除）。
+
+## 10. v0.1.6：底层修复 + 字段级 hook + operator runtime + AIOS 最小内核（2026-12-10）
+
+### 10.1 三项底层修复（真机验证）
+
+1. **flock 短接**：Android（bionic node，`platform==='android'`）上官方
+   `@deepseek-ai/node-addon-system/flock` 抛 `ERR_FLOCK_UNSUPPORTED_PLATFORM`，
+   导致**每一次会话落盘前失败**。新增三件套 `control/flock-shim.mjs`（`tryLockExclusive` no-op，
+   单进程与官方 browser-worker 桩一致）+ `flock-hooks.mjs`（`registerHooks()` 短接，**非**
+   `register()`——后者另起异步链会把 `pm-shim.mjs` 的 existsSync 降级挤出链外，pro 档 fatal）
+   + `flock-loader.mjs`（start.js 作为**第一个** `--import` 注入，日志 `[flock] shim=on`）。
+   零 vendor/app 改动。详见 `control/flock-fix-report.md`。
+2. **bash 工具 EACCES**：真机无 bash（仅 `/system/bin/sh` mksh），`dsh-tool-bash` 固定
+   `spawn bash -c` 沿 PATH 找 bash → 全落空 EACCES。修复 = `<runtime>/bin/bash` shim
+   （`#!/system/bin/sh` + `exec /system/bin/sh "$@"`）+ PATH 前置（`server/start.js` 自愈式生成，
+   仅 Android）。四档+三档 effort 共 7 次 P1 全部真实执行、写读 `ok`。详见 `control/bash-fix-report.md`。
+3. **PM 白名单缺口**：`buildPmAllowlist()` 写白名单补齐 `nodeDir`（`<runtime>/bin`）、
+   `<runtime>/tmp`、`/data/local/tmp` 等；读白名单新增 `ancestorChain(RUNTIME_ROOT/nodePrefix)`
+   （工作区祖先链到 `/`）——pro/deep 建会话不再报 `ensure project directory` / `cannot resolve .git`。
+   白名单档位 `读 31/写 8` → `读 40/写 11`。
+
+### 10.2 四档 / Effort 真实基准（设备登录后首次测通，effort=High 恒定隔离膜效应）
+
+任务：`用 bash 创建 /tmp/bench.txt 写入 ok 并读回，报告内容`（`/tmp` 为 root:0700 → 模型改落
+`$TMPDIR`/`su` 完成写读，正文字节级核对）。**0 EACCES、0 UNSUPPORTED_CONTENT、0 pm/flock 错误**。
+
+| 档位 | wall | 步数 | token(总) | tok/s | 结果 |
+|---|---|---|---|---|---|
+| instant | 15.3s | 5 | 56.2K（1.16K in / 1.53K out） | 230 | **完成** |
+| thinking | 17.8s | 6 | 69.7K（1.63K in / 1.53K out） | 259 | **完成** |
+| pro | 20.3s | 5 | 57.7K（1.44K in / 1.50K out） | 245 | **完成**（PM on 无 fs/child 拦截） |
+| deep-research | 17.8s | 6 | 70.2K（1.73K in / 1.50K out） | 248 | **完成**（ptrace/seccomp/cgroup 无阻塞） |
+
+| effort（thinking 档） | wall | 步数 | token(总) | tok/s | 结果 |
+|---|---|---|---|---|---|
+| Low | 20.4s | 7 | 83.3K（1.87K in / 1.66K out） | 251 | **完成** |
+| High | 17.8s | 5 | 57.3K（1.31K in / 1.51K out） | 247 | **完成** |
+| Max | 25.5s | 7 | 85.6K（1.99K in / 2.30K out） | 233 | **完成**（经 `su` 写 `/tmp` + `$TMPDIR` 对照） |
+
+- **token 平价坐实**：膜不注入 token；trivial 各档 ~10.3K，P1 差异来自模型对 `/tmp` 权限的
+  重试/诊断步数，非膜本身（`control/benchmark-report.md` §6）。
+- **速度损耗可忽略**：deep 档（cgroup/rlimit/seccomp/ptrace）与 thinking/pro 无实质差异
+  （17.8s vs 15~20s），ptrace 主管未见额外阻塞。
+
+### 10.3 字段级 hook（刀 D，`control/hooks/*.json`）
+
+`control/hook.mjs` 新增刀 D 引擎：字段路径（点分 / `[*]` / 数字下标）、叶值动作
+（`set/rewrite/redact/truncate/replace/order`）+ 元素动作（`deny/disable/enable/allow`），
+五个域 `thinking/system/memory/tools/retrieval` 均以 `invokeSandboxed` 与既有刀 C arg-policy、
+沙箱改写在同一分派点协同（互不遮蔽）。随包例规全部 `"enabled": false`（默认 open、零改动）；
+fail-open 原则（缺文件/坏 JSON/深度预算耗尽 → 纯 pass-through + 审计）。15 项验收 PASS，
+冒烟实例 `fine-hooks: off (no active rules; pure pass-through)`。详见 `control/hooks-report.md`。
+
+### 10.4 operator runtime（`control/operator-runtime.mjs`）
+
+算子 IR 调度器：`loadRegistry` / `createRuntime` / `call` / `run(plan)` / `stats`。
+L1 返回 `{op|plan|patch}` 递归、`{result}` 终态；预算（maxDepth/maxCalls/tokens）、
+循环检测（同 op + 同 input hash → `LOOP_DETECTED`，命中 `knownCycles` 记 `cycle.known`）、
+调用树 JSONL（`control/operator-trace.jsonl`）。registry 29 域 / 89 条目（L0 59 / L1 30），
+接线 3 handler（`tool.bash` / `orchestrator.loop` / `meta.plan`）。测试
+`node control/operator-runtime.test.mjs` → **43 passed, 0 failed**。详见 `control/operator-report.md`。
+
+### 10.5 AIOS 最小内核（`control/aios-kernel.mjs` + `control/operators/handlers/*`）
+
+在 operator-runtime 之上实现 AIOS 论文最小内核：Scheduler（FIFO/优先级/协作式抢占/取消 +
+并发上限）+ Context/Memory/Storage/Tool Managers（L1）+ `sys.*` 系统调用（全部经 rt.call 的
+预算/循环/调用树）。新增 synthetic 算子后 registry **97 条目（L0 63 / L1 34 / 31 域）**。
+测试 `node control/aios-kernel.test.mjs` → **33 passed, 0 failed**（retrieval.web 用 `data:`
+URL 离线确定，不触网）。详见 `control/aios-report.md`。
+
+### 10.6 打包与交付
+
+`scripts/pack-runtime.sh` 必需清单与复制清单补齐 `control/hooks/*.json`、
+`control/operators/**`（registry.json + handlers/）、`control/operator-runtime.mjs`、
+`control/aios-kernel.mjs`、`control/flock-{shim,loader,hooks}.mjs`、`control/README.md`；
+`--check` 与源目录一致性 **0 缺失 / 0 多余**。运行时 zstd -9 产物 `app/src/main/assets/runtime.tar.zst`。
+新增 `docs/REFERENCES.md`（借鉴点/差异对照），`control/README.md` 补算子/AIOS/hooks 配置索引。

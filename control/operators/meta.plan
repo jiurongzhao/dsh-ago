@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# meta.plan — L1 示例实现（shell 参考版）。
+# 语义：生成 plan（{plan:[{op,input},...]}）供调度器递归调度。
+# 与 runtime 内置 handler `control/operator-runtime.mjs#meta.plan` 等价。
+#
+# 输入（stdin 或 $1，JSON）：
+#   {"goal":"demo","steps":[{"op":"orchestrator.loop","input":{"maxIters":2}}]}
+# 输出（stdout，JSON）：
+#   {"plan":[{"op":"orchestrator.loop","input":{...}}]}
+set -u
+raw="${1:-}"
+if [ -z "$raw" ]; then raw="$(cat)"; fi
+
+printf '%s' "$raw" | node -e '
+let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+  let j={};try{j=JSON.parse(s||"{}")}catch(e){}
+  const goal=j.goal??"unnamed";
+  const steps=(j.steps&&j.steps.length)?j.steps:[{op:"orchestrator.loop",input:{goal,maxIters:2}}];
+  process.stdout.write(JSON.stringify({plan:steps.map(x=>({op:x.op,input:x.input})),why:"plan for "+goal}))
+})'

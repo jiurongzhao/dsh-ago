@@ -1,0 +1,3127 @@
+{
+  "schema": 1,
+  "kind": "dsh-ago/operator-registry",
+  "generatedAt": "2026-12-10T06:34:58.283Z",
+  "manifestMode": "static",
+  "note": "28 域算子 manifest 写死（无运行时自发现）。域数按任务枚举为 29（28 核心 + 1 可选的 self-extension）；计数说明见 countingNotes。",
+  "countingNotes": [
+    "任务标题写 28 域，但任务描述枚举了 29 个域名：input/attention/observation/working-memory/episodic-memory/semantic-memory/procedural-memory/skill/goal/planning/reasoning/reflection/verification/action-tool/context/retrieval/learning/social/self-model/governance/motivation/world-model/temporal/resource/uncertainty/creativity/orchestrator/meta/self-extension。",
+    "本 registry 采用 29 域 = 28 核心域 + 1 可选扩展域（self-extension，optional:true）。",
+    "若把 memory 四子域（working/episodic/semantic/procedural）合并为一个 memory 域，则为 26 域；若再把 self-extension 视为可选，则核心 26 域。两种口径都记录在此以免歧义。"
+  ],
+  "levels": {
+    "L0": "原子算子：单步/确定性执行；impl 直接执行，未实现时返回 NOT_IMPLEMENTED。",
+    "L1": "元算子（meta）：返回 {op|plan|patch} 由调度器递归调用；受 budget.maxDepth/maxCalls/tokens 约束，调度器负责循环检测与取消。"
+  },
+  "wildcards": {
+    "semantics": "canCall 元素 = 已注册 opId（精确引用）或通配；`*` = 全部 opId；`<prefix>.*` = 任何 id 以 `<prefix>.` 开头的 opId（前缀匹配，不是域名匹配）。",
+    "used": [
+      "attention.*",
+      "tool.*"
+    ],
+    "danglingPolicy": "禁止：通配必须至少匹配 1 个已注册 opId，精确引用必须存在。"
+  },
+  "budgetDefaults": {
+    "L0": {
+      "maxDepth": 1,
+      "maxCalls": 1,
+      "tokens": "不适用（L0 不递归调用）"
+    },
+    "L1": {
+      "maxDepth": 4,
+      "maxCalls": 24,
+      "tokens": 2048
+    },
+    "tokensOptional": true
+  },
+  "implContract": {
+    "module": "control/operator-runtime.mjs",
+    "format": "<module>#<opId>",
+    "statusMeaning": "status:stub = manifest 已声明但 handler 未实现；调度器遇到 stub handler 返回 NOT_IMPLEMENTED（不是崩溃）。",
+    "wiredExamples": [
+      "tool.bash",
+      "orchestrator.loop",
+      "meta.plan"
+    ]
+  },
+  "knownCycles": [
+    {
+      "path": [
+        "planning.schedule",
+        "temporal.schedule",
+        "planning.schedule"
+      ],
+      "intentional": true,
+      "reason": "排程需要查时间线，时间线排程需要查任务表：真实系统里的一对互指依赖。保留它作为调度器循环检测的声明级 fixture。",
+      "schedulerContract": "调度器必须在同一调用链重复进入同一 opId 时以 LOOP_DETECTED 终止（或由 maxDepth/maxCalls 预算先触发），不得无限递归。除这一条外，canCall 图无环（校验脚本实测 cycle edges = 1，且路径等于本条）。"
+    }
+  ],
+  "counts": {
+    "domains": 29,
+    "requiredDomains": 28,
+    "optionalDomains": 1,
+    "entries": 89,
+    "l0": 59,
+    "l1": 30,
+    "withTokens": 29
+  },
+  "domains": [
+    {
+      "id": "input",
+      "title": "输入域",
+      "summary": "外部世界进入系统的入口：摄取、归一、路由到下游算子",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "input.ingest",
+        "input.normalize",
+        "input.router"
+      ]
+    },
+    {
+      "id": "attention",
+      "title": "注意力域",
+      "summary": "在有限预算下选择要看什么",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "attention.focus",
+        "attention.salience",
+        "attention.budget"
+      ]
+    },
+    {
+      "id": "observation",
+      "title": "观察域",
+      "summary": "把注意到的对象变成可记录、可比较的证据",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "observation.observe",
+        "observation.diff",
+        "observation.summarize"
+      ]
+    },
+    {
+      "id": "working-memory",
+      "title": "工作记忆域",
+      "summary": "当前上下文的短期槽位与压缩",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "working-memory.push",
+        "working-memory.recall",
+        "working-memory.compact"
+      ]
+    },
+    {
+      "id": "episodic-memory",
+      "title": "情景记忆域",
+      "summary": "按会话/时间轴记录与回放发生过的事",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "episodic-memory.append",
+        "episodic-memory.query",
+        "episodic-memory.replay"
+      ]
+    },
+    {
+      "id": "semantic-memory",
+      "title": "语义记忆域",
+      "summary": "事实/概念的持久存储与合并",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "semantic-memory.upsert",
+        "semantic-memory.lookup",
+        "semantic-memory.consolidate"
+      ]
+    },
+    {
+      "id": "procedural-memory",
+      "title": "程序记忆域",
+      "summary": "把做过的步骤沉淀为可复用程序",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "procedural-memory.record",
+        "procedural-memory.playback",
+        "procedural-memory.abstract"
+      ]
+    },
+    {
+      "id": "skill",
+      "title": "技能域",
+      "summary": "可调用技能的注册、执行、组合与学习",
+      "optional": false,
+      "entryCount": 4,
+      "l0": 2,
+      "l1": 2,
+      "entryIds": [
+        "skill.register",
+        "skill.invoke",
+        "skill.compose",
+        "skill.learn"
+      ]
+    },
+    {
+      "id": "goal",
+      "title": "目标域",
+      "summary": "目标的建立、排序与修订",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "goal.create",
+        "goal.rank",
+        "goal.revise"
+      ]
+    },
+    {
+      "id": "planning",
+      "title": "规划域",
+      "summary": "把目标拆成任务图与时间表，并在失败时重规划",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "planning.decompose",
+        "planning.schedule",
+        "planning.replan"
+      ]
+    },
+    {
+      "id": "reasoning",
+      "title": "推理域",
+      "summary": "演绎、比较与推理策略选择",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "reasoning.deduce",
+        "reasoning.compare",
+        "reasoning.strategy"
+      ]
+    },
+    {
+      "id": "reflection",
+      "title": "反思域",
+      "summary": "回看轨迹、自我批评并调整后续策略",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "reflection.trace",
+        "reflection.critique",
+        "reflection.adjust"
+      ]
+    },
+    {
+      "id": "verification",
+      "title": "验证域",
+      "summary": "对断言/产物做检查、交叉校验并给出裁决",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "verification.check",
+        "verification.crosscheck",
+        "verification.verdict"
+      ]
+    },
+    {
+      "id": "action-tool",
+      "title": "行动/工具域",
+      "summary": "真正对世界产生副作用的最小算子",
+      "optional": false,
+      "entryCount": 4,
+      "l0": 3,
+      "l1": 1,
+      "entryIds": [
+        "tool.bash",
+        "tool.fs",
+        "tool.http",
+        "tool.dispatch"
+      ]
+    },
+    {
+      "id": "context",
+      "title": "上下文域",
+      "summary": "上下文的装配、窗口化与裁剪",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "context.attach",
+        "context.window",
+        "context.prune"
+      ]
+    },
+    {
+      "id": "retrieval",
+      "title": "检索域",
+      "summary": "匹配、取回与重排外部/内部内容",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "retrieval.match",
+        "retrieval.fetch",
+        "retrieval.rank"
+      ]
+    },
+    {
+      "id": "learning",
+      "title": "学习域",
+      "summary": "从反馈中更新参数、评估进展、安排课程",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "learning.update",
+        "learning.evaluate",
+        "learning.curriculum"
+      ]
+    },
+    {
+      "id": "social",
+      "title": "社交域",
+      "summary": "对他者的建模、表达与协商",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "social.model",
+        "social.utter",
+        "social.negotiate"
+      ]
+    },
+    {
+      "id": "self-model",
+      "title": "自我模型域",
+      "summary": "对自身能力、限度的建模与更新",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "self-model.capability",
+        "self-model.limit",
+        "self-model.update"
+      ]
+    },
+    {
+      "id": "governance",
+      "title": "治理域",
+      "summary": "策略裁决、审计与强制",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "governance.policy",
+        "governance.audit",
+        "governance.enforce"
+      ]
+    },
+    {
+      "id": "motivation",
+      "title": "动机域",
+      "summary": "驱动、回报与优先级",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "motivation.drive",
+        "motivation.reward",
+        "motivation.prioritize"
+      ]
+    },
+    {
+      "id": "world-model",
+      "title": "世界模型域",
+      "summary": "世界状态、预测与仿真",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "world-model.state",
+        "world-model.predict",
+        "world-model.simulate"
+      ]
+    },
+    {
+      "id": "temporal",
+      "title": "时间域",
+      "summary": "时间戳、时序与排程",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "temporal.now",
+        "temporal.sequence",
+        "temporal.schedule"
+      ]
+    },
+    {
+      "id": "resource",
+      "title": "资源域",
+      "summary": "计量、分配与限流",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "resource.meter",
+        "resource.alloc",
+        "resource.throttle"
+      ]
+    },
+    {
+      "id": "uncertainty",
+      "title": "不确定域",
+      "summary": "不确定性估计、校准与决策",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "uncertainty.estimate",
+        "uncertainty.calibrate",
+        "uncertainty.decide"
+      ]
+    },
+    {
+      "id": "creativity",
+      "title": "创造域",
+      "summary": "生成、变异与组合",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "creativity.generate",
+        "creativity.mutate",
+        "creativity.combine"
+      ]
+    },
+    {
+      "id": "orchestrator",
+      "title": "编排域",
+      "summary": "派生子任务、汇合结果与循环推进",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "orchestrator.spawn",
+        "orchestrator.join",
+        "orchestrator.loop"
+      ]
+    },
+    {
+      "id": "meta",
+      "title": "元域",
+      "summary": "对 registry / 调用树 / 计划本身的算子",
+      "optional": false,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "meta.registry",
+        "meta.introspect",
+        "meta.plan"
+      ]
+    },
+    {
+      "id": "self-extension",
+      "title": "自我扩展域（可选域）",
+      "summary": "发现能力缺口、生成骨架并安装新算子",
+      "optional": true,
+      "entryCount": 3,
+      "l0": 2,
+      "l1": 1,
+      "entryIds": [
+        "self-extension.gap",
+        "self-extension.scaffold",
+        "self-extension.install"
+      ]
+    }
+  ],
+  "entries": [
+    {
+      "id": "input.ingest",
+      "level": "L0",
+      "kind": "perceive",
+      "input": {
+        "type": "RawInput",
+        "fields": [
+          "channel",
+          "payload",
+          "meta?"
+        ]
+      },
+      "output": {
+        "type": "InputPacket",
+        "fields": [
+          "channel",
+          "payload",
+          "ts",
+          "traceId"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operator-runtime.mjs#input.ingest",
+      "domain": "input",
+      "status": "stub"
+    },
+    {
+      "id": "input.normalize",
+      "level": "L0",
+      "kind": "transform",
+      "input": {
+        "type": "InputPacket",
+        "fields": [
+          "channel",
+          "payload",
+          "ts",
+          "traceId"
+        ]
+      },
+      "output": {
+        "type": "InputClause",
+        "fields": [
+          "text",
+          "lang",
+          "tokens?"
+        ]
+      },
+      "canCall": [
+        "context.attach"
+      ],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operator-runtime.mjs#input.normalize",
+      "domain": "input",
+      "status": "stub"
+    },
+    {
+      "id": "input.router",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "InputClause",
+        "fields": [
+          "text",
+          "lang",
+          "tokens?"
+        ]
+      },
+      "output": {
+        "type": "OpRef|OperatorPlan",
+        "fields": [
+          "op",
+          "input",
+          "why"
+        ]
+      },
+      "canCall": [
+        "attention.*",
+        "observation.observe",
+        "goal.create",
+        "retrieval.match"
+      ],
+      "budget": {
+        "maxDepth": 3,
+        "maxCalls": 12,
+        "tokens": 1024
+      },
+      "impl": "control/operator-runtime.mjs#input.router",
+      "domain": "input",
+      "status": "stub"
+    },
+    {
+      "id": "attention.focus",
+      "level": "L0",
+      "kind": "select",
+      "input": {
+        "type": "AttentionQuery",
+        "fields": [
+          "cue",
+          "scope?"
+        ]
+      },
+      "output": {
+        "type": "FocusSet",
+        "fields": [
+          "items",
+          "weights"
+        ]
+      },
+      "canCall": [
+        "observation.observe"
+      ],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operator-runtime.mjs#attention.focus",
+      "domain": "attention",
+      "status": "stub"
+    },
+    {
+      "id": "attention.salience",
+      "level": "L0",
+      "kind": "evaluate",
+      "input": {
+        "type": "FocusSet",
+        "fields": [
+          "items",
+          "weights"
+        ]
+      },
+      "output": {
+        "type": "Salience",
+        "fields": [
+          "item",
+          "score"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operator-runtime.mjs#attention.salience",
+      "domain": "attention",
+      "status": "stub"
+    },
+    {
+      "id": "attention.budget",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "AttentionQuery",
+        "fields": [
+          "cue",
+          "scope?"
+        ]
+      },
+      "output": {
+        "type": "OpRef",
+        "fields": [
+          "op",
+          "input"
+        ]
+      },
+      "canCall": [
+        "attention.focus",
+        "context.window",
+        "resource.meter"
+      ],
+      "budget": {
+        "maxDepth": 2,
+        "maxCalls": 6,
+        "tokens": 512
+      },
+      "impl": "control/operator-runtime.mjs#attention.budget",
+      "domain": "attention",
+      "status": "stub"
+    },
+    {
+      "id": "observation.observe",
+      "level": "L0",
+      "kind": "perceive",
+      "input": {
+        "type": "ObservationTarget",
+        "fields": [
+          "source",
+          "selector?"
+        ]
+      },
+      "output": {
+        "type": "Observation",
+        "fields": [
+          "what",
+          "when",
+          "evidence",
+          "confidence"
+        ]
+      },
+      "canCall": [
+        "temporal.now"
+      ],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operator-runtime.mjs#observation.observe",
+      "domain": "observation",
+      "status": "stub"
+    },
+    {
+      "id": "observation.diff",
+      "level": "L0",
+      "kind": "transform",
+      "input": {
+        "type": "ObservationPair",
+        "fields": [
+          "before",
+          "after"
+        ]
+      },
+      "output": {
+        "type": "Delta",
+        "fields": [
+          "added",
+          "removed",
+          "changed"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 2
+      },
+      "impl": "control/operator-runtime.mjs#observation.diff",
+      "domain": "observation",
+      "status": "stub"
+    },
+    {
+      "id": "observation.summarize",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "Observation[]",
+        "fields": [
+          "what",
+          "evidence"
+        ]
+      },
+      "output": {
+        "type": "Summary",
+        "fields": [
+          "text",
+          "keep",
+          "drop"
+        ]
+      },
+      "canCall": [
+        "working-memory.push",
+        "semantic-memory.upsert",
+        "observation.diff"
+      ],
+      "budget": {
+        "maxDepth": 2,
+        "maxCalls": 8,
+        "tokens": 1024
+      },
+      "impl": "control/operator-runtime.mjs#observation.summarize",
+      "domain": "observation",
+      "status": "stub"
+    },
+    {
+      "id": "working-memory.push",
+      "level": "L0",
+      "kind": "store",
+      "input": {
+        "type": "WorkingItem",
+        "fields": [
+          "key",
+          "value",
+          "ttl?"
+        ]
+      },
+      "output": {
+        "type": "MemoryHandle",
+        "fields": [
+          "slot",
+          "rev"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operator-runtime.mjs#working-memory.push",
+      "domain": "working-memory",
+      "status": "stub"
+    },
+    {
+      "id": "working-memory.recall",
+      "level": "L0",
+      "kind": "retrieve",
+      "input": {
+        "type": "WorkingQuery",
+        "fields": [
+          "key",
+          "pattern?"
+        ]
+      },
+      "output": {
+        "type": "WorkingItem[]",
+        "fields": [
+          "key",
+          "value",
+          "age"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operator-runtime.mjs#working-memory.recall",
+      "domain": "working-memory",
+      "status": "stub"
+    },
+    {
+      "id": "working-memory.compact",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "WorkingSnapshot",
+        "fields": [
+          "items",
+          "tokens"
+        ]
+      },
+      "output": {
+        "type": "MemoryPatch",
+        "fields": [
+          "drop",
+          "merge",
+          "keep"
+        ]
+      },
+      "canCall": [
+        "semantic-memory.upsert",
+        "context.attach"
+      ],
+      "budget": {
+        "maxDepth": 2,
+        "maxCalls": 8,
+        "tokens": 1024
+      },
+      "impl": "control/operator-runtime.mjs#working-memory.compact",
+      "domain": "working-memory",
+      "status": "stub"
+    },
+    {
+      "id": "episodic-memory.append",
+      "level": "L0",
+      "kind": "store",
+      "input": {
+        "type": "Episode",
+        "fields": [
+          "sessionId",
+          "ts",
+          "event",
+          "payload"
+        ]
+      },
+      "output": {
+        "type": "EpisodeRef",
+        "fields": [
+          "id",
+          "seq"
+        ]
+      },
+      "canCall": [
+        "temporal.now"
+      ],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operator-runtime.mjs#episodic-memory.append",
+      "domain": "episodic-memory",
+      "status": "stub"
+    },
+    {
+      "id": "episodic-memory.query",
+      "level": "L0",
+      "kind": "retrieve",
+      "input": {
+        "type": "EpisodeQuery",
+        "fields": [
+          "sessionId?",
+          "range?",
+          "text?"
+        ]
+      },
+      "output": {
+        "type": "Episode[]",
+        "fields": [
+          "id",
+          "ts",
+          "event",
+          "payload"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#episodic-memory.query",
+      "domain": "episodic-memory",
+      "status": "stub"
+    },
+    {
+      "id": "episodic-memory.replay",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "EpisodeQuery",
+        "fields": [
+          "sessionId?",
+          "range?"
+        ]
+      },
+      "output": {
+        "type": "OpRef|OperatorPlan",
+        "fields": [
+          "op",
+          "input"
+        ]
+      },
+      "canCall": [
+        "reflection.trace",
+        "semantic-memory.upsert",
+        "working-memory.push"
+      ],
+      "budget": {
+        "maxDepth": 3,
+        "maxCalls": 12,
+        "tokens": 1536
+      },
+      "impl": "control/operator-runtime.mjs#episodic-memory.replay",
+      "domain": "episodic-memory",
+      "status": "stub"
+    },
+    {
+      "id": "semantic-memory.upsert",
+      "level": "L0",
+      "kind": "store",
+      "input": {
+        "type": "Fact",
+        "fields": [
+          "subject",
+          "predicate",
+          "object",
+          "confidence?"
+        ]
+      },
+      "output": {
+        "type": "FactRef",
+        "fields": [
+          "id",
+          "rev"
+        ]
+      },
+      "canCall": [
+        "verification.check"
+      ],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operator-runtime.mjs#semantic-memory.upsert",
+      "domain": "semantic-memory",
+      "status": "stub"
+    },
+    {
+      "id": "semantic-memory.lookup",
+      "level": "L0",
+      "kind": "retrieve",
+      "input": {
+        "type": "FactQuery",
+        "fields": [
+          "subject?",
+          "predicate?",
+          "text?"
+        ]
+      },
+      "output": {
+        "type": "Fact[]",
+        "fields": [
+          "subject",
+          "predicate",
+          "object",
+          "confidence"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#semantic-memory.lookup",
+      "domain": "semantic-memory",
+      "status": "stub"
+    },
+    {
+      "id": "semantic-memory.consolidate",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "FactQuery",
+        "fields": [
+          "text?"
+        ]
+      },
+      "output": {
+        "type": "MemoryPatch",
+        "fields": [
+          "upsert",
+          "merge",
+          "drop"
+        ]
+      },
+      "canCall": [
+        "episodic-memory.query",
+        "learning.update",
+        "verification.check"
+      ],
+      "budget": {
+        "maxDepth": 3,
+        "maxCalls": 12,
+        "tokens": 1536
+      },
+      "impl": "control/operator-runtime.mjs#semantic-memory.consolidate",
+      "domain": "semantic-memory",
+      "status": "stub"
+    },
+    {
+      "id": "procedural-memory.record",
+      "level": "L0",
+      "kind": "store",
+      "input": {
+        "type": "Trace",
+        "fields": [
+          "opId",
+          "input",
+          "output",
+          "ok"
+        ]
+      },
+      "output": {
+        "type": "ProcedureRef",
+        "fields": [
+          "id",
+          "rev"
+        ]
+      },
+      "canCall": [
+        "episodic-memory.append"
+      ],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operator-runtime.mjs#procedural-memory.record",
+      "domain": "procedural-memory",
+      "status": "stub"
+    },
+    {
+      "id": "procedural-memory.playback",
+      "level": "L0",
+      "kind": "act",
+      "input": {
+        "type": "ProcedureQuery",
+        "fields": [
+          "opId",
+          "context?"
+        ]
+      },
+      "output": {
+        "type": "Procedure",
+        "fields": [
+          "steps",
+          "preconditions"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operator-runtime.mjs#procedural-memory.playback",
+      "domain": "procedural-memory",
+      "status": "stub"
+    },
+    {
+      "id": "procedural-memory.abstract",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "ProcedureRef[]",
+        "fields": [
+          "id",
+          "rev"
+        ]
+      },
+      "output": {
+        "type": "SkillSpec|OpRef",
+        "fields": [
+          "name",
+          "steps",
+          "effects?"
+        ]
+      },
+      "canCall": [
+        "skill.register",
+        "planning.decompose"
+      ],
+      "budget": {
+        "maxDepth": 3,
+        "maxCalls": 10,
+        "tokens": 1536
+      },
+      "impl": "control/operator-runtime.mjs#procedural-memory.abstract",
+      "domain": "procedural-memory",
+      "status": "stub"
+    },
+    {
+      "id": "skill.register",
+      "level": "L0",
+      "kind": "store",
+      "input": {
+        "type": "SkillSpec",
+        "fields": [
+          "name",
+          "steps",
+          "effects?"
+        ]
+      },
+      "output": {
+        "type": "SkillRef",
+        "fields": [
+          "id",
+          "version"
+        ]
+      },
+      "canCall": [
+        "verification.check"
+      ],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operator-runtime.mjs#skill.register",
+      "domain": "skill",
+      "status": "stub"
+    },
+    {
+      "id": "skill.invoke",
+      "level": "L0",
+      "kind": "act",
+      "input": {
+        "type": "SkillCall",
+        "fields": [
+          "id",
+          "args"
+        ]
+      },
+      "output": {
+        "type": "SkillResult",
+        "fields": [
+          "ok",
+          "output",
+          "error?"
+        ]
+      },
+      "canCall": [
+        "tool.dispatch"
+      ],
+      "budget": {
+        "maxDepth": 2,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#skill.invoke",
+      "domain": "skill",
+      "status": "stub"
+    },
+    {
+      "id": "skill.compose",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "SkillCall",
+        "fields": [
+          "id",
+          "args"
+        ]
+      },
+      "output": {
+        "type": "OperatorPlan",
+        "fields": [
+          "steps",
+          "budget"
+        ]
+      },
+      "canCall": [
+        "skill.invoke",
+        "tool.dispatch",
+        "procedural-memory.playback"
+      ],
+      "budget": {
+        "maxDepth": 3,
+        "maxCalls": 12,
+        "tokens": 1536
+      },
+      "impl": "control/operator-runtime.mjs#skill.compose",
+      "domain": "skill",
+      "status": "stub"
+    },
+    {
+      "id": "skill.learn",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "Feedback",
+        "fields": [
+          "signal",
+          "target",
+          "weight?"
+        ]
+      },
+      "output": {
+        "type": "SkillSpec|MemoryPatch",
+        "fields": [
+          "name",
+          "steps"
+        ]
+      },
+      "canCall": [
+        "procedural-memory.record",
+        "reflection.critique",
+        "verification.check"
+      ],
+      "budget": {
+        "maxDepth": 3,
+        "maxCalls": 12,
+        "tokens": 1536
+      },
+      "impl": "control/operator-runtime.mjs#skill.learn",
+      "domain": "skill",
+      "status": "stub"
+    },
+    {
+      "id": "goal.create",
+      "level": "L0",
+      "kind": "store",
+      "input": {
+        "type": "GoalIntent",
+        "fields": [
+          "text",
+          "priority?",
+          "deadline?"
+        ]
+      },
+      "output": {
+        "type": "Goal",
+        "fields": [
+          "id",
+          "state",
+          "criteria"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operator-runtime.mjs#goal.create",
+      "domain": "goal",
+      "status": "stub"
+    },
+    {
+      "id": "goal.rank",
+      "level": "L0",
+      "kind": "evaluate",
+      "input": {
+        "type": "GoalSet",
+        "fields": [
+          "goals",
+          "context?"
+        ]
+      },
+      "output": {
+        "type": "GoalRanking",
+        "fields": [
+          "ordered",
+          "scores"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#goal.rank",
+      "domain": "goal",
+      "status": "stub"
+    },
+    {
+      "id": "goal.revise",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "Goal",
+        "fields": [
+          "id",
+          "state",
+          "criteria"
+        ]
+      },
+      "output": {
+        "type": "GoalPatch",
+        "fields": [
+          "state",
+          "criteria",
+          "drop"
+        ]
+      },
+      "canCall": [
+        "goal.rank",
+        "motivation.prioritize",
+        "planning.decompose"
+      ],
+      "budget": {
+        "maxDepth": 3,
+        "maxCalls": 10,
+        "tokens": 1024
+      },
+      "impl": "control/operator-runtime.mjs#goal.revise",
+      "domain": "goal",
+      "status": "stub"
+    },
+    {
+      "id": "planning.decompose",
+      "level": "L0",
+      "kind": "transform",
+      "input": {
+        "type": "Goal",
+        "fields": [
+          "id",
+          "criteria"
+        ]
+      },
+      "output": {
+        "type": "TaskGraph",
+        "fields": [
+          "nodes",
+          "edges"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#planning.decompose",
+      "domain": "planning",
+      "status": "stub"
+    },
+    {
+      "id": "planning.schedule",
+      "level": "L0",
+      "kind": "transform",
+      "input": {
+        "type": "TaskGraph",
+        "fields": [
+          "nodes",
+          "edges"
+        ]
+      },
+      "output": {
+        "type": "Schedule",
+        "fields": [
+          "order",
+          "slots"
+        ]
+      },
+      "canCall": [
+        "temporal.schedule",
+        "resource.alloc"
+      ],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 6
+      },
+      "impl": "control/operator-runtime.mjs#planning.schedule",
+      "domain": "planning",
+      "status": "stub"
+    },
+    {
+      "id": "planning.replan",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "TaskGraph",
+        "fields": [
+          "nodes",
+          "edges"
+        ]
+      },
+      "output": {
+        "type": "OperatorPlan",
+        "fields": [
+          "steps",
+          "why"
+        ]
+      },
+      "canCall": [
+        "planning.decompose",
+        "goal.revise",
+        "verification.check"
+      ],
+      "budget": {
+        "maxDepth": 4,
+        "maxCalls": 16,
+        "tokens": 2048
+      },
+      "impl": "control/operator-runtime.mjs#planning.replan",
+      "domain": "planning",
+      "status": "stub"
+    },
+    {
+      "id": "reasoning.deduce",
+      "level": "L0",
+      "kind": "transform",
+      "input": {
+        "type": "Premises",
+        "fields": [
+          "facts",
+          "rules"
+        ]
+      },
+      "output": {
+        "type": "Conclusion",
+        "fields": [
+          "claim",
+          "support",
+          "confidence"
+        ]
+      },
+      "canCall": [
+        "verification.check"
+      ],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operator-runtime.mjs#reasoning.deduce",
+      "domain": "reasoning",
+      "status": "stub"
+    },
+    {
+      "id": "reasoning.compare",
+      "level": "L0",
+      "kind": "evaluate",
+      "input": {
+        "type": "CandidateSet",
+        "fields": [
+          "items",
+          "criteria?"
+        ]
+      },
+      "output": {
+        "type": "Comparison",
+        "fields": [
+          "ranking",
+          "reasons"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#reasoning.compare",
+      "domain": "reasoning",
+      "status": "stub"
+    },
+    {
+      "id": "reasoning.strategy",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "Problem",
+        "fields": [
+          "question",
+          "context?"
+        ]
+      },
+      "output": {
+        "type": "OpRef|OperatorPlan",
+        "fields": [
+          "op",
+          "input"
+        ]
+      },
+      "canCall": [
+        "reasoning.deduce",
+        "reasoning.compare",
+        "uncertainty.decide"
+      ],
+      "budget": {
+        "maxDepth": 3,
+        "maxCalls": 12,
+        "tokens": 2048
+      },
+      "impl": "control/operator-runtime.mjs#reasoning.strategy",
+      "domain": "reasoning",
+      "status": "stub"
+    },
+    {
+      "id": "reflection.trace",
+      "level": "L0",
+      "kind": "observe",
+      "input": {
+        "type": "RunTrace",
+        "fields": [
+          "opId",
+          "input",
+          "output",
+          "ok",
+          "ts"
+        ]
+      },
+      "output": {
+        "type": "Reflection",
+        "fields": [
+          "what",
+          "why",
+          "evidence"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 2
+      },
+      "impl": "control/operator-runtime.mjs#reflection.trace",
+      "domain": "reflection",
+      "status": "stub"
+    },
+    {
+      "id": "reflection.critique",
+      "level": "L0",
+      "kind": "evaluate",
+      "input": {
+        "type": "Artifact",
+        "fields": [
+          "kind",
+          "content"
+        ]
+      },
+      "output": {
+        "type": "Critique",
+        "fields": [
+          "issues",
+          "severity"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 2
+      },
+      "impl": "control/operator-runtime.mjs#reflection.critique",
+      "domain": "reflection",
+      "status": "stub"
+    },
+    {
+      "id": "reflection.adjust",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "Critique",
+        "fields": [
+          "issues",
+          "severity"
+        ]
+      },
+      "output": {
+        "type": "OpRef|Patch",
+        "fields": [
+          "op",
+          "input"
+        ]
+      },
+      "canCall": [
+        "reasoning.strategy",
+        "learning.update"
+      ],
+      "budget": {
+        "maxDepth": 3,
+        "maxCalls": 10,
+        "tokens": 1536
+      },
+      "impl": "control/operator-runtime.mjs#reflection.adjust",
+      "domain": "reflection",
+      "status": "stub"
+    },
+    {
+      "id": "verification.check",
+      "level": "L0",
+      "kind": "evaluate",
+      "input": {
+        "type": "Claim|Artifact",
+        "fields": [
+          "content",
+          "criteria?"
+        ]
+      },
+      "output": {
+        "type": "CheckResult",
+        "fields": [
+          "ok",
+          "violations"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#verification.check",
+      "domain": "verification",
+      "status": "stub"
+    },
+    {
+      "id": "verification.crosscheck",
+      "level": "L0",
+      "kind": "evaluate",
+      "input": {
+        "type": "CheckResult[]",
+        "fields": [
+          "ok",
+          "violations"
+        ]
+      },
+      "output": {
+        "type": "Consensus",
+        "fields": [
+          "ok",
+          "disagreements"
+        ]
+      },
+      "canCall": [
+        "uncertainty.estimate"
+      ],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 6
+      },
+      "impl": "control/operator-runtime.mjs#verification.crosscheck",
+      "domain": "verification",
+      "status": "stub"
+    },
+    {
+      "id": "verification.verdict",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "Claim|Artifact",
+        "fields": [
+          "content",
+          "criteria?"
+        ]
+      },
+      "output": {
+        "type": "Verdict|OpRef",
+        "fields": [
+          "ok",
+          "why",
+          "op"
+        ]
+      },
+      "canCall": [
+        "verification.check",
+        "verification.crosscheck",
+        "governance.policy"
+      ],
+      "budget": {
+        "maxDepth": 3,
+        "maxCalls": 12,
+        "tokens": 1024
+      },
+      "impl": "control/operator-runtime.mjs#verification.verdict",
+      "domain": "verification",
+      "status": "stub"
+    },
+    {
+      "id": "tool.bash",
+      "level": "L0",
+      "kind": "act",
+      "input": {
+        "type": "BashCall",
+        "fields": [
+          "command",
+          "cwd?",
+          "env?",
+          "timeoutMs?"
+        ]
+      },
+      "output": {
+        "type": "ToolResult",
+        "fields": [
+          "exitCode",
+          "stdout",
+          "stderr"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operator-runtime.mjs#tool.bash",
+      "domain": "action-tool",
+      "status": "stub"
+    },
+    {
+      "id": "tool.fs",
+      "level": "L0",
+      "kind": "act",
+      "input": {
+        "type": "FsCall",
+        "fields": [
+          "op",
+          "path",
+          "data?"
+        ]
+      },
+      "output": {
+        "type": "ToolResult",
+        "fields": [
+          "ok",
+          "path",
+          "bytes?"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operator-runtime.mjs#tool.fs",
+      "domain": "action-tool",
+      "status": "stub"
+    },
+    {
+      "id": "tool.http",
+      "level": "L0",
+      "kind": "act",
+      "input": {
+        "type": "HttpCall",
+        "fields": [
+          "method",
+          "url",
+          "headers?",
+          "body?"
+        ]
+      },
+      "output": {
+        "type": "ToolResult",
+        "fields": [
+          "status",
+          "headers",
+          "body"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 2
+      },
+      "impl": "control/operator-runtime.mjs#tool.http",
+      "domain": "action-tool",
+      "status": "stub"
+    },
+    {
+      "id": "tool.dispatch",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "ToolCall",
+        "fields": [
+          "tool",
+          "args"
+        ]
+      },
+      "output": {
+        "type": "OpRef",
+        "fields": [
+          "op",
+          "input"
+        ]
+      },
+      "canCall": [
+        "tool.bash",
+        "tool.fs",
+        "tool.http"
+      ],
+      "budget": {
+        "maxDepth": 2,
+        "maxCalls": 8,
+        "tokens": 256
+      },
+      "impl": "control/operator-runtime.mjs#tool.dispatch",
+      "domain": "action-tool",
+      "status": "stub"
+    },
+    {
+      "id": "context.attach",
+      "level": "L0",
+      "kind": "transform",
+      "input": {
+        "type": "ContextItem",
+        "fields": [
+          "kind",
+          "content",
+          "priority?"
+        ]
+      },
+      "output": {
+        "type": "ContextFrame",
+        "fields": [
+          "items",
+          "tokens"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#context.attach",
+      "domain": "context",
+      "status": "stub"
+    },
+    {
+      "id": "context.window",
+      "level": "L0",
+      "kind": "transform",
+      "input": {
+        "type": "ContextFrame",
+        "fields": [
+          "items",
+          "tokens"
+        ]
+      },
+      "output": {
+        "type": "ContextWindow",
+        "fields": [
+          "items",
+          "tokens",
+          "dropped"
+        ]
+      },
+      "canCall": [
+        "retrieval.match"
+      ],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 6
+      },
+      "impl": "control/operator-runtime.mjs#context.window",
+      "domain": "context",
+      "status": "stub"
+    },
+    {
+      "id": "context.prune",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "ContextWindow",
+        "fields": [
+          "items",
+          "tokens",
+          "dropped"
+        ]
+      },
+      "output": {
+        "type": "MemoryPatch|OpRef",
+        "fields": [
+          "drop",
+          "keep",
+          "op"
+        ]
+      },
+      "canCall": [
+        "working-memory.compact",
+        "retrieval.rank"
+      ],
+      "budget": {
+        "maxDepth": 2,
+        "maxCalls": 8,
+        "tokens": 1024
+      },
+      "impl": "control/operator-runtime.mjs#context.prune",
+      "domain": "context",
+      "status": "stub"
+    },
+    {
+      "id": "retrieval.match",
+      "level": "L0",
+      "kind": "retrieve",
+      "input": {
+        "type": "Query",
+        "fields": [
+          "text",
+          "k?"
+        ]
+      },
+      "output": {
+        "type": "Candidate[]",
+        "fields": [
+          "id",
+          "score"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 8
+      },
+      "impl": "control/operator-runtime.mjs#retrieval.match",
+      "domain": "retrieval",
+      "status": "stub"
+    },
+    {
+      "id": "retrieval.fetch",
+      "level": "L0",
+      "kind": "retrieve",
+      "input": {
+        "type": "CandidateRef",
+        "fields": [
+          "id",
+          "source"
+        ]
+      },
+      "output": {
+        "type": "Document",
+        "fields": [
+          "id",
+          "content"
+        ]
+      },
+      "canCall": [
+        "context.attach"
+      ],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 8
+      },
+      "impl": "control/operator-runtime.mjs#retrieval.fetch",
+      "domain": "retrieval",
+      "status": "stub"
+    },
+    {
+      "id": "retrieval.rank",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "Candidate[]",
+        "fields": [
+          "id",
+          "score"
+        ]
+      },
+      "output": {
+        "type": "OpRef|Document[]",
+        "fields": [
+          "op",
+          "input"
+        ]
+      },
+      "canCall": [
+        "retrieval.match",
+        "retrieval.fetch",
+        "semantic-memory.lookup"
+      ],
+      "budget": {
+        "maxDepth": 3,
+        "maxCalls": 12,
+        "tokens": 1024
+      },
+      "impl": "control/operator-runtime.mjs#retrieval.rank",
+      "domain": "retrieval",
+      "status": "stub"
+    },
+    {
+      "id": "learning.update",
+      "level": "L0",
+      "kind": "transform",
+      "input": {
+        "type": "Feedback",
+        "fields": [
+          "signal",
+          "target",
+          "weight?"
+        ]
+      },
+      "output": {
+        "type": "Update",
+        "fields": [
+          "param",
+          "delta"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operator-runtime.mjs#learning.update",
+      "domain": "learning",
+      "status": "stub"
+    },
+    {
+      "id": "learning.evaluate",
+      "level": "L0",
+      "kind": "evaluate",
+      "input": {
+        "type": "RunSet",
+        "fields": [
+          "runs",
+          "criteria?"
+        ]
+      },
+      "output": {
+        "type": "Metrics",
+        "fields": [
+          "score",
+          "n",
+          "stderr?"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#learning.evaluate",
+      "domain": "learning",
+      "status": "stub"
+    },
+    {
+      "id": "learning.curriculum",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "Metrics",
+        "fields": [
+          "score",
+          "n"
+        ]
+      },
+      "output": {
+        "type": "OperatorPlan",
+        "fields": [
+          "steps",
+          "order"
+        ]
+      },
+      "canCall": [
+        "learning.update",
+        "learning.evaluate",
+        "skill.learn"
+      ],
+      "budget": {
+        "maxDepth": 3,
+        "maxCalls": 10,
+        "tokens": 1536
+      },
+      "impl": "control/operator-runtime.mjs#learning.curriculum",
+      "domain": "learning",
+      "status": "stub"
+    },
+    {
+      "id": "social.model",
+      "level": "L0",
+      "kind": "perceive",
+      "input": {
+        "type": "ActorRef",
+        "fields": [
+          "id",
+          "handle?"
+        ]
+      },
+      "output": {
+        "type": "ActorModel",
+        "fields": [
+          "intent?",
+          "beliefs?",
+          "trust?"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 2
+      },
+      "impl": "control/operator-runtime.mjs#social.model",
+      "domain": "social",
+      "status": "stub"
+    },
+    {
+      "id": "social.utter",
+      "level": "L0",
+      "kind": "act",
+      "input": {
+        "type": "MessageIntent",
+        "fields": [
+          "audience",
+          "content",
+          "tone?"
+        ]
+      },
+      "output": {
+        "type": "Message",
+        "fields": [
+          "text",
+          "sent"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 2
+      },
+      "impl": "control/operator-runtime.mjs#social.utter",
+      "domain": "social",
+      "status": "stub"
+    },
+    {
+      "id": "social.negotiate",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "MessageIntent",
+        "fields": [
+          "audience",
+          "content",
+          "tone?"
+        ]
+      },
+      "output": {
+        "type": "OperatorPlan|Message",
+        "fields": [
+          "steps",
+          "text"
+        ]
+      },
+      "canCall": [
+        "social.model",
+        "social.utter",
+        "governance.policy"
+      ],
+      "budget": {
+        "maxDepth": 3,
+        "maxCalls": 10,
+        "tokens": 1536
+      },
+      "impl": "control/operator-runtime.mjs#social.negotiate",
+      "domain": "social",
+      "status": "stub"
+    },
+    {
+      "id": "self-model.capability",
+      "level": "L0",
+      "kind": "observe",
+      "input": {
+        "type": "SelfQuery",
+        "fields": [
+          "scope?"
+        ]
+      },
+      "output": {
+        "type": "CapabilitySet",
+        "fields": [
+          "ops",
+          "limits"
+        ]
+      },
+      "canCall": [
+        "meta.registry"
+      ],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 2
+      },
+      "impl": "control/operator-runtime.mjs#self-model.capability",
+      "domain": "self-model",
+      "status": "stub"
+    },
+    {
+      "id": "self-model.limit",
+      "level": "L0",
+      "kind": "observe",
+      "input": {
+        "type": "SelfQuery",
+        "fields": [
+          "scope?"
+        ]
+      },
+      "output": {
+        "type": "Limits",
+        "fields": [
+          "maxDepth",
+          "maxCalls",
+          "tokens"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 2
+      },
+      "impl": "control/operator-runtime.mjs#self-model.limit",
+      "domain": "self-model",
+      "status": "stub"
+    },
+    {
+      "id": "self-model.update",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "SelfQuery",
+        "fields": [
+          "scope?"
+        ]
+      },
+      "output": {
+        "type": "SelfPatch",
+        "fields": [
+          "capability",
+          "limit"
+        ]
+      },
+      "canCall": [
+        "self-model.capability",
+        "self-model.limit",
+        "meta.introspect"
+      ],
+      "budget": {
+        "maxDepth": 2,
+        "maxCalls": 8,
+        "tokens": 1024
+      },
+      "impl": "control/operator-runtime.mjs#self-model.update",
+      "domain": "self-model",
+      "status": "stub"
+    },
+    {
+      "id": "governance.policy",
+      "level": "L0",
+      "kind": "evaluate",
+      "input": {
+        "type": "PolicyQuery",
+        "fields": [
+          "subject",
+          "action",
+          "resource"
+        ]
+      },
+      "output": {
+        "type": "PolicyDecision",
+        "fields": [
+          "allow",
+          "rule"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#governance.policy",
+      "domain": "governance",
+      "status": "stub"
+    },
+    {
+      "id": "governance.audit",
+      "level": "L0",
+      "kind": "store",
+      "input": {
+        "type": "AuditEvent",
+        "fields": [
+          "ts",
+          "opId",
+          "action",
+          "detail"
+        ]
+      },
+      "output": {
+        "type": "AuditRef",
+        "fields": [
+          "seq"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 1
+      },
+      "impl": "control/operator-runtime.mjs#governance.audit",
+      "domain": "governance",
+      "status": "stub"
+    },
+    {
+      "id": "governance.enforce",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "PolicyQuery",
+        "fields": [
+          "subject",
+          "action",
+          "resource"
+        ]
+      },
+      "output": {
+        "type": "Verdict|Deny",
+        "fields": [
+          "allow",
+          "rule",
+          "deny"
+        ]
+      },
+      "canCall": [
+        "governance.policy",
+        "governance.audit",
+        "verification.check"
+      ],
+      "budget": {
+        "maxDepth": 3,
+        "maxCalls": 12
+      },
+      "impl": "control/operator-runtime.mjs#governance.enforce",
+      "domain": "governance",
+      "status": "stub"
+    },
+    {
+      "id": "motivation.drive",
+      "level": "L0",
+      "kind": "evaluate",
+      "input": {
+        "type": "Situation",
+        "fields": [
+          "context",
+          "goals?"
+        ]
+      },
+      "output": {
+        "type": "DriveState",
+        "fields": [
+          "drives",
+          "weights"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 2
+      },
+      "impl": "control/operator-runtime.mjs#motivation.drive",
+      "domain": "motivation",
+      "status": "stub"
+    },
+    {
+      "id": "motivation.reward",
+      "level": "L0",
+      "kind": "evaluate",
+      "input": {
+        "type": "Outcome",
+        "fields": [
+          "opId",
+          "ok",
+          "cost?"
+        ]
+      },
+      "output": {
+        "type": "Reward",
+        "fields": [
+          "value",
+          "source"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 2
+      },
+      "impl": "control/operator-runtime.mjs#motivation.reward",
+      "domain": "motivation",
+      "status": "stub"
+    },
+    {
+      "id": "motivation.prioritize",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "DriveState",
+        "fields": [
+          "drives",
+          "weights"
+        ]
+      },
+      "output": {
+        "type": "GoalRanking|OpRef",
+        "fields": [
+          "ordered",
+          "op"
+        ]
+      },
+      "canCall": [
+        "motivation.drive",
+        "motivation.reward",
+        "goal.rank"
+      ],
+      "budget": {
+        "maxDepth": 2,
+        "maxCalls": 8,
+        "tokens": 512
+      },
+      "impl": "control/operator-runtime.mjs#motivation.prioritize",
+      "domain": "motivation",
+      "status": "stub"
+    },
+    {
+      "id": "world-model.state",
+      "level": "L0",
+      "kind": "observe",
+      "input": {
+        "type": "WorldQuery",
+        "fields": [
+          "entity",
+          "asOf?"
+        ]
+      },
+      "output": {
+        "type": "WorldState",
+        "fields": [
+          "entities",
+          "facts"
+        ]
+      },
+      "canCall": [
+        "semantic-memory.lookup"
+      ],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#world-model.state",
+      "domain": "world-model",
+      "status": "stub"
+    },
+    {
+      "id": "world-model.predict",
+      "level": "L0",
+      "kind": "transform",
+      "input": {
+        "type": "WorldActionPair",
+        "fields": [
+          "state",
+          "action"
+        ]
+      },
+      "output": {
+        "type": "Prediction",
+        "fields": [
+          "outcome",
+          "prob"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#world-model.predict",
+      "domain": "world-model",
+      "status": "stub"
+    },
+    {
+      "id": "world-model.simulate",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "WorldActionPair",
+        "fields": [
+          "state",
+          "action"
+        ]
+      },
+      "output": {
+        "type": "OperatorPlan|Prediction",
+        "fields": [
+          "steps",
+          "outcome"
+        ]
+      },
+      "canCall": [
+        "world-model.state",
+        "world-model.predict",
+        "planning.decompose"
+      ],
+      "budget": {
+        "maxDepth": 3,
+        "maxCalls": 12,
+        "tokens": 2048
+      },
+      "impl": "control/operator-runtime.mjs#world-model.simulate",
+      "domain": "world-model",
+      "status": "stub"
+    },
+    {
+      "id": "temporal.now",
+      "level": "L0",
+      "kind": "observe",
+      "input": {
+        "type": "Void",
+        "fields": []
+      },
+      "output": {
+        "type": "Instant",
+        "fields": [
+          "ts",
+          "tz"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 2
+      },
+      "impl": "control/operator-runtime.mjs#temporal.now",
+      "domain": "temporal",
+      "status": "stub"
+    },
+    {
+      "id": "temporal.sequence",
+      "level": "L0",
+      "kind": "transform",
+      "input": {
+        "type": "EventSet",
+        "fields": [
+          "events"
+        ]
+      },
+      "output": {
+        "type": "Timeline",
+        "fields": [
+          "ordered",
+          "gaps"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#temporal.sequence",
+      "domain": "temporal",
+      "status": "stub"
+    },
+    {
+      "id": "temporal.schedule",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "EventSet",
+        "fields": [
+          "events",
+          "deadlines?"
+        ]
+      },
+      "output": {
+        "type": "Schedule|OpRef",
+        "fields": [
+          "order",
+          "slots"
+        ]
+      },
+      "canCall": [
+        "temporal.now",
+        "temporal.sequence",
+        "planning.schedule"
+      ],
+      "budget": {
+        "maxDepth": 3,
+        "maxCalls": 10,
+        "tokens": 1024
+      },
+      "impl": "control/operator-runtime.mjs#temporal.schedule",
+      "domain": "temporal",
+      "status": "stub"
+    },
+    {
+      "id": "resource.meter",
+      "level": "L0",
+      "kind": "observe",
+      "input": {
+        "type": "ResourceQuery",
+        "fields": [
+          "kind?"
+        ]
+      },
+      "output": {
+        "type": "ResourceUsage",
+        "fields": [
+          "cpu",
+          "mem",
+          "disk",
+          "tokens"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#resource.meter",
+      "domain": "resource",
+      "status": "stub"
+    },
+    {
+      "id": "resource.alloc",
+      "level": "L0",
+      "kind": "act",
+      "input": {
+        "type": "ResourceRequest",
+        "fields": [
+          "kind",
+          "amount"
+        ]
+      },
+      "output": {
+        "type": "Grant",
+        "fields": [
+          "ok",
+          "amount"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#resource.alloc",
+      "domain": "resource",
+      "status": "stub"
+    },
+    {
+      "id": "resource.throttle",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "ResourceUsage",
+        "fields": [
+          "cpu",
+          "mem",
+          "tokens"
+        ]
+      },
+      "output": {
+        "type": "Budget|OpRef",
+        "fields": [
+          "maxCalls",
+          "tokens",
+          "op"
+        ]
+      },
+      "canCall": [
+        "resource.meter",
+        "resource.alloc"
+      ],
+      "budget": {
+        "maxDepth": 3,
+        "maxCalls": 10,
+        "tokens": 1024
+      },
+      "impl": "control/operator-runtime.mjs#resource.throttle",
+      "domain": "resource",
+      "status": "stub"
+    },
+    {
+      "id": "uncertainty.estimate",
+      "level": "L0",
+      "kind": "evaluate",
+      "input": {
+        "type": "Claim|Artifact",
+        "fields": [
+          "content",
+          "evidence?"
+        ]
+      },
+      "output": {
+        "type": "Uncertainty",
+        "fields": [
+          "sigma",
+          "interval",
+          "confidence"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#uncertainty.estimate",
+      "domain": "uncertainty",
+      "status": "stub"
+    },
+    {
+      "id": "uncertainty.calibrate",
+      "level": "L0",
+      "kind": "evaluate",
+      "input": {
+        "type": "OutcomeSet",
+        "fields": [
+          "predictions",
+          "outcomes"
+        ]
+      },
+      "output": {
+        "type": "Calibration",
+        "fields": [
+          "bins",
+          "brier?"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#uncertainty.calibrate",
+      "domain": "uncertainty",
+      "status": "stub"
+    },
+    {
+      "id": "uncertainty.decide",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "Decision",
+        "fields": [
+          "options",
+          "criteria?"
+        ]
+      },
+      "output": {
+        "type": "Verdict|OpRef",
+        "fields": [
+          "choose",
+          "why",
+          "op"
+        ]
+      },
+      "canCall": [
+        "uncertainty.estimate",
+        "uncertainty.calibrate",
+        "verification.verdict"
+      ],
+      "budget": {
+        "maxDepth": 3,
+        "maxCalls": 12,
+        "tokens": 1536
+      },
+      "impl": "control/operator-runtime.mjs#uncertainty.decide",
+      "domain": "uncertainty",
+      "status": "stub"
+    },
+    {
+      "id": "creativity.generate",
+      "level": "L0",
+      "kind": "transform",
+      "input": {
+        "type": "Seed",
+        "fields": [
+          "prompt",
+          "constraints?"
+        ]
+      },
+      "output": {
+        "type": "CandidateSet",
+        "fields": [
+          "items"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#creativity.generate",
+      "domain": "creativity",
+      "status": "stub"
+    },
+    {
+      "id": "creativity.mutate",
+      "level": "L0",
+      "kind": "transform",
+      "input": {
+        "type": "Candidate",
+        "fields": [
+          "id",
+          "content"
+        ]
+      },
+      "output": {
+        "type": "Candidate",
+        "fields": [
+          "id",
+          "variant",
+          "diff"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#creativity.mutate",
+      "domain": "creativity",
+      "status": "stub"
+    },
+    {
+      "id": "creativity.combine",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "CandidateSet",
+        "fields": [
+          "items"
+        ]
+      },
+      "output": {
+        "type": "Candidate|OperatorPlan",
+        "fields": [
+          "id",
+          "content"
+        ]
+      },
+      "canCall": [
+        "creativity.generate",
+        "creativity.mutate",
+        "semantic-memory.lookup"
+      ],
+      "budget": {
+        "maxDepth": 3,
+        "maxCalls": 12,
+        "tokens": 2048
+      },
+      "impl": "control/operator-runtime.mjs#creativity.combine",
+      "domain": "creativity",
+      "status": "stub"
+    },
+    {
+      "id": "orchestrator.spawn",
+      "level": "L0",
+      "kind": "act",
+      "input": {
+        "type": "TaskSpec",
+        "fields": [
+          "goal",
+          "budget?"
+        ]
+      },
+      "output": {
+        "type": "ChildRef",
+        "fields": [
+          "id",
+          "pid?"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 8
+      },
+      "impl": "control/operator-runtime.mjs#orchestrator.spawn",
+      "domain": "orchestrator",
+      "status": "stub"
+    },
+    {
+      "id": "orchestrator.join",
+      "level": "L0",
+      "kind": "act",
+      "input": {
+        "type": "ChildRef[]",
+        "fields": [
+          "id"
+        ]
+      },
+      "output": {
+        "type": "JoinResult",
+        "fields": [
+          "ok",
+          "outputs",
+          "errors"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 8
+      },
+      "impl": "control/operator-runtime.mjs#orchestrator.join",
+      "domain": "orchestrator",
+      "status": "stub"
+    },
+    {
+      "id": "orchestrator.loop",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "TaskSpec",
+        "fields": [
+          "goal",
+          "budget?",
+          "until?"
+        ]
+      },
+      "output": {
+        "type": "OperatorPlan|OpRef",
+        "fields": [
+          "steps",
+          "stop"
+        ]
+      },
+      "canCall": [
+        "tool.*",
+        "verification.check",
+        "resource.meter"
+      ],
+      "budget": {
+        "maxDepth": 5,
+        "maxCalls": 64,
+        "tokens": 4096
+      },
+      "impl": "control/operator-runtime.mjs#orchestrator.loop",
+      "domain": "orchestrator",
+      "status": "stub"
+    },
+    {
+      "id": "meta.registry",
+      "level": "L0",
+      "kind": "observe",
+      "input": {
+        "type": "RegistryQuery",
+        "fields": [
+          "domain?",
+          "level?"
+        ]
+      },
+      "output": {
+        "type": "OpManifest[]",
+        "fields": [
+          "id",
+          "domain",
+          "level",
+          "budget"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#meta.registry",
+      "domain": "meta",
+      "status": "stub"
+    },
+    {
+      "id": "meta.introspect",
+      "level": "L0",
+      "kind": "observe",
+      "input": {
+        "type": "TraceRef",
+        "fields": [
+          "opId",
+          "traceId?"
+        ]
+      },
+      "output": {
+        "type": "OpTrace",
+        "fields": [
+          "opId",
+          "parent",
+          "depth",
+          "children"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 4
+      },
+      "impl": "control/operator-runtime.mjs#meta.introspect",
+      "domain": "meta",
+      "status": "stub"
+    },
+    {
+      "id": "meta.plan",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "TaskSpec",
+        "fields": [
+          "goal",
+          "budget?"
+        ]
+      },
+      "output": {
+        "type": "OperatorPlan",
+        "fields": [
+          "steps",
+          "why",
+          "budget"
+        ]
+      },
+      "canCall": [
+        "meta.registry",
+        "planning.decompose",
+        "orchestrator.loop"
+      ],
+      "budget": {
+        "maxDepth": 4,
+        "maxCalls": 24,
+        "tokens": 2048
+      },
+      "impl": "control/operator-runtime.mjs#meta.plan",
+      "domain": "meta",
+      "status": "stub"
+    },
+    {
+      "id": "self-extension.gap",
+      "level": "L0",
+      "kind": "observe",
+      "input": {
+        "type": "Need",
+        "fields": [
+          "capability",
+          "reason"
+        ]
+      },
+      "output": {
+        "type": "Gap",
+        "fields": [
+          "missing",
+          "fallback?"
+        ]
+      },
+      "canCall": [
+        "meta.registry"
+      ],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 2
+      },
+      "impl": "control/operator-runtime.mjs#self-extension.gap",
+      "domain": "self-extension",
+      "status": "stub"
+    },
+    {
+      "id": "self-extension.scaffold",
+      "level": "L0",
+      "kind": "transform",
+      "input": {
+        "type": "Gap",
+        "fields": [
+          "missing"
+        ]
+      },
+      "output": {
+        "type": "Artifact",
+        "fields": [
+          "path",
+          "kind",
+          "skeleton"
+        ]
+      },
+      "canCall": [],
+      "budget": {
+        "maxDepth": 1,
+        "maxCalls": 2
+      },
+      "impl": "control/operator-runtime.mjs#self-extension.scaffold",
+      "domain": "self-extension",
+      "status": "stub"
+    },
+    {
+      "id": "self-extension.install",
+      "level": "L1",
+      "kind": "meta",
+      "input": {
+        "type": "Gap",
+        "fields": [
+          "missing"
+        ]
+      },
+      "output": {
+        "type": "Patch|SkillSpec",
+        "fields": [
+          "path",
+          "name"
+        ]
+      },
+      "canCall": [
+        "self-extension.scaffold",
+        "skill.register",
+        "governance.enforce"
+      ],
+      "budget": {
+        "maxDepth": 3,
+        "maxCalls": 12,
+        "tokens": 2048
+      },
+      "impl": "control/operator-runtime.mjs#self-extension.install",
+      "domain": "self-extension",
+      "status": "stub"
+    }
+  ]
+}

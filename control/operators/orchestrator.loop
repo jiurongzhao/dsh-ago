@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# orchestrator.loop — L1 示例实现（shell 参考版）。
+# 语义：循环调用 tool.bash，直到满足条件（until.field==until.eq）或达到预算（迭代次数）。
+# 与 runtime 内置 handler `control/operator-runtime.mjs#orchestrator.loop` 等价。
+#
+# 输入（stdin 或 $1，JSON）：
+#   {"goal":"demo","maxIters":3,"command":"echo tick","until":{"field":"stdout","eq":"tick"}}
+# 输出（stdout，JSON）：
+#   {"ok":true,"iters":3,"results":[...]}
+set -u
+raw="${1:-}"
+if [ -z "$raw" ]; then raw="$(cat)"; fi
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+
+# 用 node 解析出 4 个字段，以 TAB 分隔（命令可含空格）。
+IFS=$'\t' read -r maxIters command untilField untilEq <<EOF
+$(printf '%s' "$raw" | node -e '
+let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{
+  let j={};try{j=JSON.parse(s||"{}")}catch(e){}
+  const maxIters=j.maxIters??3; const command=j.command??"echo tick";
+  const until=j.until??{}; const f=until.field??""; const eq=(until.eq==null?"":String(until.eq));
+  process.stdout.write(maxIters+"\t"+command+"\t"+f+"\t"+eq)
+})')
+EOF
+unset IFS
+
+i=0
+results=""
+while [ "$i" -lt "$maxIters" ]; do
+  i=$((i+1))
+  r="$(printf '%s' "$command" | bash "$HERE/tool.bash")"
+  [ -n "$results" ] && results="$results,"
+  results="$results$r"
+  if [ -n "$untilField" ] && [ -n "$untilEq" ]; then
+    val="$(printf '%s' "$r" | node -e '
+let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(String(j[process.argv[1]]??""))}catch(e){}}) ' "$untilField")"
+    if [ "$val" = "$untilEq" ]; then break; fi
+  fi
+done
+
+printf '{"ok":true,"iters":%s,"results":[%s]}\n' "$i" "$results"

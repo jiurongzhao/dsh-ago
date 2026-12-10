@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "domain": "memory",
+  "enabled": true,
+  "defaultAction": "allow",
+  "options": { "depth": 8, "truncateMax": 400, "redactText": "[REDACTED]" },
+  "rules": [
+    { "id": "ex-redact-command-secret", "enabled": false, "target": "event",
+      "match": { "field": "arguments", "op": "regex", "value": "password=.*" },
+      "action": "redact", "field": "arguments", "pattern": "password=[^&\\s]+" },
+    { "id": "ex-redact-message-text", "enabled": false, "target": "event",
+      "match": { "field": "message.content[*].text", "op": "regex", "value": "Bearer [A-Za-z0-9._-]+" },
+      "action": "redact", "field": "message.content[*].text", "pattern": "Bearer [A-Za-z0-9._-]+" },
+    { "id": "ex-truncate-message-text", "enabled": false, "target": "event",
+      "match": { "field": "message.content[*].text", "op": "exists" },
+      "action": "truncate", "field": "message.content[*].text", "value": 400 },
+    { "id": "ex-truncate-tool-result", "enabled": false, "target": "event",
+      "match": { "field": "message.content[*].text", "op": "exists" },
+      "action": "truncate", "field": "message.content[*].text", "value": 200 }
+  ]
+}
