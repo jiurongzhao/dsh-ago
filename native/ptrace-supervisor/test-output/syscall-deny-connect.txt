@@ -1,0 +1,15 @@
+### syscall-deny-connect
+### cmd: env DSHAGO_PTRACE_FASTPATH=0 /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/build/ptrace-supervisor --connect 127.0.0.1:45997 -- /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-connect 127.0.0.1 45996
+
+[ptrace] start mode=enforce fastpath=syscall(强制，DSHAGO_PTRACE_FASTPATH=0) read=0 write=0 exec=0 connect=enforce(1) audit=(stderr only)
+[ptrace] fastpath=off (环境不支持 RET_TRACE → 回退 PTRACE_SYSCALL)
+[ptrace] allow openat pid=4031 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow openat pid=4031 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow openat pid=4031 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow execve pid=4031 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] enforcement on (target exec'd pid=4031)
+[ptrace] allow openat pid=4031 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-connect access=read rule=none reason=no-read-allowlist
+[ptrace] deny connect pid=4031 target=127.0.0.1:45996 access=connect rule=none reason=not-in-connect-allowlist
+connect target=127.0.0.1:45996 rc=-1 errno=13(Permission denied)
+[ptrace] done exit=13 decisions=6 denies=1 failopens=0 stops=114 seccomp_events=0 fastpath=syscall syscall_info=yes
+### exit=13

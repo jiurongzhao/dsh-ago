@@ -1,0 +1,11 @@
+deep-research 档 boot 实测（本容器，端口 7095/3095，避开 3080/8080）
+时间 = 从 spawn server/start.js 到反代 GET / 返回 200 的墙钟时间
+
+配置                             boot_ms(min)   ptrace 层开销   ptrace stops(该次 boot)
+DSHAGO_PTRACE=off                4755           —               —
+fastpath (默认 seccomp RET_TRACE) 6576          +1821 ms        12368 (seccomp_events=12307)
+syscall 回退 (FASTPATH=0)        10318          +5563 ms        303551
+connect enforce (本地端口白名单)  6662           +1907 ms        12367
+
+共同结果：反代 200、上游 401（未配模型凭据的预期）；denies=39~47 全部是容器自身
+账本/加载器探测路径（var/lib/cortex、/lib/libdl.so、run/cortex/listening），failopens=0。

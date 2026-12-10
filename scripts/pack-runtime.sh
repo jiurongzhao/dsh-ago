@@ -29,7 +29,9 @@
 #                             profile 目录的祖先链包含 <root>/node_modules，patch 里的包名才解析得到
 #   control/                ← 控制膜：hook.mjs（L2 ESM 膜）+ policy.json（档位规则集）+
 #                             atoms.json（刀 B 原子注册表）+ pm-shim.mjs（pro/deep 的 PM 垫片）+
-#                             seccomp-shim.mjs（deep 档第二个 --import：早期装 seccomp denylist，fail-open）。
+#                             seccomp-shim.mjs（deep 档第二个 --import：早期装 seccomp denylist，fail-open）+
+#                             sandbox-exec.sh（per-session 沙箱执行器：hook 改写 bash/exec 命令过它，
+#                             deep/pro 会话内 rlimit/cgroup + 审计；instant/thinking 不经过）。
 #                             server/start.js 按 control/profile.json 的 tier 给 dsh 子进程设
 #                             NODE_OPTIONS=--import <root>/control/hook.mjs；缺 control/ 时只降级为
 #                             「无膜」，不影响启动（profile.json 是运行时可写状态，不打进包）。
@@ -173,7 +175,7 @@ PTRACE_BIN_SRC="$REPO/native/ptrace-supervisor/build/android-arm64/ptrace-superv
 PTRACE_BIN_DEST="native/ptrace-supervisor/build/android-arm64/ptrace-supervisor"
 # 控制膜：runtime 根 control/。缺任一必需文件直接失败（否则 App 里 tier 会静默失效）。
 CONTROL_SRC="$REPO/control"
-for required in hook.mjs policy.json atoms.json pm-shim.mjs seccomp-shim.mjs; do
+for required in hook.mjs policy.json atoms.json pm-shim.mjs seccomp-shim.mjs sandbox-exec.sh; do
   [ -f "$CONTROL_SRC/$required" ] || { echo "错误：缺 $CONTROL_SRC/$required（控制膜必需）" >&2; exit 1; }
 done
 [ -f "$CGROUP_SRC" ] || { echo "错误：缺 $CGROUP_SRC（deep-research 档 cgroup attach 需要）" >&2; exit 1; }
@@ -302,9 +304,9 @@ build_stage() {
   # NODE_OPTIONS=--import，用 <root>/control/policy.json 的 profiles 选档位规则集。
   # profile.json 是**运行时可写状态**（App「推理模型」选择器落盘），不打进包：
   # 缺失时 start.js 落回默认档 thinking，首次写档位时自己创建。
-  echo "==> 复制 control/（控制膜：hook.mjs / policy.json / atoms.json / pm-shim.mjs / seccomp-shim.mjs）"
+  echo "==> 复制 control/（控制膜：hook.mjs / policy.json / atoms.json / pm-shim.mjs / seccomp-shim.mjs / sandbox-exec.sh）"
   mkdir -p "$STAGE/control"
-  for entry in hook.mjs policy.json atoms.json pm-shim.mjs seccomp-shim.mjs; do
+  for entry in hook.mjs policy.json atoms.json pm-shim.mjs seccomp-shim.mjs sandbox-exec.sh; do
     cp -a "$CONTROL_SRC/$entry" "$STAGE/control/$entry"
   done
 
@@ -396,7 +398,7 @@ do_loose() {
   mkdir -p "$LOOSE_DIR/$(dirname "$PTRACE_BIN_DEST")"
   cp -a "$PTRACE_BIN_SRC" "$LOOSE_DIR/$PTRACE_BIN_DEST"
   chmod 755 "$LOOSE_DIR/$PTRACE_BIN_DEST"
-  for entry in hook.mjs policy.json atoms.json pm-shim.mjs seccomp-shim.mjs; do
+  for entry in hook.mjs policy.json atoms.json pm-shim.mjs seccomp-shim.mjs sandbox-exec.sh; do
     cp -aL "$CONTROL_SRC/$entry" "$LOOSE_DIR/control/$entry"
   done
   if [ "$BIONIC_LAYOUT" = 1 ]; then

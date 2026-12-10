@@ -686,8 +686,11 @@ function probePtrace(bin) {
  *   read  —— runtime/node 前缀、系统与运行时目录、审计目录所在盘；
  *   write —— 只有运行时数据目录、runtime 根、临时目录、/dev/null；其余写意图一律 EACCES；
  *   exec  —— node 本体 + 系统 bin + runtime 内 bin（dsh 起子进程用）；
- *   connect —— 默认 **只审计不拦截**（'audit'）：dsh 自己要连模型 API，一刀切拦端口会
- *              把 agent 打死。要真拦就显式给 DSHAGO_PTRACE_CONNECT=host:port,...
+ *   connect —— 模式默认 **audit（只审计不拦截）**：dsh 自己要连模型 API，一刀切拦端口会
+ *              把 agent 打死；但白名单里始终带上 dsh 自己的**本地端口**（上游 web 端口与
+ *              反代端口，如 127.0.0.1:7070/8080），这样把模式切成 enforce 时不会把自己挡死。
+ *              显式 `DSHAGO_PTRACE_CONNECT_MODE=enforce` 即按 host:port 白名单真拦；
+ *              `DSHAGO_PTRACE_CONNECT=<host:port,…>`（旧用法）也按 enforce 处理。
  * 想关掉整层：DSHAGO_PTRACE=off；想只看不拦：DSHAGO_PTRACE_MODE=audit。
  */
 function buildPtracePolicy(bin) {
@@ -710,16 +713,40 @@ function buildPtracePolicy(bin) {
   const auditPath = process.env.DSHAGO_PTRACE_AUDIT || path.join(DSH_HOME_DIR, 'ptrace-audit.jsonl');
   try { fs.mkdirSync(path.dirname(auditPath), { recursive: true }); } catch { /* 建不出来就让 supervisor 自己报 */ }
   const mode = String(process.env.DSHAGO_PTRACE_MODE ?? '').toLowerCase() === 'audit' ? 'audit' : 'enforce';
-  const connect = process.env.DSHAGO_PTRACE_CONNECT ?? 'audit';
+  // dsh 需要的本地端口（上游 dsh web 端口 + 反代端口）。用 host:port 精确条目，不用前缀。
+  const localPorts = ['127.0.0.1', 'localhost', '[::1]'].flatMap((host) => [
+    `${host}:${DSH_PORT}`, `${host}:${PROXY_PORT}`,
+  ]);
+  const explicitMode = String(process.env.DSHAGO_PTRACE_CONNECT_MODE ?? '').trim().toLowerCase();
+  let connectMode = explicitMode === 'enforce' ? 'enforce' : explicitMode === 'audit' ? 'audit' : null;
+  const connectAllow = new Set(localPorts);
+  const explicitConnect = process.env.DSHAGO_PTRACE_CONNECT;
+  if (typeof explicitConnect === 'string' && explicitConnect.trim() !== '') {
+    const trimmed = explicitConnect.trim();
+    if (trimmed === 'audit' || trimmed === 'enforce') {
+      connectMode = connectMode ?? trimmed;
+    } else {
+      // 旧用法：这个值就是白名单 ⇒ enforce（仍与本地端口合并）。
+      for (const item of trimmed.split(/[,;\s]+/)) if (item !== '') connectAllow.add(item);
+      connectMode = connectMode ?? 'enforce';
+    }
+  }
+  if (connectMode === null) connectMode = 'audit'; // 默认只审计
+  const connectList = [...connectAllow];
+  const connect = connectMode; // 兼容值 = 模式；白名单走 DSHAGO_PTRACE_CONNECT_ALLOW 单独传
   return {
-    bin, read, write, exec, auditPath, mode, connect,
-    args: ['--audit', auditPath, '--mode', mode],
+    bin, read, write, exec, auditPath, mode, connect, connectMode,
+    connectAllow: connectList, localPorts,
+    args: ['--audit', auditPath, '--mode', mode, '--connect-mode', connectMode],
     env: {
       DSHAGO_PTRACE_READ: read.join(':'),
       DSHAGO_PTRACE_WRITE: write.join(':'),
       DSHAGO_PTRACE_EXEC: exec.join(':'),
       DSHAGO_PTRACE_CONNECT: connect,
+      DSHAGO_PTRACE_CONNECT_MODE: connectMode,
+      DSHAGO_PTRACE_CONNECT_ALLOW: connectList.join(','),
       DSHAGO_PTRACE_MODE: mode,
+      ...(process.env.DSHAGO_PTRACE_FASTPATH ? { DSHAGO_PTRACE_FASTPATH: process.env.DSHAGO_PTRACE_FASTPATH } : {}),
     },
   };
 }
@@ -1239,9 +1266,10 @@ if (RLIMIT_WRAP !== null) {
 }
 if (PTRACE.on) {
   const p = PTRACE.policy;
-  console.log(`[deep] ptrace=on（路径级 supervisor，只拦 openat/openat2/connect/execve/execveat）`);
-  console.log(`[deep] ptrace 白名单：read=${p.read.length} 条 write=${p.write.length} 条 exec=${p.exec.length} 条 connect=${p.connect === 'audit' ? 'audit(只审计不拦)' : p.connect}`);
-  console.log(`[deep] ptrace 审计：${p.auditPath}；模式 ${p.mode}；关掉它：DSHAGO_PTRACE=off`);
+  const fastpath = PTRACE.info?.fastpath === true ? 'seccomp(RET_TRACE 快路径)' : 'syscall(PTRACE_SYSCALL 回退)';
+  console.log(`[deep] ptrace=on（路径级 supervisor，只拦 openat/openat2/connect/execve/execveat；fastpath=${fastpath}）`);
+  console.log(`[deep] ptrace 白名单：read=${p.read.length} 条 write=${p.write.length} 条 exec=${p.exec.length} 条 connect=${p.connectMode}(${p.connectMode === 'audit' ? '只审计不拦' : '按 host:port 拦截'}，白名单 ${p.connectAllow.length} 条含本地端口 ${p.localPorts.length} 条)`);
+  console.log(`[deep] ptrace 审计：${p.auditPath}；模式 ${p.mode}；connect 模式 ${p.connectMode}；关掉它：DSHAGO_PTRACE=off`);
 }
 if (TIER_PLAN.cgroup) {
   // 层 1（**不依赖 root**）：rlimit-only —— 每个 deep 启动都做，失败只记日志。

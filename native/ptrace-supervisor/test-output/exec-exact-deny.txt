@@ -1,0 +1,24 @@
+### exec-exact-deny
+### cmd: /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/build/ptrace-supervisor --audit /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/exec-exact-deny.jsonl --read /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test:/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test:/etc:/tmp:/data/user/0/org.cortex.terminal/files/cortex/usr/lib:/data/user/0/org.cortex.terminal/files/cortex/usr/lib/aarch64-linux-gnu:/data/user/0/org.cortex.terminal/files/cortex/usr/local/lib/aarch64-linux-gnu:/data/user/0/org.cortex.terminal/files/cortex/lib:/data/user/0/org.cortex.terminal/files/cortex/lib64:/data/user/0/org.cortex.terminal/files/cortex/bin:/data/user/0/org.cortex.terminal/files/cortex/usr/bin:/usr/lib:/usr/bin:/system --exec =/nonexistent/dshago-not-allowlisted -- /bin/sh -c /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat /etc/hostname r
+
+[ptrace] start mode=enforce fastpath=seccomp read=21 write=0 exec=1 connect=off(0) audit=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/exec-exact-deny.jsonl
+[ptrace] fastpath=seccomp (RET_TRACE：只对这 5 个 syscall 停一次)
+[ptrace] allow openat pid=4015 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow execve pid=4015 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] enforcement on (target exec'd pid=4015)
+[ptrace] allow openat pid=4015 target=/data/user/0/org.cortex.terminal/files/cortex/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1 access=read rule=/usr/lib reason=ok
+[ptrace] allow openat pid=4015 target=/data/user/0/org.cortex.terminal/files/cortex/bin/dash access=read rule=/usr/bin reason=ok
+[ptrace] allow openat pid=4015 target=/data/user/0/org.cortex.terminal/files/cortex/usr/lib/libcortex-hook.so access=read rule=/usr/lib reason=ok
+[ptrace] allow openat pid=4015 target=/data/user/0/org.cortex.terminal/files/cortex/usr/local/lib/aarch64-linux-gnu/libc.so.6 access=read rule=/data/user/0/org.cortex.terminal/files/cortex/usr/local/lib/aarch64-linux-gnu reason=ok
+[ptrace] allow openat pid=4015 target=/data/user/0/org.cortex.terminal/files/cortex/usr/lib/aarch64-linux-gnu/libc.so.6 access=read rule=/usr/lib reason=ok
+[ptrace] deny openat pid=4015 target=/data/user/0/org.cortex.terminal/files/cortex/var/lib/cortex/hardlinks access=write rule=none reason=no-write-allowlist
+[ptrace] deny openat pid=4015 target=/data/user/0/org.cortex.terminal/files/cortex/var/lib/cortex/owners access=write rule=none reason=no-write-allowlist
+[ptrace] follow pid=4016 (event=2 parent=4015)
+[ptrace] allow openat pid=4016 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat access=read rule=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test reason=ok
+[ptrace] allow openat pid=4016 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat access=read rule=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test reason=ok
+[ptrace] allow openat pid=4016 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat access=read rule=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test reason=ok
+[ptrace] deny execve pid=4016 target=/data/app/org.cortex.terminal-y2j6i3FBtvCNbl3JKZekQg==/lib/arm64/libcortex-exec.so access=exec rule=none reason=not-in-exec-allowlist
+[ptrace] deny execve pid=4016 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat access=exec rule=none reason=not-in-exec-allowlist
+/bin/sh: 1: /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat: Permission denied
+[ptrace] done exit=126 decisions=14 denies=4 failopens=0 stops=22 seccomp_events=14 fastpath=seccomp syscall_info=yes
+### exit=126

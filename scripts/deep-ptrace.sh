@@ -110,9 +110,11 @@ cmd_run() {
       --write) args+=(--write "$2"); shift 2 ;;
       --exec) args+=(--exec "$2"); shift 2 ;;
       --connect) args+=(--connect "$2"); shift 2 ;;
+      --connect-mode) args+=(--connect-mode "$2"); shift 2 ;;
+      --fastpath) args+=(--fastpath "$2"); shift 2 ;;
       --mode) args+=(--mode "$2"); shift 2 ;;
       --audit) audit="$2"; args+=(--audit "$2"); shift 2 ;;
-      --allow-audit) args+=(--audit-allow); shift ;;
+      --allow-audit) args+=(--audit-allow 1); shift ;;
       --quiet) quiet=1; args+=(--quiet); shift ;;
       --verbose) args+=(--verbose); shift ;;
       --) shift; break ;;
@@ -225,18 +227,37 @@ int main(int argc,char**argv){ const char*p=argc>1?argv[1]:"/etc/hostname"; int 
 EOF
   gcc -O2 -static -o "$bench_bin" "$bench_c" || { log "bench 编译失败"; return 1; }
   local AL; AL="$(alias_forms "$TEST_DIR")"
-  banner "固定开销（/bin/true 启动，9 次取最小）"
+  local READ_FAST="/etc:/tmp:$AL"
+  local READ_DENY="$AL:/tmp"
   best_of() { local best=999999 i t0 t1 ms; for ((i=0;i<9;i++)); do t0=$(date +%s%N); "$@" >/dev/null 2>&1; t1=$(date +%s%N); ms=$(( (t1-t0)/1000000 )); [ "$ms" -lt "$best" ] && best=$ms; done; echo "$best"; }
-  echo "  baseline : $(best_of /bin/true) ms"
-  echo "  supervised: $(best_of "$BIN_HOST" --quiet -- /bin/true) ms"
-  banner "openat 微基准（$n 次，程序内计时）"
-  echo "  baseline : $("$bench_bin" /etc/hostname "$n")"
-  echo "  allow    : $("$BIN_HOST" --quiet --read "/etc:/tmp:$AL" -- "$bench_bin" /etc/hostname "$n")"
-  echo "  deny     : $("$BIN_HOST" --quiet --read "$AL:/tmp" -- "$bench_bin" /etc/hostname "$n")"
+  # supervisor 自报的 stop 次数（stderr 的 done 行）：快路径 vs 回退路径的「停多少次」证据。
+  stops_of() {
+    "$@" 2>&1 >/dev/null | grep -o 'stops=[0-9]* seccomp_events=[0-9]* fastpath=[a-z]*' | tail -1
+  }
+  banner "固定开销（/bin/true 启动，9 次取最小）"
+  echo "  baseline   : $(best_of /bin/true) ms"
+  echo "  fastpath   : $(best_of "$BIN_HOST" --quiet -- /bin/true) ms"
+  echo "  syscall    : $(DSHAGO_PTRACE_FASTPATH=0 best_of "$BIN_HOST" --quiet -- /bin/true) ms"
+  banner "openat 微基准（$n 次，程序内计时；us/次越低越好）"
+  echo "  baseline       : $("$bench_bin" /etc/hostname "$n")"
+  echo "  fast allow     : $("$BIN_HOST" --quiet --read "$READ_FAST" -- "$bench_bin" /etc/hostname "$n")"
+  echo "  syscall allow  : $(DSHAGO_PTRACE_FASTPATH=0 "$BIN_HOST" --quiet --read "$READ_FAST" -- "$bench_bin" /etc/hostname "$n")"
+  echo "  fast deny      : $("$BIN_HOST" --quiet --read "$READ_DENY" -- "$bench_bin" /etc/hostname "$n")"
+  echo "  syscall deny   : $(DSHAGO_PTRACE_FASTPATH=0 "$BIN_HOST" --quiet --read "$READ_DENY" -- "$bench_bin" /etc/hostname "$n")"
+  banner "stop 次数（同一 workload=$n 次 openat，supervisor 自报）"
+  echo "  fast allow     : $(stops_of "$BIN_HOST" --read "$READ_FAST" -- "$bench_bin" /etc/hostname "$n")"
+  echo "  syscall allow  : $(DSHAGO_PTRACE_FASTPATH=0 stops_of "$BIN_HOST" --read "$READ_FAST" -- "$bench_bin" /etc/hostname "$n")"
+  echo "  fast deny      : $(stops_of "$BIN_HOST" --read "$READ_DENY" -- "$bench_bin" /etc/hostname "$n")"
+  echo "  syscall deny   : $(DSHAGO_PTRACE_FASTPATH=0 stops_of "$BIN_HOST" --read "$READ_DENY" -- "$bench_bin" /etc/hostname "$n")"
   if [ -x "$NODE" ]; then
+    local NODE_READ="${CORTEX_ROOT}:/opt:/usr:/system:/data:/dev:/proc:/sys:/tmp:/etc"
+    local NODE_WRITE="${CORTEX_ROOT}/tmp:/tmp:/dev/null"
     banner "node 启动开销（node -e 1，9 次取最小）"
-    echo "  baseline : $(best_of "$NODE" -e 1) ms"
-    echo "  supervised: $(best_of "$BIN_HOST" --quiet --read "${CORTEX_ROOT}:/opt:/usr:/system:/data:/dev:/proc:/sys:/tmp:/etc" --write "${CORTEX_ROOT}/tmp:/tmp:/dev/null" -- "$NODE" -e 1) ms"
+    echo "  baseline   : $(best_of "$NODE" -e 1) ms"
+    echo "  fastpath   : $(best_of "$BIN_HOST" --quiet --read "$NODE_READ" --write "$NODE_WRITE" -- "$NODE" -e 1) ms"
+    echo "  syscall    : $(DSHAGO_PTRACE_FASTPATH=0 best_of "$BIN_HOST" --quiet --read "$NODE_READ" --write "$NODE_WRITE" -- "$NODE" -e 1) ms"
+    echo "  fast stops : $(stops_of "$BIN_HOST" --read "$NODE_READ" --write "$NODE_WRITE" -- "$NODE" -e 1)"
+    echo "  syscall stops: $(DSHAGO_PTRACE_FASTPATH=0 stops_of "$BIN_HOST" --read "$NODE_READ" --write "$NODE_WRITE" -- "$NODE" -e 1)"
   fi
 }
 
@@ -266,47 +287,87 @@ cmd_evidence() {
   local LOADER
   LOADER="$(alias_forms /opt):$(alias_forms /usr):$(alias_forms /system):$(alias_forms /data):$(alias_forms /dev):$(alias_forms /proc):$(alias_forms /sys):$(alias_forms /tmp):$(alias_forms /etc)"
 
-  banner "1/10 自检"
+  local CR="${CORTEX_ROOT:-}"
+  banner "1/18 自检（JSON 里 fastpath= 是快路径是否真的启用）"
   ev selftest "$B" --selftest "${TMPDIR:-/tmp}/dshago-ptrace-selftest.tmp"
 
-  banner "2/10 拒绝读（静态目标自报 errno）"
+  banner "2/18 拒绝读（静态目标自报 errno）"
   ev deny-open "$B" --audit "$OUTDIR/deny-open.jsonl" --read "$AL:/tmp" -- "$T/target-openat" /etc/hostname r
 
-  banner "3/10 允许读（同一目标、白名单加 /etc）"
+  banner "3/18 允许读（同一目标、白名单加 /etc）"
   ev allow-open "$B" --audit "$OUTDIR/allow-open.jsonl" --read "$AL:/etc:/tmp" -- "$T/target-openat" /etc/hostname r
 
-  banner "4/10 openat2(437) 拒绝"
+  banner "4/18 read 精确匹配（'=/etc/hostname' 只放行这一个文件）"
+  ev read-exact-allow "$B" --audit "$OUTDIR/read-exact-allow.jsonl" --read "$AL:/tmp" --read "=/etc/hostname" \
+    -- "$T/target-openat" /etc/hostname r
+  ev read-exact-deny "$B" --audit "$OUTDIR/read-exact-deny.jsonl" --read "$AL:/tmp" --read "=/etc/hostname" \
+    -- "$T/target-openat" /etc/shadow r
+
+  banner "5/18 openat2(437) 拒绝"
   ev deny-openat2 "$B" --audit "$OUTDIR/deny-openat2.jsonl" --read "$AL:/tmp" -- "$T/target-openat2" /etc/hostname
 
-  banner "5/10 写意图拒绝（WRITE 未配则一律拒写）"
+  banner "6/18 写意图拒绝（WRITE 未配则一律拒写）"
   ev deny-write "$B" --audit "$OUTDIR/deny-write.jsonl" --read "$AL:/tmp" -- "$T/target-openat" /tmp/dshago-ptrace-should-not-exist.tmp w
 
-  banner "6/10 符号链接逃逸（白名单内软链指向白名单外）"
+  banner "7/18 write 精确匹配（'=.../tmp/xxx' 只放行这一个文件；改名即拒）"
+  # 容器里真实 /tmp 对 uid=1000 不可写，所以写测试放在 $CORTEX_ROOT/tmp（同一容器的可写虚拟根）。
+  local WEX="$CR/tmp/dshago-ptrace-exact-write.tmp"
+  rm -f "$WEX"
+  ev write-exact-allow "$B" --audit "$OUTDIR/write-exact-allow.jsonl" --read "$AL" --write "=$WEX" \
+    -- "$T/target-openat" "$WEX" w
+  rm -f "$WEX"
+  ev write-exact-deny "$B" --audit "$OUTDIR/write-exact-deny.jsonl" --read "$AL" --write "=$CR/tmp/other-name.tmp" \
+    -- "$T/target-openat" "$WEX" w
+  rm -f "$WEX"
+
+  banner "8/18 符号链接逃逸（白名单内软链指向白名单外）"
   ln -sfn /etc/hostname "$T/escape-link"
   ev symlink-escape "$B" --audit "$OUTDIR/symlink-escape.jsonl" --read "$AL:/tmp" -- "$T/target-openat" "$T/escape-link" r
 
-  banner "7/10 子进程/后代跟随（sh -c 起静态目标，命中后代那次 open）"
+  banner "9/18 子进程/后代跟随（sh -c 起静态目标，命中后代那次 open）"
   ev child-follow "$B" --audit "$OUTDIR/child-follow.jsonl" --read "$AL:/tmp:$RT" -- /bin/sh -c "$T/target-openat /etc/hostname r"
 
-  banner "8/10 多线程跟随（4 个 pthread 各自 open）"
+  banner "10/18 多线程跟随（4 个 pthread 各自 open）"
   ev threads "$B" --audit "$OUTDIR/threads.jsonl" --read "$AL:/tmp" -- "$T/target-threads" /etc/hostname 4
 
-  banner "9/10 connect 允许/拒绝（本地监听 $PORT_OK / $PORT_NO）"
+  banner "11/18 connect 允许/拒绝（本地监听 $PORT_OK / $PORT_NO；白名单 ⇒ enforce）"
   # 监听用静态目标自带 socket 逻辑太绕，这里用 node 起一个一次性 listener（端口避开 3080/8080）
-  "$NODE" -e "const n=require('net');const s=n.createServer(c=>c.end());s.listen($PORT_OK,'127.0.0.1',()=>setTimeout(()=>process.exit(0),2500));" &
+  "$NODE" -e "const n=require('net');const s=n.createServer(c=>c.end());s.listen($PORT_OK,'127.0.0.1',()=>setTimeout(()=>process.exit(0),4500));" &
   local listener=$!
   sleep 0.7
   ev connect-allow "$B" --audit "$OUTDIR/connect-allow.jsonl" --connect "127.0.0.1:$PORT_OK" -- "$T/target-connect" 127.0.0.1 "$PORT_OK"
   ev connect-deny "$B" --audit "$OUTDIR/connect-deny.jsonl" --connect "127.0.0.1:$PORT_OK" -- "$T/target-connect" 127.0.0.1 "$PORT_NO"
+
+  banner "12/18 connect audit（只审计不拦：未在白名单的端口照样放行）"
+  ev connect-audit "$B" --audit "$OUTDIR/connect-audit.jsonl" --connect-audit --connect "127.0.0.1:$PORT_OK" \
+    -- "$T/target-connect" 127.0.0.1 "$PORT_NO"
+
+  banner "13/18 connect enforce（DSHAGO_PTRACE_CONNECT=enforce + ALLOW 白名单：拦未列端口）"
+  ev connect-enforce-allow env DSHAGO_PTRACE_CONNECT=enforce DSHAGO_PTRACE_CONNECT_ALLOW="127.0.0.1:$PORT_OK" \
+    "$B" --audit "$OUTDIR/connect-enforce-allow.jsonl" -- "$T/target-connect" 127.0.0.1 "$PORT_OK"
+  ev connect-enforce-deny env DSHAGO_PTRACE_CONNECT=enforce DSHAGO_PTRACE_CONNECT_ALLOW="127.0.0.1:$PORT_OK" \
+    "$B" --audit "$OUTDIR/connect-enforce-deny.jsonl" -- "$T/target-connect" 127.0.0.1 "$PORT_NO"
   kill "$listener" 2>/dev/null
   wait "$listener" 2>/dev/null
 
-  banner "10/10 空设备回归（WRITE 未配置 ⇒ 写一律拒，但 /dev/null 必须放行）"
+  banner "14/18 exec 精确匹配（'=目标路径' 放行；不在表里则 exec 被拒）"
+  ev exec-exact-allow "$B" --audit "$OUTDIR/exec-exact-allow.jsonl" \
+    --read "$AL:/etc:/tmp:$RT" --exec "=$T/target-openat" -- /bin/sh -c "$T/target-openat /etc/hostname r"
+  ev exec-exact-deny "$B" --audit "$OUTDIR/exec-exact-deny.jsonl" \
+    --read "$AL:/etc:/tmp:$RT" --exec "=/nonexistent/dshago-not-allowlisted" -- /bin/sh -c "$T/target-openat /etc/hostname r"
+
+  banner "15/18 fastpath vs syscall（同一拒绝用例两条路径都要 EACCES；stops 数看 done 行）"
+  ev fastpath-deny-open "$B" --read "$AL:/tmp" -- "$T/target-openat" /etc/hostname r
+  ev syscall-deny-open env DSHAGO_PTRACE_FASTPATH=0 "$B" --read "$AL:/tmp" -- "$T/target-openat" /etc/hostname r
+  ev fastpath-deny-connect "$B" --connect "127.0.0.1:$PORT_OK" -- "$T/target-connect" 127.0.0.1 "$PORT_NO"
+  ev syscall-deny-connect env DSHAGO_PTRACE_FASTPATH=0 "$B" --connect "127.0.0.1:$PORT_OK" -- "$T/target-connect" 127.0.0.1 "$PORT_NO"
+
+  banner "16/18 空设备回归（WRITE 未配置 ⇒ 写一律拒，但 /dev/null 必须放行）"
   # 这条专门盯 bionic 那个必崩坑：真机 linker 启动时要写 /dev/null，
   # 若内建豁免被删掉，这条会变成 exit=13/139（而不是 0）。
   ev dev-null-allow "$B" --audit "$OUTDIR/dev-null-allow.jsonl" --read "$(alias_forms "$T")" -- "$T/target-openat" /dev/null w
 
-  banner "11/11 node 真实目标 + 开销"
+  banner "17/18 node 真实目标 + 开销"
   if [ -x "$NODE" ]; then
     ev node-baseline "$NODE" -e 'console.log("node-ok", process.version)'
     # 真目标 × 严格白名单：node 本体起来、且**越界写真的被拒**（node 自己抓 errno 打印）
@@ -319,9 +380,12 @@ cmd_evidence() {
     ev static-deny "$B" --audit "$OUTDIR/static-deny.jsonl" --read "$(alias_forms "$T"):$(alias_forms /tmp)" \
       -- "$T/target-svc" /etc/hostname
   fi
+  local NODE_READ_N="$(alias_forms /opt | cut -d: -f1):/opt:/usr:/system:/data:/dev:/proc:/sys:/tmp:/etc"
+  ev fastpath-node-start "$B" --read "$NODE_READ_N" --write "$(alias_forms /tmp):/dev/null" -- "$NODE" -e 1
+  ev syscall-node-start env DSHAGO_PTRACE_FASTPATH=0 "$B" --read "$NODE_READ_N" --write "$(alias_forms /tmp):/dev/null" -- "$NODE" -e 1
   cmd_bench 5000 > "$OUTDIR/bench.txt" 2>&1 || log "bench 未跑完（不阻塞，见 bench.txt）"
 
-  banner "12/12 真 bionic 复现（Android 10 / /system/bin/linker64；无 Android 环境则跳过）"
+  banner "18/18 真 bionic 复现（Android 10 / /system/bin/linker64；无 Android 环境则跳过）"
   if [ -x /system/bin/linker64 ] && [ -x "$BIN_ANDROID" ]; then
     cmd_bionic > "$OUTDIR/bionic-selftest.txt" 2>&1
     local brc=$?

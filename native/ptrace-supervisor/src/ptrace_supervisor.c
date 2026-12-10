@@ -16,13 +16,27 @@
  *   返回 -ENOSYS）跳过本次调用，同时把 x0 置 -EACCES(13)；随后的 syscall-exit-stop 上再写
  *   一次 x0 = -EACCES（两者都写，实测更稳，见 README「为什么两个寄存器都写」）。
  *
+ * **性能快路径（seccomp RET_TRACE，v1.1）**：`PTRACE_SYSCALL` 会让每个 syscall 停两次，
+ * 与「进程做了多少 syscall」线性相关（历史实测 openat ×15～×21 开销）。现在默认走快路径：
+ *   子进程 TRACEME 后、exec 之前装一个 seccomp-BPF：**只对**
+ *   openat/openat2/connect/execve/execveat 返回 SECCOMP_RET_TRACE，其余 SECCOMP_RET_ALLOW；
+ *   父进程加 PTRACE_O_TRACESECCOMP，只在 PTRACE_EVENT_SECCOMP 停一次（其余 syscall 不再停）。
+ *   拒绝时在 seccomp-stop 上把 x8 置 -1，并用**一次性** PTRACE_SYSCALL 收该调用的 exit-stop
+ *   把 x0 钉成 -EACCES，之后立刻回到 PTRACE_CONT。
+ *   启动前先跑一个探针子进程验证「装了 filter 之后真能收到 PTRACE_EVENT_SECCOMP」；装不上 /
+ *   收不到（老内核、被裁掉的 seccomp、RET_TRACE 不生效的仿真层）就**自动回退** PTRACE_SYSCALL
+ *   全停路径，行为与旧版完全一致。`DSHAGO_PTRACE_FASTPATH=0` / `--fastpath 0` 可强制回退。
+ *
  * allowlist（env，均可用 `--read/--write/...` 覆盖；READ/WRITE/EXEC 用 ':' 分隔，
  * CONNECT 用 ','/';'/空白分隔，因为 host:port 里本来就有 ':'）：
- *   DSHAGO_PTRACE_READ=/a:/b          允许**读**（不含写意图的 openat）的前缀
+ *   DSHAGO_PTRACE_READ=/a:/b          允许**读**（不含写意图的 openat）的前缀；`=/a/file` 表示精确匹配
  *   DSHAGO_PTRACE_WRITE=/c            允许**写**（O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND|O_TMPFILE）的前缀
- *   DSHAGO_PTRACE_CONNECT=host:port,… 允许 connect 的目标（也接受 host、:port、*:port、/unix/path）
- *   DSHAGO_PTRACE_EXEC=/usr/bin:/bin  允许 execve/execveat 的路径前缀
+ *   DSHAGO_PTRACE_CONNECT=…           见下：逗号/分号/空白分隔的白名单，或 audit / enforce
+ *   DSHAGO_PTRACE_CONNECT_MODE=audit|enforce   连接模式（默认：给了白名单就 enforce，否则不管）
+ *   DSHAGO_PTRACE_CONNECT_ALLOW=…     白名单（模式由 *_MODE 或 *_CONNECT=audit|enforce 给出时用）
+ *   DSHAGO_PTRACE_EXEC=/usr/bin:/bin  允许 execve/execveat 的路径前缀；`=` 前缀表示精确匹配
  *   DSHAGO_PTRACE_MODE=enforce|audit  audit = 只审计不拒绝（默认 enforce）
+ *   DSHAGO_PTRACE_FASTPATH=0|1        seccomp RET_TRACE 快路径（默认 1 = 自动探测；0 = 强制 PTRACE_SYSCALL）
  *   DSHAGO_PTRACE_AUDIT=<path>        JSONL 审计文件（默认不打文件，只在 stderr 打摘要）
  *   DSHAGO_PTRACE_AUDIT_ALLOW=0       只记 deny / fail-open（默认 1 = 全都记）
  *   DSHAGO_PTRACE_QUIET=1             不打 stderr 决策行
@@ -30,7 +44,7 @@
  * 语义（"配了哪一类才管哪一类"，都没配就退化成纯直通，只在审计里留痕）：
  *   - 写意图的 openat：必须命中 WRITE；WRITE 未配置 → 一律拒绝（只白名单读时不该放写）。
  *   - 非写意图的 openat：必须命中 READ；READ 未配置 → 放行。
- *   - connect：CONNECT 未配置 → 放行；配置了 → 必须命中。
+ *   - connect：CONNECT 未配置 → 放行；audit 模式 → 一律放行但记账；enforce 模式 → 必须命中白名单。
  *   - execve/execveat：EXEC 未配置 → 放行；配置了 → 必须命中。
  *   - 路径同时按「字面绝对路径」与「realpath 后的规范路径」判定，**两个都必须命中**，
  *     所以 `/allowed/link → /etc/shadow` 这类符号链接逃逸会被拒（见 test/ 与报告）。
@@ -47,11 +61,13 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -67,6 +83,11 @@
 /* 只用 kernel uapi 头（glibc 与 NDK/bionic 都有），不 include <sys/ptrace.h>：
  * 它和 <linux/ptrace.h> 之间 PTRACE_* 宏重定义会打架。ptrace() 一律走 syscall()。 */
 #include <linux/ptrace.h>
+
+/* seccomp BPF 快路径：BPF 程序只用 uapi 头构造（NDK sysroot 里有）。 */
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 
 #ifndef PTRACE_GETREGSET
 #define PTRACE_GETREGSET 0x4204
@@ -98,6 +119,12 @@
 #ifndef PTRACE_EVENT_FORK
 #define PTRACE_EVENT_FORK 1
 #endif
+#ifndef PTRACE_EVENT_SECCOMP
+#define PTRACE_EVENT_SECCOMP 7
+#endif
+#ifndef PTRACE_O_TRACESECCOMP
+#define PTRACE_O_TRACESECCOMP 0x00000080
+#endif
 #ifndef PTRACE_SYSCALL_INFO_ENTRY
 #define PTRACE_SYSCALL_INFO_ENTRY 1
 #define PTRACE_SYSCALL_INFO_EXIT 2
@@ -106,8 +133,34 @@
 #ifndef __WALL
 #define __WALL 0x40000000
 #endif
+#ifndef SECCOMP_RET_ALLOW
+#define SECCOMP_RET_ALLOW 0x7fff0000U
+#endif
+#ifndef SECCOMP_RET_TRACE
+#define SECCOMP_RET_TRACE 0x7ff00000U
+#endif
+#ifndef SECCOMP_MODE_FILTER
+#define SECCOMP_MODE_FILTER 2
+#endif
+#ifndef SECCOMP_SET_MODE_FILTER
+#define SECCOMP_SET_MODE_FILTER 1
+#endif
+#ifndef PR_SET_NO_NEW_PRIVS
+#define PR_SET_NO_NEW_PRIVS 38
+#endif
+#ifndef PR_SET_SECCOMP
+#define PR_SET_SECCOMP 22
+#endif
+/* 少数 libc 头里没有 SYS_seccomp（但内核系统调用号是固定的）：给个兜底。 */
+#ifndef SYS_seccomp
+#if defined(__aarch64__)
+#define SYS_seccomp 277
+#else
+#define SYS_seccomp 317
+#endif
+#endif
 
-#define VERSION "1.0.0"
+#define VERSION "1.1.0"
 
 /* syscall 号（aarch64 核准：asm-generic/unistd.h；x86_64 兜底仅为方便在别的机器上自测）。 */
 #if defined(__aarch64__)
@@ -198,7 +251,9 @@ static prefix_list g_exec;
 static conn_entry g_conn[MAX_ENTRIES];
 static size_t g_conn_count;
 static int g_conn_configured;
-static int g_conn_audit_only; /* --connect-audit：连接只审计不拒绝（默认集成用，避免挡 dsh 出网） */
+/* 连接模式：-1 = 自动（有白名单 ⇒ enforce，无白名单 ⇒ 不管）；0 = audit（只审计不拦）；
+ * 1 = enforce（必须命中白名单）。dsh 默认集成用 audit，避免一刀切挡掉模型 API 出网。 */
+static int g_conn_mode = -1;
 
 static tid_state g_tids[MAX_TIDS];
 static mem_cache_entry g_mem[MAX_TIDS];
@@ -216,6 +271,16 @@ static int g_started;
 static long g_decisions, g_denies, g_failopens;
 static int g_get_syscall_info = -1; /* -1 未知，1 可用，0 不可用 */
 static int g_info_probe = 8;        /* 还愿意试几次 PTRACE_GET_SYSCALL_INFO */
+
+/* ---- seccomp RET_TRACE 快路径 ---- */
+static int g_want_fastpath = 1; /* 命令行/env 允许尝试快路径（1 默认；0 = 强制 PTRACE_SYSCALL） */
+static int g_fastpath;          /* 本次真正启用快路径（探测+安装都成功） */
+static int g_fastpath_probed;   /* 探测过（避免重复 fork 探针） */
+static int g_probe_ok;          /* 探针结论：1 = 本环境支持 RET_TRACE 快路径 */
+static int g_setup_fallback;    /* 快路径启动失败 → 退回 PTRACE_SYSCALL 重新 fork */
+static long g_stops;            /* ptrace stop 总次数（性能证据） */
+static long g_seccomp_events;   /* PTRACE_EVENT_SECCOMP 次数（快路径证据） */
+static volatile sig_atomic_t g_probe_alarm; /* 探测超时标志 */
 
 /* ------------------------------------------------------------------ 小工具 */
 
@@ -326,8 +391,12 @@ static void list_add_raw(prefix_list *list, const char *item, size_t len) {
   if (list->count >= MAX_ENTRIES || len == 0) return;
   char *copy = strndup(item, len);
   if (copy == NULL) return;
-  size_t n = strlen(copy);
-  while (n > 1 && copy[n - 1] == '/') copy[--n] = '\0';
+  /* '=' 开头 = 精确匹配条目（`=/etc/hosts` 只能命中这个文件，不命中 /etc/hosts.d）；
+   * 精确条目不做尾斜杠折叠（路径要逐字节相等）。 */
+  if (copy[0] != '=') {
+    size_t n = strlen(copy);
+    while (n > 1 && copy[n - 1] == '/') copy[--n] = '\0';
+  }
   list->items[list->count++] = copy;
   list->configured = 1;
 }
@@ -342,6 +411,21 @@ static void list_add(prefix_list *list, const char *item, size_t len) {
   char *copy = strndup(item, len);
   if (copy == NULL) return;
   list_add_raw(list, copy, strlen(copy));
+  /* 精确条目也补 realpath 别名：路径虚拟化环境下同一个文件有多种写法。 */
+  if (copy[0] == '=') {
+    char resolved[PATH_MAX];
+    if (realpath(copy + 1, resolved) != NULL && strcmp(resolved, copy + 1) != 0) {
+      char *alt = malloc(strlen(resolved) + 2);
+      if (alt != NULL) {
+        alt[0] = '=';
+        strcpy(alt + 1, resolved);
+        list_add_raw(list, alt, strlen(alt));
+        free(alt);
+      }
+    }
+    free(copy);
+    return;
+  }
   char resolved[PATH_MAX];
   /* 注意**不要**自动加入 "/"：本容器的 realpath 会把虚拟根（$CORTEX_ROOT）解析成 "/"，
    * 一旦把 "/" 塞进白名单就等于什么都不管了（entry_match 里 "/" 匹配一切绝对路径）。
@@ -365,6 +449,7 @@ static void list_parse_env(prefix_list *list, const char *value, const char *sep
 /** 前缀命中：条目 "*" 或 "/" 命中一切；否则要求正好相等或后一个字符是 '/'。 */
 static int entry_match(const char *path, const char *entry) {
   if (path == NULL || entry == NULL || *entry == '\0') return 0;
+  if (entry[0] == '=') return strcmp(path, entry + 1) == 0; /* 精确匹配 */
   if (strcmp(entry, "*") == 0) return 1;
   size_t n = strlen(entry);
   if (n == 1 && entry[0] == '/') return path[0] == '/';
@@ -658,6 +743,14 @@ static void conn_add(const char *item) {
     }
   }
   if (strcmp(e->host, "*") == 0 || strcmp(e->host, "0.0.0.0") == 0 || e->host[0] == '\0') e->any_host = 1;
+  /* 去重：start.js 会同时从 DSHAGO_PTRACE_CONNECT 和 _ALLOW 传同一批本地端口。 */
+  for (size_t i = 0; i < g_conn_count; i++) {
+    conn_entry *seen = &g_conn[i];
+    if (seen->is_path == e->is_path && seen->any_host == e->any_host && seen->port == e->port &&
+        strcmp(seen->host, e->host) == 0) {
+      return;
+    }
+  }
   g_conn_count++;
 }
 
@@ -759,6 +852,12 @@ static int is_write_intent(long flags) {
 #endif
 }
 
+/** 连接策略：0 = audit（只记录）、1 = enforce（必须命中白名单）、-1 = 无策略（不管）。 */
+static int connect_mode(void) {
+  if (g_conn_mode >= 0) return g_conn_mode;
+  return g_conn_configured ? 1 : -1;
+}
+
 /**
  * 拦截入口：在 syscall-entry（或 seccomp event）stop 上判定并落审计。
  * 返回 1 = 允许，0 = 拒绝（调用方负责把 x8 置 -1、x0 置 -EACCES）。
@@ -842,9 +941,9 @@ static int decide(pid_t tid, long nr, const a64_regs *regs) {
   if (nr == NR_CONNECT) {
     unsigned long sa_ptr = regs->regs[1];
     unsigned char sa[MAX_SOCKADDR];
-    /* 只看不拦模式（--connect-audit / DSHAGO_PTRACE_CONNECT=audit）：连接一律放行但记账。
+    /* 只看不拦模式（--connect-audit / DSHAGO_PTRACE_CONNECT=audit / *_MODE=audit）：一律放行但记账。
      * dsh 自己要出网（模型 API），一刀切拦端口会把 agent 打死，所以默认只审计出网目标。 */
-    if (g_conn_audit_only) {
+    if (connect_mode() == 0) {
       char peer[192];
       if (read_bytes(tid, sa_ptr, sa, sizeof(sa)) <= 2) {
         audit_line("allow", "connect", tid, nr, "(unreadable)", "connect", "audit-only", "connect-audit");
@@ -899,7 +998,7 @@ static int decide(pid_t tid, long nr, const a64_regs *regs) {
     }
     if (family == AF_UNIX) snprintf(target, sizeof(target), "%s", host1);
     else snprintf(target, sizeof(target), "%s:%d", host1, port);
-    if (!g_conn_configured) {
+    if (connect_mode() != 1) {
       audit_line("allow", "connect", tid, nr, target, "connect", "none", "no-connect-allowlist");
       return 1;
     }
@@ -957,17 +1056,164 @@ static int apply_errno(pid_t tid, int err) {
   return set_regs(tid, &regs);
 }
 
+/* ------------------------------------------------- seccomp RET_TRACE 快路径 */
+
+#if defined(__aarch64__)
+#define SECCOMP_AUDIT_ARCH AUDIT_ARCH_AARCH64
+#elif defined(__x86_64__)
+#define SECCOMP_AUDIT_ARCH AUDIT_ARCH_X86_64
+#else
+#define SECCOMP_AUDIT_ARCH AUDIT_ARCH_AARCH64
+#endif
+
+/**
+ * 装 seccomp filter：**只对** 5 个目标 syscall 返回 SECCOMP_RET_TRACE，其余 SECCOMP_RET_ALLOW。
+ * 装法两条路：seccomp(2) 直调；容器里它是 ENOSYS（gVisor 系仿真层），回退 prctl(PR_SET_SECCOMP)。
+ * 两条路都先 PR_SET_NO_NEW_PRIVS（不需要 CAP_SYS_ADMIN）。
+ * 返回 1 = 装上了；0 = 本环境不支持（调用方回退 PTRACE_SYSCALL）。
+ */
+static int install_seccomp_trace_filter(void) {
+  struct sock_filter filter[] = {
+    /* 架构校验：不是本机架构就全放行（绝不能让 filter 把目标打成 ENOSYS）。 */
+    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (uint32_t)offsetof(struct seccomp_data, arch)),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SECCOMP_AUDIT_ARCH, 1, 0),
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (uint32_t)offsetof(struct seccomp_data, nr)),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, NR_OPENAT, 5, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, NR_OPENAT2, 4, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, NR_CONNECT, 3, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, NR_EXECVE, 2, 0),
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, NR_EXECVEAT, 1, 0),
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRACE),
+  };
+  struct sock_fprog prog;
+  memset(&prog, 0, sizeof(prog));
+  prog.len = (unsigned short)(sizeof(filter) / sizeof(filter[0]));
+  prog.filter = filter;
+  if (syscall(SYS_prctl, PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return 0;
+  if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog) != 0) {
+    if (errno != ENOSYS) return 0;
+    if (syscall(SYS_prctl, PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog, 0, 0) != 0) return 0;
+  }
+  return 1;
+}
+
+static void probe_alarm_handler(int sig) {
+  (void)sig;
+  g_probe_alarm = 1;
+}
+
+/**
+ * 探针：fork 一个子进程走**与真实 launch 相同**的安装路径，然后 openat(/dev/null)。
+ * 只有「filter 装上 + 父进程收到 PTRACE_EVENT_SECCOMP + 子进程拿到 fd」三者同时成立，
+ * 快路径才算可用（老内核 / 裁掉 seccomp / RET_TRACE 不生效的仿真层会在这里失败）。
+ * 超时 3s 用 SIGALRM 只置标志，不会把 supervisor 自己杀掉。
+ */
+static int probe_seccomp_fastpath(void) {
+  int pc[2] = { -1, -1 }; /* parent → child：'1' = 允许装 filter */
+  int cp[2] = { -1, -1 }; /* child → parent：装/触发结果（当前实现只看退出码） */
+  if (pipe(pc) != 0) return 0;
+  if (pipe(cp) != 0) {
+    close(pc[0]);
+    close(pc[1]);
+    return 0;
+  }
+  fflush(NULL);
+  pid_t pid = fork();
+  if (pid < 0) {
+    close(pc[0]); close(pc[1]); close(cp[0]); close(cp[1]);
+    return 0;
+  }
+  if (pid == 0) {
+    close(pc[1]);
+    close(cp[0]);
+    if (raw_ptrace(PTRACE_TRACEME, 0, NULL, NULL) != 0) _exit(1);
+    raise(SIGSTOP);
+    char decision = 0;
+    if (read(pc[0], &decision, 1) != 1 || decision != '1') _exit(2);
+    int installed = install_seccomp_trace_filter();
+    int fd = installed ? open("/dev/null", O_RDONLY) : -1; /* 这一条必须触发 RET_TRACE */
+    if (fd >= 0) close(fd);
+    char st = (installed && fd >= 0) ? '1' : '0';
+    ssize_t wr = write(cp[1], &st, 1);
+    (void)wr;
+    _exit(st == '1' ? 0 : 3);
+  }
+  close(pc[0]);
+  close(cp[1]);
+  int ok = 0;
+  int status = 0;
+  if (waitpid(pid, &status, 0) == pid && WIFSTOPPED(status)) {
+    struct sigaction sa, old;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = probe_alarm_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigaction(SIGALRM, &sa, &old);
+    g_probe_alarm = 0;
+    alarm(3);
+    long opts = PTRACE_O_TRACESECCOMP | PTRACE_O_TRACEEXEC | PTRACE_O_EXITKILL;
+    if (raw_ptrace(PTRACE_SETOPTIONS, pid, NULL, (void *)opts) == 0) {
+      char decision = '1';
+      if (write(pc[1], &decision, 1) == 1) {
+        close(pc[1]);
+        pc[1] = -1;
+        int done = 0;
+        int resume_sig = 0;
+        while (!done && !g_probe_alarm) {
+          if (raw_ptrace(PTRACE_CONT, pid, NULL, (void *)(long)resume_sig) != 0 && errno == ESRCH) break;
+          resume_sig = 0;
+          if (waitpid(pid, &status, __WALL) < 0) break;
+          if (WIFEXITED(status) || WIFSIGNALED(status)) {
+            ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+            done = 1;
+          } else if (WIFSTOPPED(status)) {
+            int sig = WSTOPSIG(status);
+            int event = status >> 16;
+            if (event != 0 || sig == SIGTRAP || sig == SIGSTOP || sig == SIGCONT || sig == SIGCHLD) {
+              continue; /* seccomp event / 普通 SIGTRAP：放行即可 */
+            }
+            resume_sig = sig; /* 其它信号原样转发 */
+          }
+        }
+      }
+    }
+    alarm(0);
+    sigaction(SIGALRM, &old, NULL);
+  }
+  if (!ok) {
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+  }
+  if (pc[1] >= 0) close(pc[1]);
+  close(cp[0]);
+  g_fastpath_probed = 1;
+  return ok;
+}
+
 /* ---------------------------------------------------------------- 主循环 */
 
-static void resume_tid(pid_t tid, int sig) {
-  if (raw_ptrace(PTRACE_SYSCALL, tid, NULL, (void *)(long)sig) != 0 && errno != ESRCH) {
-    if (g_verbose) warnf("PTRACE_SYSCALL tid=%ld sig=%d 失败: %s", (long)tid, sig, strerror(errno));
+/** 恢复 tracee 的请求号：快路径用 PTRACE_CONT（不产生 syscall-stop），回退路径用 PTRACE_SYSCALL。 */
+static int resume_request(void) { return g_fastpath ? PTRACE_CONT : PTRACE_SYSCALL; }
+
+static void resume_with(pid_t tid, int request, int sig) {
+  if (raw_ptrace(request, tid, NULL, (void *)(long)sig) != 0 && errno != ESRCH) {
+    if (g_verbose) {
+      warnf("resume req=%d tid=%ld sig=%d 失败: %s", request, (long)tid, sig, strerror(errno));
+    }
   }
 }
 
-static long set_options(pid_t tid) {
+static void resume_tid(pid_t tid, int sig) { resume_with(tid, resume_request(), sig); }
+
+/** 只为收「被拒调用」的 exit-stop 临时走一次 PTRACE_SYSCALL，之后回默认恢复方式。 */
+static void resume_tid_syscall(pid_t tid, int sig) { resume_with(tid, PTRACE_SYSCALL, sig); }
+
+static long set_options(pid_t tid, int with_seccomp) {
   long options = PTRACE_O_TRACECLONE | PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK |
                  PTRACE_O_TRACEEXEC | PTRACE_O_TRACESYSGOOD | PTRACE_O_EXITKILL;
+  if (with_seccomp) options |= PTRACE_O_TRACESECCOMP;
   errno = 0;
   long ret = raw_ptrace(PTRACE_SETOPTIONS, tid, NULL, (void *)options);
   if (ret != 0) {
@@ -983,7 +1229,7 @@ static void ensure_options(pid_t tid) {
   tid_state *st = tid_get(tid);
   if (st == NULL) st = tid_add(tid);
   if (st == NULL || st->options_set) return;
-  if (set_options(tid) == 0) st->options_set = 1;
+  if (set_options(tid, g_fastpath) == 0) st->options_set = 1;
 }
 
 static int info_query(pid_t tid, int *kind, long *nr_out) {
@@ -1095,6 +1341,39 @@ static void handle_syscall_stop(pid_t tid, int is_entry, const a64_regs *pre_reg
   resume_tid(tid, 0);
 }
 
+/**
+ * PTRACE_EVENT_SECCOMP：快路径上**唯一**会为「目标 syscall」停一次的 stop。
+ *   放行 ⇒ 直接 PTRACE_CONT（该 syscall 正常执行，后面不再有 entry/exit 停）；
+ *   拒绝 ⇒ x8=-1 + x0=-EACCES，然后**临时** PTRACE_SYSCALL 收这次调用的 exit-stop
+ *         （真内核会用 -ENOSYS 覆写 x0，所以 handle_syscall_stop 会再钉一次），随后回 CONT。
+ */
+static void handle_seccomp_stop(pid_t tid) {
+  tid_state *st = tid_get(tid);
+  if (st == NULL) st = tid_add(tid);
+  a64_regs regs;
+  if (st == NULL || get_regs(tid, &regs) != 0) {
+    warnf("fail-open: tid=%ld seccomp-stop 读寄存器失败（%s）", (long)tid, strerror(errno));
+    resume_tid(tid, 0);
+    return;
+  }
+  long nr = (long)(int64_t)regs.regs[REG_NR];
+  st->in_syscall = 1; /* entry 语义，让随后的 exit-stop 能被 classify_stop 认出 */
+  if (nr == NR_OPENAT || nr == NR_OPENAT2 || nr == NR_CONNECT || nr == NR_EXECVE ||
+      nr == NR_EXECVEAT || nr == NR_OPEN) {
+    if (!decide(tid, nr, &regs)) {
+      if (apply_deny(tid) != 0) {
+        warnf("fail-open: tid=%ld 写寄存器失败（%s），本次调用未拒绝", (long)tid, strerror(errno));
+        resume_tid(tid, 0);
+        return;
+      }
+      st->pending_deny = 1;
+      resume_tid_syscall(tid, 0);
+      return;
+    }
+  }
+  resume_tid(tid, 0);
+}
+
 static void handle_event_stop(pid_t tid, int event) {
   if (event == PTRACE_EVENT_FORK || event == PTRACE_EVENT_VFORK || event == PTRACE_EVENT_CLONE) {
     unsigned long msg = 0;
@@ -1172,10 +1451,12 @@ static int run_selftest(void) {
   int ok = (code == EACCES);
   fprintf(stdout,
           "{\"selftest\":%s,\"trace\":%s,\"get_syscall_info\":%s,\"exit\":%d,\"expected_exit\":%d,"
-          "\"decisions\":%ld,\"denies\":%ld,\"failopens\":%ld,\"arch\":\"%s\",\"version\":\"%s\"}\n",
+          "\"decisions\":%ld,\"denies\":%ld,\"failopens\":%ld,\"stops\":%ld,\"seccomp_events\":%ld,"
+          "\"fastpath\":%s,\"arch\":\"%s\",\"version\":\"%s\"}\n",
           ok ? "true" : "false", ok ? "true" : "false",
           g_get_syscall_info == 1 ? "true" : "false",
-          code, EACCES, g_decisions, g_denies, g_failopens,
+          code, EACCES, g_decisions, g_denies, g_failopens, g_stops, g_seccomp_events,
+          g_fastpath ? "true" : "false",
 #if defined(__aarch64__)
           "aarch64",
 #else
@@ -1197,7 +1478,9 @@ static void usage(FILE *out) {
       "  --read PREFIX        追加读白名单（可重复；与 env DSHAGO_PTRACE_READ 叠加）\n"
       "  --write PREFIX       追加写白名单\n"
       "  --connect SPEC       追加 connect 白名单（host:port / host / :port / /unix/path）\n"
+      "  --connect-mode MODE  connect 模式：audit（只审计，默认）| enforce（必须命中白名单）\n"
       "  --exec PREFIX        追加 exec 白名单\n"
+      "  --fastpath 0|1       seccomp RET_TRACE 快路径（默认 1 = 自动探测；0 = 强制 PTRACE_SYSCALL）\n"
       "  --audit PATH         JSONL 审计文件（默认 env DSHAGO_PTRACE_AUDIT，未设则无文件审计）\n"
       "  --mode MODE          enforce（默认）| audit（只审计不拒绝）\n"
       "  --audit-allow 0|1    是否记 allow 行（默认 1；0 = 只记 deny/fail-open）\n"
@@ -1208,15 +1491,19 @@ static void usage(FILE *out) {
       "  --version            版本\n"
       "  -h, --help           本帮助\n"
       "\n"
-      "env: DSHAGO_PTRACE_READ/WRITE/EXEC 用 ':' 分隔前缀；DSHAGO_PTRACE_CONNECT 用 ','/';'/空白\n"
-      "     分隔（host:port 里自带 ':'）。语义：配了哪一类才管哪一类；WRITE 未配时写意图一律拒。\n"
-      "     解析失败一律 fail-open（放行 + 审计 reason）。\n",
+      "env: DSHAGO_PTRACE_READ/WRITE/EXEC 用 ':' 分隔；条目默认为**前缀**（目录），以 '=' 开头的\n"
+      "     条目为**精确匹配**（如 '=/etc/hosts'）。DSHAGO_PTRACE_CONNECT 用 ','/';'/空白分隔\n"
+      "     （host:port 里自带 ':'），值恰为 audit|enforce 时表示模式；也可用\n"
+      "     DSHAGO_PTRACE_CONNECT_MODE 与 DSHAGO_PTRACE_CONNECT_ALLOW 分开给。\n"
+      "     DSHAGO_PTRACE_FASTPATH=0 强制回退 PTRACE_SYSCALL；DSHAGO_PTRACE_MODE=audit 只审计。\n"
+      "     语义：配了哪一类才管哪一类；WRITE 未配时写意图一律拒；解析失败一律 fail-open。\n",
       out);
 }
 
 static void print_config(void) {
   printf("{\"version\":\"%s\",\"arch\":\"%s\",\"syscalls\":{\"openat\":%d,\"openat2\":%d,\"connect\":%d,"
          "\"execve\":%d,\"execveat\":%d},\"mode\":\"%s\",\"audit\":%s,\"quiet\":%s,"
+         "\"fastpath\":{\"requested\":%s,\"probe\":%s},\"connect_mode\":\"%s\","
          "\"allowlists\":{\"read\":%d,\"write\":%d,\"exec\":%d,\"connect\":%d},"
          "\"allowlist_configured\":{\"read\":%s,\"write\":%s,\"exec\":%s,\"connect\":%s},"
          "\"entries\":{",
@@ -1228,7 +1515,10 @@ static void print_config(void) {
 #endif
          NR_OPENAT, NR_OPENAT2, NR_CONNECT, NR_EXECVE, NR_EXECVEAT,
          g_enforce ? "enforce" : "audit", g_audit_path ? g_audit_path : "null",
-         g_quiet ? "true" : "false", (int)g_read.count, (int)g_write.count, (int)g_exec.count,
+         g_quiet ? "true" : "false", g_want_fastpath ? "true" : "false",
+         g_probe_ok ? "true" : "false",
+         connect_mode() == 0 ? "audit" : (connect_mode() == 1 ? "enforce" : "off"),
+         (int)g_read.count, (int)g_write.count, (int)g_exec.count,
          (int)g_conn_count, g_read.configured ? "true" : "false",
          g_write.configured ? "true" : "false", g_exec.configured ? "true" : "false",
          g_conn_configured ? "true" : "false");
@@ -1287,7 +1577,7 @@ int main(int argc, char **argv) {
     if (strcmp(a, "--") == 0) { i++; break; }
     if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) { usage(stdout); return 0; }
     if (strcmp(a, "--version") == 0) {
-      printf("ptrace-supervisor %s (PTRACE_SYSCALL；fail-open；aarch64 号已核准)\n", VERSION);
+      printf("ptrace-supervisor %s (seccomp RET_TRACE 快路径 + PTRACE_SYSCALL 回退；fail-open；aarch64 号已核准)\n", VERSION);
       return 0;
     }
     if (strcmp(a, "--print-config") == 0) { print_config(); return 0; }
@@ -1296,7 +1586,18 @@ int main(int argc, char **argv) {
     if (strcmp(a, "--write") == 0 && i + 1 < argc) { list_parse_env(&g_write, argv[i + 1], ":;"); i++; continue; }
     if (strcmp(a, "--exec") == 0 && i + 1 < argc) { list_parse_env(&g_exec, argv[i + 1], ":;"); i++; continue; }
     if (strcmp(a, "--connect") == 0 && i + 1 < argc) { conn_add(argv[i + 1]); g_conn_configured = 1; i++; continue; }
-    if (strcmp(a, "--connect-audit") == 0) { g_conn_configured = 1; g_conn_audit_only = 1; continue; }
+    if (strcmp(a, "--connect-audit") == 0) { g_conn_mode = 0; continue; }
+    if (strcmp(a, "--connect-mode") == 0 && i + 1 < argc) {
+      g_conn_mode = strcmp(argv[i + 1], "audit") == 0 ? 0 : 1;
+      i++;
+      continue;
+    }
+    if (strcmp(a, "--fastpath") == 0 && i + 1 < argc) {
+      const char *v = argv[i + 1];
+      g_want_fastpath = (strcmp(v, "0") != 0 && strcmp(v, "off") != 0 && strcmp(v, "no") != 0);
+      i++;
+      continue;
+    }
     if (strcmp(a, "--audit") == 0 && i + 1 < argc) { g_audit_path = argv[i + 1]; i++; continue; }
     if (strcmp(a, "--mode") == 0 && i + 1 < argc) { g_enforce = strcmp(argv[i + 1], "audit") != 0; i++; continue; }
     if (strcmp(a, "--audit-allow") == 0 && i + 1 < argc) { g_audit_allow = atoi(argv[i + 1]) != 0; i++; continue; }
@@ -1317,13 +1618,27 @@ int main(int argc, char **argv) {
   if ((env = getenv("DSHAGO_PTRACE_WRITE")) != NULL) list_parse_env(&g_write, env, ":;");
   if ((env = getenv("DSHAGO_PTRACE_EXEC")) != NULL) list_parse_env(&g_exec, env, ":;");
   if ((env = getenv("DSHAGO_PTRACE_CONNECT")) != NULL) {
-    /* 值恰为 "audit" ⇒ 只审计连接、不拒绝（默认集成用，避免一刀切挡掉 dsh 自己的出网）。 */
+    /* 值恰为 "audit"/"enforce" ⇒ 设连接模式；否则当成白名单（隐含 enforce，兼容旧用法）。 */
     const char *v = env;
     while (*v == ' ' || *v == '\t') v++;
-    if (strcmp(v, "audit") == 0) { g_conn_configured = 1; g_conn_audit_only = 1; }
+    if (strcmp(v, "audit") == 0) g_conn_mode = 0;
+    else if (strcmp(v, "enforce") == 0) g_conn_mode = 1;
     else parse_connect_env(env);
   }
+  /* 单独给模式/白名单：DSHAGO_PTRACE_CONNECT=audit|enforce + DSHAGO_PTRACE_CONNECT_ALLOW=host:port,… */
+  if ((env = getenv("DSHAGO_PTRACE_CONNECT_MODE")) != NULL) {
+    const char *v = env;
+    while (*v == ' ' || *v == '\t') v++;
+    if (strcmp(v, "audit") == 0) g_conn_mode = 0;
+    else if (strcmp(v, "enforce") == 0) g_conn_mode = 1;
+  }
+  if ((env = getenv("DSHAGO_PTRACE_CONNECT_ALLOW")) != NULL) parse_connect_env(env);
   if ((env = getenv("DSHAGO_PTRACE_MODE")) != NULL && strcmp(env, "audit") == 0) g_enforce = 0;
+  if ((env = getenv("DSHAGO_PTRACE_FASTPATH")) != NULL) {
+    const char *v = env;
+    while (*v == ' ' || *v == '\t') v++;
+    if (strcmp(v, "0") == 0 || strcmp(v, "off") == 0 || strcmp(v, "no") == 0) g_want_fastpath = 0;
+  }
   if (g_audit_path == NULL && (env = getenv("DSHAGO_PTRACE_AUDIT")) != NULL) g_audit_path = env;
   if ((env = getenv("DSHAGO_PTRACE_AUDIT_ALLOW")) != NULL) g_audit_allow = atoi(env) != 0;
   if ((env = getenv("DSHAGO_PTRACE_QUIET")) != NULL && atoi(env) != 0) g_quiet = 1;
@@ -1340,33 +1655,66 @@ int main(int argc, char **argv) {
     usage(stderr);
     return 2;
   }
-  if (!g_quiet) {
-    warnf("start mode=%s read=%zu write=%zu exec=%zu connect=%zu audit=%s",
-          g_enforce ? "enforce" : "audit", g_read.count, g_write.count, g_exec.count,
-          g_conn_count, g_audit_path ? g_audit_path : "(stderr only)");
-  }
   return run_supervisor(&argv[i]);
 }
 
-/* fork + TRACEME + 主等待循环。cmd_argv 以 NULL 结尾。 */
-static int run_supervisor(char **cmd_argv) {
+/** 一次 attempt 的状态复位（快路径启动失败后重 fork 回退时用）。 */
+static void reset_attempt_state(void) {
+  for (size_t k = 0; k < MAX_TIDS; k++) {
+    g_tids[k].used = 0;
+    g_tids[k].tid = -1;
+    if (g_mem[k].fd >= 0) close(g_mem[k].fd);
+    g_mem[k].fd = -1;
+  }
+  g_mem_count = 0;
+  g_main_pid = -1;
+  g_main_exit = -1;
+  g_main_done = 0;
+  g_started = 0;
+  g_fastpath = 0;
+  g_stops = 0;
+  g_seccomp_events = 0;
+}
+
+/**
+ * fork + TRACEME + 主等待循环。cmd_argv 以 NULL 结尾。
+ * want_fast=1：子进程在 exec 之前装 seccomp RET_TRACE filter（装不上就写 '0' 并自动回退）。
+ * 子进程先写「filter 安装结果」再 SIGSTOP，父进程在初始 stop 上读它 → 决定用 CONT 还是 SYSCALL。
+ */
+static int run_supervised_once(char **cmd_argv, int want_fast) {
+  reset_attempt_state();
+  int status_fd[2] = { -1, -1 };
+  if (pipe(status_fd) != 0) {
+    warnf("pipe 失败：%s", strerror(errno));
+    return 126;
+  }
   pid_t pid = fork();
   if (pid < 0) {
+    close(status_fd[0]);
+    close(status_fd[1]);
     warnf("fork 失败：%s", strerror(errno));
     return 126;
   }
   if (pid == 0) {
+    close(status_fd[0]);
     if (raw_ptrace(PTRACE_TRACEME, 0, NULL, NULL) != 0) {
       fprintf(stderr, "[ptrace] 子进程 PTRACE_TRACEME 失败：%s（无 tracer 权限？）\n", strerror(errno));
       _exit(125);
     }
-    raise(SIGSTOP); /* 等父进程把 SETOPTIONS 设好，避免丢掉 execve 的 entry-stop */
+    /* seccomp filter 必须在 exec 之前装（filter 跨 exec 保留，子孙继承）；失败不算错，回退即可。 */
+    int installed = want_fast ? install_seccomp_trace_filter() : 0;
+    char st = installed ? '1' : '0';
+    ssize_t wr = write(status_fd[1], &st, 1);
+    (void)wr;
+    close(status_fd[1]);
+    raise(SIGSTOP); /* 等父进程把 SETOPTIONS 设好，避免丢掉 execve 的 stop */
     setenv("DSHAGO_PTRACE_SUPERVISED", "1", 1);
     execvp(cmd_argv[0], cmd_argv);
     fprintf(stderr, "[ptrace] exec %s 失败：%s\n", cmd_argv[0], strerror(errno));
     _exit(errno == ENOENT ? 127 : 126);
   }
 
+  close(status_fd[1]);
   g_main_pid = pid;
   /* 把 TERM/INT/HUP/QUIT 转发给被跟进程：start.js 关服务时杀的是 supervisor 本身，
    * 直接退出虽然也有 PTRACE_O_EXITKILL 兜底（tracee 会被 SIGKILL），但那是硬杀，
@@ -1375,14 +1723,32 @@ static int run_supervisor(char **cmd_argv) {
   int status = 0;
   if (waitpid(pid, &status, 0) < 0) {
     warnf("等待子进程 SIGSTOP 失败：%s", strerror(errno));
+    close(status_fd[0]);
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
     return 126;
   }
+  if (!WIFSTOPPED(status)) {
+    close(status_fd[0]);
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 126;
+  }
+  char st = '0';
+  if (read(status_fd[0], &st, 1) != 1) st = '0';
+  close(status_fd[0]);
+  g_fastpath = (want_fast && st == '1');
+  if (!g_quiet) {
+    if (g_fastpath) fprintf(stderr, "[ptrace] fastpath=seccomp (RET_TRACE：只对这 5 个 syscall 停一次)\n");
+    else if (want_fast) fprintf(stderr, "[ptrace] fastpath=off (filter 安装失败 → 回退 PTRACE_SYSCALL)\n");
+    else fprintf(stderr, "[ptrace] fastpath=off (环境不支持 RET_TRACE → 回退 PTRACE_SYSCALL)\n");
+  }
   tid_state *main_state = tid_add(pid);
-  if (set_options(pid) != 0) {
+  if (set_options(pid, g_fastpath) != 0) {
     warnf("PTRACE_SETOPTIONS 失败：%s（无 tracer 权限：容器缺 CAP_SYS_PTRACE 且非父子关系？）",
           strerror(errno));
     kill(pid, SIGKILL);
     waitpid(pid, NULL, 0);
+    if (g_fastpath) g_setup_fallback = 1; /* filter 已装：只能重 fork 才能安全回退 */
     return 126;
   }
   if (main_state != NULL) main_state->options_set = 1;
@@ -1407,8 +1773,14 @@ static int run_supervisor(char **cmd_argv) {
       continue;
     }
     if (!WIFSTOPPED(status)) continue;
+    g_stops++;
     int sig = WSTOPSIG(status);
     int event = status >> 16;
+    if (event == PTRACE_EVENT_SECCOMP) {
+      g_seccomp_events++;
+      handle_seccomp_stop(tid);
+      continue;
+    }
     if (event != 0 && sig == SIGTRAP) { handle_event_stop(tid, event); continue; }
     {
       int is_entry = 0;
@@ -1429,15 +1801,48 @@ static int run_supervisor(char **cmd_argv) {
     else resume_tid(tid, sig);
   }
 
+  if (g_audit != NULL) fflush(g_audit);
+  if (!g_quiet) {
+    fprintf(stderr,
+            "[ptrace] done exit=%d decisions=%ld denies=%ld failopens=%ld stops=%ld "
+            "seccomp_events=%ld fastpath=%s syscall_info=%s\n",
+            g_main_exit < 0 ? 1 : g_main_exit, g_decisions, g_denies, g_failopens, g_stops,
+            g_seccomp_events, g_fastpath ? "seccomp" : "syscall",
+            g_get_syscall_info == 1 ? "yes" : "no");
+  }
+  return (g_main_done && g_main_exit >= 0) ? g_main_exit : 1;
+}
+
+/**
+ * 快路径入口：先探测（默认；DSHAGO_PTRACE_FASTPATH=0 可跳过），再启动。
+ * 探测/安装失败一律安静回退 PTRACE_SYSCALL 全停路径（行为与 1.0 版一致）。
+ */
+static int run_supervisor(char **cmd_argv) {
+  int want_fast = 0;
+  if (g_want_fastpath) {
+    if (!g_fastpath_probed) g_probe_ok = probe_seccomp_fastpath();
+    want_fast = g_probe_ok;
+  }
+  if (!g_quiet) {
+    warnf("start mode=%s fastpath=%s read=%zu write=%zu exec=%zu connect=%s(%zu) audit=%s",
+          g_enforce ? "enforce" : "audit",
+          want_fast ? "seccomp"
+                    : (g_want_fastpath ? "syscall(不可用，回退)" : "syscall(强制，DSHAGO_PTRACE_FASTPATH=0)"),
+          g_read.count, g_write.count, g_exec.count,
+          connect_mode() == 0 ? "audit" : (connect_mode() == 1 ? "enforce" : "off"),
+          g_conn_count, g_audit_path ? g_audit_path : "(stderr only)");
+  }
+  int code = run_supervised_once(cmd_argv, want_fast);
+  if (g_setup_fallback) {
+    g_setup_fallback = 0;
+    g_want_fastpath = 0;
+    if (!g_quiet) warnf("fastpath 启动失败 → 重 fork 回退 PTRACE_SYSCALL 全停路径");
+    code = run_supervised_once(cmd_argv, 0);
+  }
   if (g_audit != NULL) {
     fflush(g_audit);
     fclose(g_audit);
     g_audit = NULL;
   }
-  if (!g_quiet) {
-    fprintf(stderr, "[ptrace] done exit=%d decisions=%ld denies=%ld failopens=%ld syscall_info=%s\n",
-            g_main_exit < 0 ? 1 : g_main_exit, g_decisions, g_denies, g_failopens,
-            g_get_syscall_info == 1 ? "yes" : "no");
-  }
-  return (g_main_done && g_main_exit >= 0) ? g_main_exit : 1;
+  return code;
 }

@@ -1,13 +1,14 @@
 ### static-deny
 ### cmd: /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/build/ptrace-supervisor --audit /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/static-deny.jsonl --read /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test:/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test:/tmp:/data/user/0/org.cortex.terminal/files/cortex/tmp -- /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-svc /etc/hostname
 
-[ptrace] start mode=enforce read=6 write=0 exec=0 connect=0 audit=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/static-deny.jsonl
-[ptrace] allow openat pid=51692 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
-[ptrace] allow openat pid=51692 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
-[ptrace] allow openat pid=51692 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
-[ptrace] allow execve pid=51692 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
-[ptrace] enforcement on (target exec'd pid=51692)
-[ptrace] allow openat pid=51692 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-svc access=read rule=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test reason=ok
-[ptrace] deny openat pid=51692 target=/etc/hostname access=read rule=none reason=not-in-read-allowlist
-[ptrace] done exit=13 decisions=6 denies=1 failopens=0 syscall_info=yes
+[ptrace] start mode=enforce fastpath=seccomp read=6 write=0 exec=0 connect=off(0) audit=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/static-deny.jsonl
+[ptrace] fastpath=seccomp (RET_TRACE：只对这 5 个 syscall 停一次)
+[ptrace] allow openat pid=4061 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow openat pid=4061 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow openat pid=4061 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow execve pid=4061 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] enforcement on (target exec'd pid=4061)
+[ptrace] allow openat pid=4061 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-svc access=read rule=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test reason=ok
+[ptrace] deny openat pid=4061 target=/etc/hostname access=read rule=none reason=not-in-read-allowlist
+[ptrace] done exit=13 decisions=6 denies=1 failopens=0 stops=8 seccomp_events=6 fastpath=seccomp syscall_info=yes
 ### exit=13

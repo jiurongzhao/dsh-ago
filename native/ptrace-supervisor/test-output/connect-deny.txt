@@ -1,14 +1,15 @@
 ### connect-deny
 ### cmd: /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/build/ptrace-supervisor --audit /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/connect-deny.jsonl --connect 127.0.0.1:45997 -- /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-connect 127.0.0.1 45996
 
-[ptrace] start mode=enforce read=0 write=0 exec=0 connect=1 audit=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/connect-deny.jsonl
-[ptrace] allow openat pid=51665 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
-[ptrace] allow openat pid=51665 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
-[ptrace] allow openat pid=51665 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
-[ptrace] allow execve pid=51665 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
-[ptrace] enforcement on (target exec'd pid=51665)
-[ptrace] allow openat pid=51665 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-connect access=read rule=none reason=no-read-allowlist
-[ptrace] deny connect pid=51665 target=127.0.0.1:45996 access=connect rule=none reason=not-in-connect-allowlist
+[ptrace] start mode=enforce fastpath=seccomp read=0 write=0 exec=0 connect=enforce(1) audit=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/connect-deny.jsonl
+[ptrace] fastpath=seccomp (RET_TRACE：只对这 5 个 syscall 停一次)
+[ptrace] allow openat pid=3994 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow openat pid=3994 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow openat pid=3994 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow execve pid=3994 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] enforcement on (target exec'd pid=3994)
+[ptrace] allow openat pid=3994 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-connect access=read rule=none reason=no-read-allowlist
+[ptrace] deny connect pid=3994 target=127.0.0.1:45996 access=connect rule=none reason=not-in-connect-allowlist
 connect target=127.0.0.1:45996 rc=-1 errno=13(Permission denied)
-[ptrace] done exit=13 decisions=6 denies=1 failopens=0 syscall_info=yes
+[ptrace] done exit=13 decisions=6 denies=1 failopens=0 stops=8 seccomp_events=6 fastpath=seccomp syscall_info=yes
 ### exit=13

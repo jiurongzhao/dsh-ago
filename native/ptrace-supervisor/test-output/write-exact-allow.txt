@@ -1,0 +1,15 @@
+### write-exact-allow
+### cmd: /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/build/ptrace-supervisor --audit /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/write-exact-allow.jsonl --read /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test:/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test --write =/data/user/0/org.cortex.terminal/files/cortex/tmp/dshago-ptrace-exact-write.tmp -- /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat /data/user/0/org.cortex.terminal/files/cortex/tmp/dshago-ptrace-exact-write.tmp w
+
+[ptrace] start mode=enforce fastpath=seccomp read=3 write=1 exec=0 connect=off(0) audit=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/write-exact-allow.jsonl
+[ptrace] fastpath=seccomp (RET_TRACE：只对这 5 个 syscall 停一次)
+[ptrace] allow openat pid=3954 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow openat pid=3954 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow openat pid=3954 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow execve pid=3954 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] enforcement on (target exec'd pid=3954)
+[ptrace] allow openat pid=3954 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat access=read rule=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test reason=ok
+[ptrace] allow openat pid=3954 target=/data/user/0/org.cortex.terminal/files/cortex/tmp/dshago-ptrace-exact-write.tmp access=write rule==/data/user/0/org.cortex.terminal/files/cortex/tmp/dshago-ptrace-exact-write.tmp reason=ok
+openat path=/data/user/0/org.cortex.terminal/files/cortex/tmp/dshago-ptrace-exact-write.tmp mode=w fd=4 errno=0(Success)
+[ptrace] done exit=0 decisions=6 denies=0 failopens=0 stops=7 seccomp_events=6 fastpath=seccomp syscall_info=no
+### exit=0

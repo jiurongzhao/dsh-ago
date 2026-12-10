@@ -1,0 +1,7 @@
+[deep] preload skipped: artifact missing
+[start] 控制膜：tier=deep-research profile=deep-research generic=1/200 pm=on(读 33/写 9) root=未设置 cgroup=skip(root 未授予) rlimit=on(脚本)(--nofile 8192 --nproc 4096) seccomp=on preload=skip(无产物) ptrace=skip(DSHAGO_PTRACE=off)
+[deep] cgroup skipped: root not granted (DSHAGO_ROOT_STATE 未设置)
+[deep] seccomp=on (import=/home/sfghhb/work/dsh-ago/control/seccomp-shim.mjs；安装结果见子进程 [seccomp] 行)
+[deep] ptrace=skip (DSHAGO_PTRACE=off)
+[deep] FUSE skipped: not integrated
+[deep] rlimit=on pid=4809（含后代；--nofile 8192 --nproc 4096，无 cgroup / 无需 root；内核真值 nofile=8192(请求 8192) nproc=4096(请求 4096)）

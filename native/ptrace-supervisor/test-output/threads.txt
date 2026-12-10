@@ -1,25 +1,26 @@
 ### threads
 ### cmd: /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/build/ptrace-supervisor --audit /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/threads.jsonl --read /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test:/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test:/tmp -- /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-threads /etc/hostname 4
 
-[ptrace] start mode=enforce read=4 write=0 exec=0 connect=0 audit=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/threads.jsonl
-[ptrace] allow openat pid=51647 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
-[ptrace] allow openat pid=51647 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
-[ptrace] allow openat pid=51647 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
-[ptrace] allow execve pid=51647 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
-[ptrace] enforcement on (target exec'd pid=51647)
-[ptrace] allow openat pid=51647 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-threads access=read rule=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test reason=ok
-[ptrace] follow pid=51648 (event=3 parent=51647)
-[ptrace] deny openat pid=51648 target=/etc/hostname access=read rule=none reason=not-in-read-allowlist
-[ptrace] follow pid=51649 (event=3 parent=51647)
-[ptrace] deny openat pid=51649 target=/etc/hostname access=read rule=none reason=not-in-read-allowlist
+[ptrace] start mode=enforce fastpath=seccomp read=4 write=0 exec=0 connect=off(0) audit=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/threads.jsonl
+[ptrace] fastpath=seccomp (RET_TRACE：只对这 5 个 syscall 停一次)
+[ptrace] allow openat pid=3974 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow openat pid=3974 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow openat pid=3974 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow execve pid=3974 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] enforcement on (target exec'd pid=3974)
+[ptrace] allow openat pid=3974 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-threads access=read rule=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test reason=ok
+[ptrace] follow pid=3975 (event=3 parent=3974)
+[ptrace] deny openat pid=3975 target=/etc/hostname access=read rule=none reason=not-in-read-allowlist
+[ptrace] follow pid=3976 (event=3 parent=3974)
+[ptrace] deny openat pid=3976 target=/etc/hostname access=read rule=none reason=not-in-read-allowlist
+[ptrace] follow pid=3977 (event=3 parent=3974)
 thread=0 path=/etc/hostname fd=-1 errno=13
+[ptrace] follow pid=3978 (event=3 parent=3974)
+[ptrace] deny openat pid=3977 target=/etc/hostname access=read rule=none reason=not-in-read-allowlist
 thread=1 path=/etc/hostname fd=-1 errno=13
-[ptrace] follow pid=51650 (event=3 parent=51647)
-[ptrace] deny openat pid=51650 target=/etc/hostname access=read rule=none reason=not-in-read-allowlist
+[ptrace] deny openat pid=3978 target=/etc/hostname access=read rule=none reason=not-in-read-allowlist
 thread=2 path=/etc/hostname fd=-1 errno=13
-[ptrace] follow pid=51651 (event=3 parent=51647)
-[ptrace] deny openat pid=51651 target=/etc/hostname access=read rule=none reason=not-in-read-allowlist
 thread=3 path=/etc/hostname fd=-1 errno=13
 threads=4 denied=4 allowed=0
-[ptrace] done exit=13 decisions=9 denies=4 failopens=0 syscall_info=yes
+[ptrace] done exit=13 decisions=9 denies=4 failopens=0 stops=22 seccomp_events=9 fastpath=seccomp syscall_info=yes
 ### exit=13

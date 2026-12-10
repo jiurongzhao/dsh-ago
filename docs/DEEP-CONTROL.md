@@ -32,21 +32,23 @@
 | cgroup（deep + root） | pids.max=512/内存/cpu 三控制器 attach；无 root 时成员 0 且无 su |
 | rlimit（deep 无 root） | `ulimit -n 64`、EMFILE、`/proc/pid/limits` nofile 8192（默认 32768） |
 | seccomp（deep） | `Seccomp: 2`、mount/ptrace/kexec → `EACCES`，python 子进程继承 |
-| ptrace（deep，无需 root） | openat/openat2/connect/execve 拦截；线程 4/4、子孙跟随；openat 2.4→49.9µs（×21）、node 启动 +15ms；默认 connect 只审计 |
+| ptrace fastpath（deep，无需 root） | seccomp RET_TRACE 快路径：openat **23.4µs**/次（syscall 回退 51.8、基线 2.2）、node 启动 **33ms**（49/30）；deep boot **6.58s**（回退 10.32s、ptrace off 4.76s）；connect 可 enforce（`DSHAGO_PTRACE_CONNECT_MODE=enforce`） |
+| per-session bash 沙箱（deep/pro） | 仅 bash/shell/terminal/exec 工具命令改写过 `control/sandbox-exec.sh`（rlimit nofile 8192/nproc 4096 + 尝试 cgroup `dsh-<session>`，cgroup 需 root）；其它工具仍在进程内执行 |
 | 无 root 装内核 | 系统安装器（FileProvider + 未知来源引导），安装回来校验版本；UI 不主动提 root |
 | 启动 su | 冷启动/二次启动 **0**（`[root] su#` 0 行；app uid 无 su 请求） |
 
 ## 4. per-session 档位
 
 - `control/session-tiers.json`：按 sessionId 覆盖 tier（hook 热更新；`/__dshago/tier` 提供写接口）；
-- 只切**策略层**（audit/deny/redact）；PM/cgroup/rlimit/seccomp/ptrace 是进程级，仍由全局档位决定（边界如实记录）。
+- 只切**策略层**（audit/deny/redact）；PM/cgroup/rlimit/seccomp/ptrace 是进程级，仍由全局档位决定（边界如实记录）；
+- **per-session bash 沙箱**：deep-research/pro 会话的 bash/exec 工具命令在 `executeToolBatch` 前被改写成「先过 `control/sandbox-exec.sh`」（子进程级套 rlimit 8192/4096 + 尝试 cgroup `dsh-<session>`，cgroup 需 root 且 cgroupfs 可写才生效），instant/thinking 不改写；仅 bash/shell/terminal/exec 走子进程沙箱，其它工具仍在 dsh 进程内（deny/redact 策略层照旧兜底）。
 
 ## 5. 明确没做/不可用
 
 - **FUSE**：未接；root 下路径级由 ptrace 覆盖，FUSE 需额外挂载/libfuse，暂不做；
 - **Android LD_PRELOAD**：bionic 会静默丢弃，真机不可用；用 seccomp（syscall 号）+ptrace（路径）兜底；
-- **ptrace 性能**：PTRACE_SYSCALL 每条 syscall 停两次，未做 seccomp RET_TRACE 快路径；
-- **connect 默认只审计**（不拦），避免挡 dsh 自身出网；需要拦截显式设 `DSHAGO_PTRACE_CONNECT`。
+- **ptrace 快路径有回退**：默认 seccomp RET_TRACE（只对 openat/openat2/connect/execve/execveat 停一次），装不上/收不到 `PTRACE_EVENT_SECCOMP` 的老内核自动回退 PTRACE_SYSCALL（`DSHAGO_PTRACE_FASTPATH=0` 强制回退）；
+- **connect 默认只审计**（不拦），避免挡 dsh 自身出网；需要拦截显式设 `DSHAGO_PTRACE_CONNECT_MODE=enforce`（按 host:port 白名单）。
 
 ## 6. 配置速查
 
@@ -90,3 +92,18 @@ DSHAGO_SECCOMP=off            关闭 seccomp denylist
   `node --check server/start.js` 通过（v0.1.2 提交前复核）；
 - 默认（未授权 root=UNKNOWN/DENIED）不变：整段 `su -c` 分支**不会走到**（不调 su、不弹框），
   cgroup 安静跳过 `[deep] cgroup skipped: root not granted`，rlimit / seccomp / ptrace 照常生效（见 §7 上半）。
+
+### 7.2 v0.1.3 新增：ptrace fastpath + per-session bash 沙箱（2026-12-10）
+
+- **ptrace 快路径**：默认 seccomp RET_TRACE，真机 bionic 内核支持时启动/结束日志带 `[ptrace] fastpath=seccomp`
+  （`start` 行 `fastpath=seccomp`；`done` 行 `… stops=… seccomp_events=… fastpath=seccomp syscall_info=yes`）；
+  装不上 RET_TRACE 的仿真层自动回退 `[ptrace] fastpath=off (…) → PTRACE_SYSCALL`（`DSHAGO_PTRACE_FASTPATH=0` 强制回退）。
+  本容器 deep 档 boot：ptrace off **4.76s**、fastpath **6.58s**（stops≈12.4k、seccomp_events≈12.3k）、
+  syscall 回退 **10.32s**（stops≈303.6k）——行为一致，仅 syscall 回退慢 ~3.7s；微基准 openat 23.4µs vs 51.8µs、
+  node 启动 33 vs 49ms（原始 `control/ptrace-report.md` §4 / `native/ptrace-supervisor/test-output/bench.txt`、`deep-boot/`）。
+- **connect enforce**：`DSHAGO_PTRACE_CONNECT_MODE=enforce` 把 connect 从「只审计」改为按 host:port 白名单拦截
+  （本地端口白名单 6 条），避免误伤 dsh 自身出网；默认仍 audit。
+- **per-session bash 沙箱**：deep-research/pro 会话的 bash/shell/terminal/exec 工具命令在 `executeToolBatch` 前被
+  `control/hook.mjs` 改写成「先过 `control/sandbox-exec.sh`」（子进程套 rlimit nofile 8192 / nproc 4096，并尝试 cgroup
+  `dsh-<session>`，cgroup 需 root 且 cgroupfs 可写才生效）；instant/thinking 不改写；**仅 bash/exec 类工具**走子进程沙箱，
+  其它工具仍在 dsh 进程内（deny/redact 策略层照旧兜底）。详细见 `control/session-sandbox-report.md`。

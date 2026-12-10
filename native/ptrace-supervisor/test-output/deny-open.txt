@@ -1,14 +1,15 @@
 ### deny-open
 ### cmd: /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/build/ptrace-supervisor --audit /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/deny-open.jsonl --read /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test:/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test:/tmp -- /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat /etc/hostname r
 
-[ptrace] start mode=enforce read=4 write=0 exec=0 connect=0 audit=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/deny-open.jsonl
-[ptrace] allow openat pid=51627 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
-[ptrace] allow openat pid=51627 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
-[ptrace] allow openat pid=51627 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
-[ptrace] allow execve pid=51627 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
-[ptrace] enforcement on (target exec'd pid=51627)
-[ptrace] allow openat pid=51627 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat access=read rule=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test reason=ok
-[ptrace] deny openat pid=51627 target=/etc/hostname access=read rule=none reason=not-in-read-allowlist
+[ptrace] start mode=enforce fastpath=seccomp read=4 write=0 exec=0 connect=off(0) audit=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test-output/deny-open.jsonl
+[ptrace] fastpath=seccomp (RET_TRACE：只对这 5 个 syscall 停一次)
+[ptrace] allow openat pid=3924 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow openat pid=3924 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow openat pid=3924 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow execve pid=3924 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] enforcement on (target exec'd pid=3924)
+[ptrace] allow openat pid=3924 target=/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat access=read rule=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test reason=ok
+[ptrace] deny openat pid=3924 target=/etc/hostname access=read rule=none reason=not-in-read-allowlist
 openat path=/etc/hostname mode=r fd=-1 errno=13(Permission denied)
-[ptrace] done exit=13 decisions=6 denies=1 failopens=0 syscall_info=yes
+[ptrace] done exit=13 decisions=6 denies=1 failopens=0 stops=8 seccomp_events=6 fastpath=seccomp syscall_info=yes
 ### exit=13

@@ -1,0 +1,6 @@
+{"ts":1796865886413,"pid":4002,"syscall":"openat","nr":56,"class":"open","target":"(bootstrap)","access":"-","decision":"allow","rule":"bootstrap","reason":"pre-exec-bootstrap","mode":"enforce","errno":0}
+{"ts":1796865886413,"pid":4002,"syscall":"openat","nr":56,"class":"open","target":"(bootstrap)","access":"-","decision":"allow","rule":"bootstrap","reason":"pre-exec-bootstrap","mode":"enforce","errno":0}
+{"ts":1796865886414,"pid":4002,"syscall":"openat","nr":56,"class":"open","target":"(bootstrap)","access":"-","decision":"allow","rule":"bootstrap","reason":"pre-exec-bootstrap","mode":"enforce","errno":0}
+{"ts":1796865886414,"pid":4002,"syscall":"execve","nr":221,"class":"exec","target":"(bootstrap)","access":"-","decision":"allow","rule":"bootstrap","reason":"pre-exec-bootstrap","mode":"enforce","errno":0}
+{"ts":1796865886414,"pid":4002,"syscall":"openat","nr":56,"class":"open","target":"/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-connect","access":"read","decision":"allow","rule":"none","reason":"no-read-allowlist","mode":"enforce","errno":0}
+{"ts":1796865886414,"pid":4002,"syscall":"connect","nr":203,"class":"connect","target":"127.0.0.1:45997","access":"connect","decision":"allow","rule":"connect:127.0.0.1:45997","reason":"ok","mode":"enforce","errno":0}

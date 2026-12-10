@@ -44,6 +44,19 @@
 //   在 dsh 子进程 spawn 时由 server/start.js 按进程档位一次性决定，仍是**全局**的，
 //   无法按会话切换——同一进程里所有会话共享同一份进程级收紧。
 //
+// per-session 沙箱执行器（task-34，弥补上一段的边界）：
+//   executeToolBatch 包装在**真正调用原函数前**，对 tier=deep-research/pro 的会话把
+//   `calls[*].arguments.command`（bash/shell/terminal 工具）改写为
+//     exec <sh> <hook dir>/sandbox-exec.sh --tier <tier> --session <sid> \
+//          --fallback-raw '<原命令>' <base64(原命令)>
+//   → 命令在独立子进程里先设 rlimit（nofile 8192 / nproc 4096），deep/pro 再用
+//   su -c 建 cgroup（dsh-<session>：pids 512 / mem 1G / cpu 50%）并放进命令进程树。
+//   instant/thinking 不改；改写只影响交给 executeToolBatch 的那份 input（原 tool/call
+//   事件里的 arguments 不变），任何异常都回退原命令。关掉：MEMBRANE_SANDBOX=0；
+//   覆盖脚本路径：MEMBRANE_SANDBOX_EXEC=<path>；执行 shell：MEMBRANE_SANDBOX_SH=<path>。
+//   审计：本文件写 event:"sandbox" 行；脚本自己写 session-sandbox-audit.jsonl
+//   （默认 runtime 根 .dsh/，不可写回退 $HOME/.dsh、/tmp；DSHAGO_SANDBOX_AUDIT 可覆盖）。
+//
 // Two hard constraints (do not relax):
 //   1. Audit is APPEND-ONLY. This file never deletes or rewrites audit lines;
 //      it only appendFileSync()s JSONL records.
@@ -869,6 +882,138 @@ function invokeWith(orig, thisArg, args, newTarget) {
   return newTarget ? Reflect.construct(orig, args, newTarget) : Reflect.apply(orig, thisArg, args)
 }
 
+// ---------------------------------------------------------------------------
+// per-session 沙箱执行器（task-34）
+//
+// deep-research / pro 档位的会话里，bash/shell/terminal 工具命令在真正交给原
+// executeToolBatch 之前被改写成「先过 control/sandbox-exec.sh」：
+//   原 command  →  exec <sh> <script> --tier <tier> --session <sid> \
+//                        --fallback-raw '<原命令>' <base64(原命令)>
+// 只改这份 input 里的 call 副本；原始 tool/call 事件与模型可见的 arguments 不变。
+// instant/thinking 不改；脚本缺失/MEMBRANE_SANDBOX=0/解析失败都回退原命令。
+// ---------------------------------------------------------------------------
+
+const SANDBOX_ENABLED = (() => {
+  const raw = process.env.MEMBRANE_SANDBOX
+  return !(typeof raw === 'string' && raw.trim() === '0')
+})()
+const SANDBOX_EXEC_PATH = (() => {
+  const override = process.env.MEMBRANE_SANDBOX_EXEC
+  if (typeof override === 'string' && override.trim() !== '') return override.trim()
+  return join(HOOK_DIR, 'sandbox-exec.sh')
+})()
+// 真机（bionic node，process.platform === 'android'）用 /system/bin/sh；
+// 容器/Linux（glibc node）用 /bin/sh。显式解释器避免依赖脚本 shebang 的可执行性。
+const SANDBOX_SH = (() => {
+  const override = process.env.MEMBRANE_SANDBOX_SH
+  if (typeof override === 'string' && override.trim() !== '') return override.trim()
+  return process.platform === 'android' ? '/system/bin/sh' : '/bin/sh'
+})()
+const SANDBOX_TIERS = new Set(['deep-research', 'pro'])
+const SANDBOX_TOOL_NAMES = new Set(['bash', 'shell', 'terminal', 'exec'])
+const SANDBOX_MARK = 'sandbox-exec.sh'
+
+// POSIX 单引号转义：x' → x'\''（命令里带引号也安全）。
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`
+}
+
+function sandboxScriptPath() {
+  if (!SANDBOX_ENABLED) return null
+  try {
+    return existsSync(SANDBOX_EXEC_PATH) ? SANDBOX_EXEC_PATH : null
+  } catch {
+    return null
+  }
+}
+
+function alreadySandboxed(command) {
+  return command.startsWith('exec ') && command.includes(SANDBOX_MARK)
+}
+
+/**
+ * 把 input.calls 里 bash/shell/terminal 工具的 command 改写成沙箱执行器调用。
+ * 不原地改 call 对象（原 tool/call 事件保持不变），只替换 input.calls 数组元素。
+ * @returns {number} 改写的 call 数（0 = 未改）
+ */
+function rewriteCallsForSandbox(input, tier, sessionId) {
+  let calls
+  try { calls = input.calls } catch { return 0 }
+  if (!Array.isArray(calls) || calls.length === 0) return 0
+  const script = sandboxScriptPath()
+  if (script === null) return 0
+  const sid = typeof sessionId === 'string' && sessionId !== '' ? sessionId : 'unknown'
+  const next = []
+  let changed = 0
+  for (const block of calls) {
+    if (block === null || typeof block !== 'object') { next.push(block); continue }
+    let name
+    let raw
+    try { name = block.name; raw = block.arguments } catch { next.push(block); continue }
+    if (typeof name !== 'string' || !SANDBOX_TOOL_NAMES.has(name) || typeof raw !== 'string') {
+      next.push(block)
+      continue
+    }
+    let parsed
+    try { parsed = JSON.parse(raw) } catch { next.push(block); continue }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) { next.push(block); continue }
+    const command = typeof parsed.command === 'string' ? parsed.command : null
+    if (command === null || command.trim() === '' || alreadySandboxed(command)) { next.push(block); continue }
+    const encoded = Buffer.from(command, 'utf8').toString('base64')
+    const rewritten = `exec ${shellQuote(SANDBOX_SH)} ${shellQuote(script)}`
+      + ` --tier ${shellQuote(tier)} --session ${shellQuote(sid)}`
+      + ` --fallback-raw ${shellQuote(command)} ${encoded}`
+    next.push({ ...block, arguments: JSON.stringify({ ...parsed, command: rewritten }) })
+    changed++
+  }
+  if (changed === 0) return 0
+  try {
+    input.calls = next
+  } catch {
+    return 0
+  }
+  return changed
+}
+
+/**
+ * 当前调用的沙箱上下文：只有 executeToolBatch + deep-research/pro 才返回。
+ * plan 为 null（per-session 未启用）时用进程级 activeProfile。
+ */
+function sandboxContext(spec, thisArg, args, sessionId, plan) {
+  if (!SANDBOX_ENABLED || spec.export !== 'executeToolBatch') return null
+  const tier = plan !== null ? plan.tier : activeProfile
+  if (typeof tier !== 'string' || !SANDBOX_TIERS.has(tier)) return null
+  let sid = sessionId
+  if (sid === null) sid = resolveSessionId(spec, thisArg, args)
+  return {
+    tier,
+    sessionId: typeof sid === 'string' && sid !== '' ? sid : null,
+    tierSource: plan !== null ? plan.source : 'global',
+  }
+}
+
+function applySandboxRewrite(spec, thisArg, args, sessionId, plan) {
+  const ctx = sandboxContext(spec, thisArg, args, sessionId, plan)
+  if (ctx === null) return
+  const arg0 = args.length > 0 ? args[0] : undefined
+  if (arg0 === null || typeof arg0 !== 'object') return
+  const changed = rewriteCallsForSandbox(arg0, ctx.tier, ctx.sessionId)
+  if (changed === 0) return
+  try {
+    auditAppend({
+      ts: Date.now(), event: 'sandbox', action: 'rewrite',
+      sessionId: ctx.sessionId, tier: ctx.tier, tierSource: ctx.tierSource,
+      tools: changed, script: SANDBOX_EXEC_PATH,
+    })
+  } catch { /* 审计失败不影响改写 */ }
+}
+
+// 所有「真正执行原函数」的分支都走这里：先按会话档位改写，失败无损回退。
+function invokeSandboxed(spec, orig, thisArg, args, newTarget, sessionId, plan) {
+  applySandboxRewrite(spec, thisArg, args, sessionId, plan)
+  return invokeWith(orig, thisArg, args, newTarget)
+}
+
 function call(spec, orig, thisArg, args, newTarget) {
   // `key` is precomputed when the spec is built: no string concat on the hot path.
   const key = spec.key ?? `${spec.module}\u0000${spec.export}`
@@ -885,14 +1030,19 @@ function call(spec, orig, thisArg, args, newTarget) {
     index = plan.index
   }
   const candidates = index.get(key)
+  // 沙箱分派：executeToolBatch 走 invokeSandboxed（deep-research/pro 会话里改写 bash/exec
+  // 命令过 control/sandbox-exec.sh，instant/thinking 不改写）；其它 export 原样 invokeWith。
+  // 这个闭包捕获本次调用的 sessionId/plan，让 deny/redact/audit/无规则/generic 所有「真正
+  // 执行原函数」的分支都经过同一处分派，避免漏接执行点。
+  const dispatch = (callArgs) => invokeSandboxed(spec, orig, thisArg, callArgs, newTarget, sessionId, plan)
   // Fast path: no policy rule targets this export.
   if (!candidates || candidates.length === 0) {
-    if (!spec.generic) return invokeWith(orig, thisArg, args, newTarget)
+    if (!spec.generic) return dispatch(args)
     // 刀 B: generic D0 wrapping — audit 1 call in `spec.sample` per atom.
     spec.hits = (spec.hits ?? 0) + 1
     genericStats.calls++
     if (GENERIC_STATS_PATH !== null && genericStats.calls % 4096 === 0) writeGenericStats()
-    if (spec.sample > 1 && (spec.hits % spec.sample) !== 0) return invokeWith(orig, thisArg, args, newTarget)
+    if (spec.sample > 1 && (spec.hits % spec.sample) !== 0) return dispatch(args)
     genericStats.samples++
     const gt0 = Date.now()
     return settle(
@@ -904,7 +1054,7 @@ function call(spec, orig, thisArg, args, newTarget) {
         ...(spec.member !== undefined ? { member: spec.member } : {}),
         args: summarize(args),
       },
-      invokeWith(orig, thisArg, args, newTarget),
+      dispatch(args),
       gt0,
     )
   }
@@ -919,7 +1069,7 @@ function call(spec, orig, thisArg, args, newTarget) {
     rule = r
     break
   }
-  if (!rule) return invokeWith(orig, thisArg, args, newTarget)
+  if (!rule) return dispatch(args)
 
   const t0 = Date.now()
   const base = { ts: t0, ...auditStamp(spec, thisArg, args, sessionId, plan),
@@ -932,18 +1082,18 @@ function call(spec, orig, thisArg, args, newTarget) {
       return spec.denyReturn
     }
     // No safe deny return exists for this export: record the intent, pass through.
-    return settle({ ...base, action: 'deny-unsupported', note: 'no safe deny return; passed through' }, invokeWith(orig, thisArg, args, newTarget), t0)
+    return settle({ ...base, action: 'deny-unsupported', note: 'no safe deny return; passed through' }, dispatch(args), t0)
   }
 
   if (rule.action === 'redact') {
     if (spec.redactArgIndexes) {
       const actual = redactArgs(spec, args, rule.pattern, rule.flags)
-      return settle({ ...base, event: 'redact', argsRedacted: summarize(actual) }, invokeWith(orig, thisArg, actual, newTarget), t0)
+      return settle({ ...base, event: 'redact', argsRedacted: summarize(actual) }, dispatch(actual), t0)
     }
-    return settle({ ...base, action: 'redact-unsupported', note: 'no redact target; passed through' }, invokeWith(orig, thisArg, args, newTarget), t0)
+    return settle({ ...base, action: 'redact-unsupported', note: 'no redact target; passed through' }, dispatch(args), t0)
   }
 
-  return settle({ ...base, event: 'audit' }, invokeWith(orig, thisArg, args, newTarget), t0)
+  return settle({ ...base, event: 'audit' }, dispatch(args), t0)
 }
 
 // ---------------------------------------------------------------------------

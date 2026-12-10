@@ -1,23 +1,25 @@
 [deep-ptrace] bionic 自检：/data/user/0/org.cortex.terminal/files/cortex/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/build/android-arm64/ptrace-supervisor
-[ptrace] allow execve pid=51948 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
-[ptrace] enforcement on (target exec'd pid=51948)
-[ptrace] allow openat pid=51948 target=/dev/null access=write rule=builtin-dev-null reason=builtin-dev-null
-[ptrace] allow openat pid=51948 target=/dev/__properties__/property_info access=read rule=none reason=no-read-allowlist
-[ptrace] allow openat pid=51948 target=/dev/__properties__/properties_serial access=read rule=none reason=no-read-allowlist
-[ptrace] allow openat pid=51948 target=/dev/__properties__/u:object_r:debug_prop:s0 access=read rule=none reason=no-read-allowlist
-[ptrace] allow openat pid=51948 target=/dev/__properties__/u:object_r:exported_default_prop:s0 access=read rule=none reason=no-read-allowlist
-[ptrace] allow openat pid=51948 target=/system/etc/ld.config.29.txt access=read rule=none reason=no-read-allowlist
-[ptrace] allow openat pid=51948 target=/system/lib64/libc.so access=read rule=none reason=no-read-allowlist
-[ptrace] allow openat pid=51948 target=/system/lib64/libm.so access=read rule=none reason=no-read-allowlist
-[ptrace] allow openat pid=51948 target=/system/lib64/libdl.so access=read rule=none reason=no-read-allowlist
-[ptrace] allow openat pid=51948 target=/sys/kernel/mm/transparent_hugepage/enabled access=read rule=none reason=no-read-allowlist
-[ptrace] allow openat pid=51948 target=/dev/__properties__/property_info access=read rule=none reason=no-read-allowlist
-[ptrace] allow openat pid=51948 target=/dev/__properties__/properties_serial access=read rule=none reason=no-read-allowlist
-[ptrace] allow openat pid=51948 target=/dev/__properties__/u:object_r:debug_prop:s0 access=read rule=none reason=no-read-allowlist
-[ptrace] allow openat pid=51948 target=/dev/__properties__/u:object_r:exported2_default_prop:s0 access=read rule=none reason=no-read-allowlist
-[ptrace] allow openat pid=51948 target=/dev/__properties__/u:object_r:heapprofd_prop:s0 access=read rule=none reason=no-read-allowlist
-[ptrace] allow openat pid=51948 target=/system/lib64/libnetd_client.so access=read rule=none reason=no-read-allowlist
-[ptrace] allow openat pid=51948 target=/system/lib64/libc++.so access=read rule=none reason=no-read-allowlist
-[ptrace] deny openat pid=51948 target=/data/user/0/org.cortex.terminal/files/cortex/tmp/dshago-ptrace-bionic-selftest.tmp access=write rule=none reason=not-in-write-allowlist
-[ptrace] done exit=13 decisions=19 denies=1 failopens=0 syscall_info=yes
-{"selftest":true,"trace":true,"get_syscall_info":true,"exit":13,"expected_exit":13,"decisions":19,"denies":1,"failopens":0,"arch":"aarch64","version":"1.0.0"}
+[ptrace] start mode=enforce fastpath=seccomp read=0 write=1 exec=0 connect=off(0) audit=(stderr only)
+[ptrace] fastpath=seccomp (RET_TRACE：只对这 5 个 syscall 停一次)
+[ptrace] allow execve pid=4548 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] enforcement on (target exec'd pid=4548)
+[ptrace] allow openat pid=4548 target=/dev/null access=write rule=builtin-dev-null reason=builtin-dev-null
+[ptrace] allow openat pid=4548 target=/dev/__properties__/property_info access=read rule=none reason=no-read-allowlist
+[ptrace] allow openat pid=4548 target=/dev/__properties__/properties_serial access=read rule=none reason=no-read-allowlist
+[ptrace] allow openat pid=4548 target=/dev/__properties__/u:object_r:debug_prop:s0 access=read rule=none reason=no-read-allowlist
+[ptrace] allow openat pid=4548 target=/dev/__properties__/u:object_r:exported_default_prop:s0 access=read rule=none reason=no-read-allowlist
+[ptrace] allow openat pid=4548 target=/system/etc/ld.config.29.txt access=read rule=none reason=no-read-allowlist
+[ptrace] allow openat pid=4548 target=/system/lib64/libc.so access=read rule=none reason=no-read-allowlist
+[ptrace] allow openat pid=4548 target=/system/lib64/libm.so access=read rule=none reason=no-read-allowlist
+[ptrace] allow openat pid=4548 target=/system/lib64/libdl.so access=read rule=none reason=no-read-allowlist
+[ptrace] allow openat pid=4548 target=/sys/kernel/mm/transparent_hugepage/enabled access=read rule=none reason=no-read-allowlist
+[ptrace] allow openat pid=4548 target=/dev/__properties__/property_info access=read rule=none reason=no-read-allowlist
+[ptrace] allow openat pid=4548 target=/dev/__properties__/properties_serial access=read rule=none reason=no-read-allowlist
+[ptrace] allow openat pid=4548 target=/dev/__properties__/u:object_r:debug_prop:s0 access=read rule=none reason=no-read-allowlist
+[ptrace] allow openat pid=4548 target=/dev/__properties__/u:object_r:exported2_default_prop:s0 access=read rule=none reason=no-read-allowlist
+[ptrace] allow openat pid=4548 target=/dev/__properties__/u:object_r:heapprofd_prop:s0 access=read rule=none reason=no-read-allowlist
+[ptrace] allow openat pid=4548 target=/system/lib64/libnetd_client.so access=read rule=none reason=no-read-allowlist
+[ptrace] allow openat pid=4548 target=/system/lib64/libc++.so access=read rule=none reason=no-read-allowlist
+[ptrace] deny openat pid=4548 target=/data/user/0/org.cortex.terminal/files/cortex/tmp/dshago-ptrace-bionic-selftest.tmp access=write rule=none reason=not-in-write-allowlist
+[ptrace] done exit=13 decisions=19 denies=1 failopens=0 stops=21 seccomp_events=19 fastpath=seccomp syscall_info=yes
+{"selftest":true,"trace":true,"get_syscall_info":true,"exit":13,"expected_exit":13,"decisions":19,"denies":1,"failopens":0,"stops":21,"seccomp_events":19,"fastpath":true,"arch":"aarch64","version":"1.1.0"}

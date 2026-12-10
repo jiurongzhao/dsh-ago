@@ -6,7 +6,7 @@
     "bootstrap": 4,
     "failopen": 0,
     "pids": [
-      51630
+      3929
     ],
     "syscalls": [
       "execve",
@@ -25,8 +25,8 @@
     "bootstrap": 2,
     "failopen": 0,
     "pids": [
-      51643,
-      51644
+      3969,
+      3970
     ],
     "syscalls": [
       "execve",
@@ -47,7 +47,7 @@
     "bootstrap": 4,
     "failopen": 0,
     "pids": [
-      51662
+      3990
     ],
     "syscalls": [
       "connect",
@@ -59,6 +59,25 @@
       "connect:127.0.0.1:45997"
     ]
   },
+  "connect-audit": {
+    "lines": 6,
+    "deny": 0,
+    "allow": 6,
+    "bootstrap": 4,
+    "failopen": 0,
+    "pids": [
+      3998
+    ],
+    "syscalls": [
+      "connect",
+      "execve",
+      "openat"
+    ],
+    "rules": [
+      "audit-only",
+      "bootstrap"
+    ]
+  },
   "connect-deny": {
     "lines": 6,
     "deny": 1,
@@ -66,7 +85,44 @@
     "bootstrap": 4,
     "failopen": 0,
     "pids": [
-      51665
+      3994
+    ],
+    "syscalls": [
+      "connect",
+      "execve",
+      "openat"
+    ],
+    "rules": [
+      "bootstrap"
+    ]
+  },
+  "connect-enforce-allow": {
+    "lines": 6,
+    "deny": 0,
+    "allow": 6,
+    "bootstrap": 4,
+    "failopen": 0,
+    "pids": [
+      4002
+    ],
+    "syscalls": [
+      "connect",
+      "execve",
+      "openat"
+    ],
+    "rules": [
+      "bootstrap",
+      "connect:127.0.0.1:45997"
+    ]
+  },
+  "connect-enforce-deny": {
+    "lines": 6,
+    "deny": 1,
+    "allow": 5,
+    "bootstrap": 4,
+    "failopen": 0,
+    "pids": [
+      4006
     ],
     "syscalls": [
       "connect",
@@ -84,7 +140,7 @@
     "bootstrap": 4,
     "failopen": 0,
     "pids": [
-      51627
+      3924
     ],
     "syscalls": [
       "execve",
@@ -102,7 +158,7 @@
     "bootstrap": 4,
     "failopen": 0,
     "pids": [
-      51633
+      3945
     ],
     "syscalls": [
       "execve",
@@ -121,7 +177,7 @@
     "bootstrap": 4,
     "failopen": 0,
     "pids": [
-      51636
+      3949
     ],
     "syscalls": [
       "execve",
@@ -139,7 +195,7 @@
     "bootstrap": 4,
     "failopen": 0,
     "pids": [
-      51669
+      4036
     ],
     "syscalls": [
       "execve",
@@ -151,14 +207,60 @@
       "builtin-dev-null"
     ]
   },
-  "node-supervised": {
-    "lines": 22,
-    "deny": 1,
-    "allow": 21,
+  "exec-exact-allow": {
+    "lines": 15,
+    "deny": 3,
+    "allow": 12,
     "bootstrap": 2,
     "failopen": 0,
     "pids": [
-      51681
+      4010,
+      4011
+    ],
+    "syscalls": [
+      "execve",
+      "openat"
+    ],
+    "rules": [
+      "/data/user/0/org.cortex.terminal/files/cortex/usr/local/lib/aarch64-linux-gnu",
+      "/etc",
+      "/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test",
+      "/usr/bin",
+      "/usr/lib",
+      "=/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test/target-openat",
+      "bootstrap"
+    ]
+  },
+  "exec-exact-deny": {
+    "lines": 14,
+    "deny": 4,
+    "allow": 10,
+    "bootstrap": 2,
+    "failopen": 0,
+    "pids": [
+      4015,
+      4016
+    ],
+    "syscalls": [
+      "execve",
+      "openat"
+    ],
+    "rules": [
+      "/data/user/0/org.cortex.terminal/files/cortex/usr/local/lib/aarch64-linux-gnu",
+      "/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test",
+      "/usr/bin",
+      "/usr/lib",
+      "bootstrap"
+    ]
+  },
+  "node-supervised": {
+    "lines": 23,
+    "deny": 1,
+    "allow": 22,
+    "bootstrap": 2,
+    "failopen": 0,
+    "pids": [
+      4049
     ],
     "syscalls": [
       "execve",
@@ -174,6 +276,43 @@
       "bootstrap"
     ]
   },
+  "read-exact-allow": {
+    "lines": 6,
+    "deny": 0,
+    "allow": 6,
+    "bootstrap": 4,
+    "failopen": 0,
+    "pids": [
+      3933
+    ],
+    "syscalls": [
+      "execve",
+      "openat"
+    ],
+    "rules": [
+      "/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test",
+      "=/etc/hostname",
+      "bootstrap"
+    ]
+  },
+  "read-exact-deny": {
+    "lines": 6,
+    "deny": 1,
+    "allow": 5,
+    "bootstrap": 4,
+    "failopen": 0,
+    "pids": [
+      3938
+    ],
+    "syscalls": [
+      "execve",
+      "openat"
+    ],
+    "rules": [
+      "/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test",
+      "bootstrap"
+    ]
+  },
   "static-deny": {
     "lines": 6,
     "deny": 1,
@@ -181,7 +320,7 @@
     "bootstrap": 4,
     "failopen": 0,
     "pids": [
-      51692
+      4061
     ],
     "syscalls": [
       "execve",
@@ -199,7 +338,7 @@
     "bootstrap": 4,
     "failopen": 0,
     "pids": [
-      51640
+      3965
     ],
     "syscalls": [
       "execve",
@@ -218,11 +357,48 @@
     "bootstrap": 4,
     "failopen": 0,
     "pids": [
-      51647,
-      51648,
-      51649,
-      51650,
-      51651
+      3974,
+      3975,
+      3976,
+      3977,
+      3978
+    ],
+    "syscalls": [
+      "execve",
+      "openat"
+    ],
+    "rules": [
+      "/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test",
+      "bootstrap"
+    ]
+  },
+  "write-exact-allow": {
+    "lines": 6,
+    "deny": 0,
+    "allow": 6,
+    "bootstrap": 4,
+    "failopen": 0,
+    "pids": [
+      3954
+    ],
+    "syscalls": [
+      "execve",
+      "openat"
+    ],
+    "rules": [
+      "/home/sfghhb/work/dsh-ago/native/ptrace-supervisor/test",
+      "=/data/user/0/org.cortex.terminal/files/cortex/tmp/dshago-ptrace-exact-write.tmp",
+      "bootstrap"
+    ]
+  },
+  "write-exact-deny": {
+    "lines": 6,
+    "deny": 1,
+    "allow": 5,
+    "bootstrap": 4,
+    "failopen": 0,
+    "pids": [
+      3959
     ],
     "syscalls": [
       "execve",

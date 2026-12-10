@@ -1,0 +1,23 @@
+[deep] preload skipped: artifact missing
+[start] 控制膜：tier=deep-research profile=deep-research generic=1/200 pm=on(读 33/写 9) root=未设置 cgroup=skip(root 未授予) rlimit=on(脚本)(--nofile 8192 --nproc 4096) seccomp=on preload=skip(无产物) ptrace=on(ptrace-supervisor)
+[deep] ptrace=on（路径级 supervisor，只拦 openat/openat2/connect/execve/execveat；fastpath=seccomp(RET_TRACE 快路径)）
+[deep] ptrace 白名单：read=20 条 write=6 条 exec=8 条 connect=audit(只审计不拦，白名单 6 条含本地端口 6 条)
+[deep] ptrace 审计：/tmp/ptrace-boot/home-final-fast/ptrace-audit.jsonl；模式 enforce；connect 模式 audit；关掉它：DSHAGO_PTRACE=off
+[deep] cgroup skipped: root not granted (DSHAGO_ROOT_STATE 未设置)
+[deep] seccomp=on (import=/home/sfghhb/work/dsh-ago/control/seccomp-shim.mjs；安装结果见子进程 [seccomp] 行)
+[deep] FUSE skipped: not integrated
+[ptrace] start mode=enforce fastpath=seccomp read=23 write=8 exec=9 connect=audit(6) audit=/tmp/ptrace-boot/home-final-fast/ptrace-audit.jsonl
+[ptrace] fastpath=seccomp (RET_TRACE：只对这 5 个 syscall 停一次)
+[ptrace] enforcement on (target exec'd pid=4584)
+[ptrace] follow pid=4589 (event=3 parent=4584)
+[ptrace] follow pid=4590 (event=3 parent=4584)
+[ptrace] follow pid=4591 (event=3 parent=4584)
+[ptrace] follow pid=4592 (event=3 parent=4584)
+[ptrace] follow pid=4593 (event=3 parent=4584)
+[deep] rlimit=on pid=4582（含后代；--nofile 8192 --nproc 4096，无 cgroup / 无需 root；内核真值 nofile=8192(请求 8192) nproc=4096(请求 4096)）
+[ptrace] follow pid=4604 (event=3 parent=4584)
+[ptrace] follow pid=4605 (event=3 parent=4584)
+[ptrace] follow pid=4606 (event=3 parent=4584)
+[ptrace] follow pid=4607 (event=3 parent=4584)
+[ptrace] follow pid=4608 (event=3 parent=4584)
+[ptrace] done exit=0 decisions=12307 denies=39 failopens=0 stops=12368 seccomp_events=12307 fastpath=seccomp syscall_info=yes

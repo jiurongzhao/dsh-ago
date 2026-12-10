@@ -1,0 +1,35 @@
+### syscall-node-start
+### cmd: env DSHAGO_PTRACE_FASTPATH=0 /home/sfghhb/work/dsh-ago/native/ptrace-supervisor/build/ptrace-supervisor --read /opt:/opt:/usr:/system:/data:/dev:/proc:/sys:/tmp:/etc --write /tmp:/data/user/0/org.cortex.terminal/files/cortex/tmp:/dev/null -- /opt/node26/bin/node -e 1
+
+[ptrace] start mode=enforce fastpath=syscall(强制，DSHAGO_PTRACE_FASTPATH=0) read=10 write=4 exec=0 connect=off(0) audit=(stderr only)
+[ptrace] fastpath=off (环境不支持 RET_TRACE → 回退 PTRACE_SYSCALL)
+[ptrace] allow openat pid=4079 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] allow execve pid=4079 target=(bootstrap) access=- rule=bootstrap reason=pre-exec-bootstrap
+[ptrace] enforcement on (target exec'd pid=4079)
+[ptrace] allow openat pid=4079 target=/data/user/0/org.cortex.terminal/files/cortex/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1 access=read rule=/usr reason=ok
+[ptrace] allow openat pid=4079 target=/data/user/0/org.cortex.terminal/files/cortex/opt/node26/bin/node access=read rule=/opt reason=ok
+[ptrace] allow openat pid=4079 target=/data/user/0/org.cortex.terminal/files/cortex/usr/lib/libcortex-hook.so access=read rule=/usr reason=ok
+[ptrace] allow openat pid=4079 target=/data/user/0/org.cortex.terminal/files/cortex/usr/local/lib/aarch64-linux-gnu/libatomic.so.1 access=read rule=/data reason=ok
+[ptrace] allow openat pid=4079 target=/data/user/0/org.cortex.terminal/files/cortex/usr/lib/aarch64-linux-gnu/libatomic.so.1 access=read rule=/usr reason=ok
+[ptrace] allow openat pid=4079 target=/data/user/0/org.cortex.terminal/files/cortex/usr/lib/aarch64-linux-gnu/libdl.so.2 access=read rule=/usr reason=ok
+[ptrace] allow openat pid=4079 target=/data/user/0/org.cortex.terminal/files/cortex/usr/lib/aarch64-linux-gnu/libm.so.6 access=read rule=/usr reason=ok
+[ptrace] allow openat pid=4079 target=/data/user/0/org.cortex.terminal/files/cortex/usr/lib/aarch64-linux-gnu/libstdc++.so.6 access=read rule=/usr reason=ok
+[ptrace] allow openat pid=4079 target=/data/user/0/org.cortex.terminal/files/cortex/usr/lib/aarch64-linux-gnu/libgcc_s.so.1 access=read rule=/usr reason=ok
+[ptrace] allow openat pid=4079 target=/data/user/0/org.cortex.terminal/files/cortex/usr/lib/aarch64-linux-gnu/libpthread.so.0 access=read rule=/usr reason=ok
+[ptrace] allow openat pid=4079 target=/data/user/0/org.cortex.terminal/files/cortex/usr/lib/aarch64-linux-gnu/libc.so.6 access=read rule=/usr reason=ok
+[ptrace] allow openat pid=4079 target=/data/user/0/org.cortex.terminal/files/cortex/etc/ssl/openssl.cnf access=read rule=/etc reason=ok
+[ptrace] allow openat pid=4079 target=/proc/version_signature access=read rule=/proc reason=ok
+[ptrace] allow openat pid=4079 target=/data/user/0/org.cortex.terminal/files/cortex/etc/hostname access=read rule=/etc reason=ok
+[ptrace] follow pid=4080 (event=3 parent=4079)
+[ptrace] follow pid=4081 (event=3 parent=4079)
+[ptrace] follow pid=4082 (event=3 parent=4079)
+[ptrace] follow pid=4083 (event=3 parent=4079)
+[ptrace] follow pid=4084 (event=3 parent=4079)
+[ptrace] allow openat pid=4079 target=/proc/self/maps access=read rule=/proc reason=ok
+[ptrace] allow openat pid=4079 target=/proc/self/cgroup access=read rule=/proc reason=ok
+[ptrace] allow openat pid=4079 target=/sys/fs/cgroup/memory/memory.soft_limit_in_bytes access=read rule=/sys reason=ok
+[ptrace] allow openat pid=4079 target=/sys/fs/cgroup/memory/memory.limit_in_bytes access=read rule=/sys reason=ok
+[ptrace] allow openat pid=4079 target=/proc/meminfo access=read rule=/proc reason=ok
+[ptrace] follow pid=4085 (event=3 parent=4079)
+[ptrace] done exit=0 decisions=21 denies=0 failopens=0 stops=1448 seccomp_events=0 fastpath=syscall syscall_info=yes
+### exit=0
