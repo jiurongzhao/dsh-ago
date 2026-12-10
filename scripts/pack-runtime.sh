@@ -330,6 +330,16 @@ build_stage() {
   echo "==> 复制 vendor-current/（解析顶层软链，内部 .bin 软链与点文件全保留）"
   cp -a "$VENDOR_SRC" "$STAGE/vendor-current"
 
+  # 裁剪依赖包自带的测试/source map（不参与运行时；zod/gaxios/minisearch 等占 ~180MB）。
+  echo "==> 裁剪 vendor 测试与 source map"
+  for root in "$STAGE/vendor-current" "$STAGE/server/node_modules"; do
+    [ -d "$root" ] || continue
+    find "$root" -type d \( -name test -o -name tests -o -name __tests__ -o -name spec -o -name specs \) \
+      -prune -exec rm -rf {} + 2>/dev/null || true
+    find "$root" -type f \( -name '*.test.*' -o -name '*.spec.*' -o -name '*.map' \) \
+      -delete 2>/dev/null || true
+  done
+
   # 官方设置页插件随 runtime 交付（plugin/ 下所有 @dshago 插件）。
   #   plugin/                       → start.js 遍历它作为多个 --patch 叠加（cordis.patch.yml 就在包目录里）
   #   node_modules/@dshago/<name>   → patch 行写的是包名；runtime 以 DSH_HOME=<root>/.dsh 启动，
