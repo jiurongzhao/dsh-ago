@@ -149,9 +149,49 @@ class MainActivity : Activity() {
                 Log.i(TAG, "[warm] WebView onPageFinished（${SystemClock.elapsedRealtime() - t0}ms）")
             }
         }
-        setContentView(web)
+        // 冷启动时 node 还没就绪：先显示等待层，轮询 8080 通后再 loadUrl，
+        // 避免 Android 11+（默认 WebView）出现长时间白屏。
+        val root = android.widget.FrameLayout(this)
+        val hint = android.widget.TextView(this).apply {
+            text = "正在启动 DSH…\n首次启动需要解压 runtime，请稍候"
+            setTextColor(0xFFBBBBBB.toInt())
+            textSize = 16f
+            gravity = android.view.Gravity.CENTER
+            setBackgroundColor(0xFF101010.toInt())
+        }
+        root.addView(web, android.widget.FrameLayout.LayoutParams(-1, -1))
+        root.addView(hint, android.widget.FrameLayout.LayoutParams(-1, -1))
+        setContentView(root)
         fallbackWebView = web
-        web.loadUrl(URL)
+        Thread {
+            val deadline = SystemClock.elapsedRealtime() + 90_000L
+            var ready = false
+            while (SystemClock.elapsedRealtime() < deadline) {
+                ready = runCatching {
+                    val c = java.net.URL(URL).openConnection() as java.net.HttpURLConnection
+                    c.connectTimeout = 1500
+                    c.readTimeout = 1500
+                    c.requestMethod = "GET"
+                    val code = c.responseCode
+                    c.disconnect()
+                    code in 200..499
+                }.getOrDefault(false)
+                if (ready) break
+                try { Thread.sleep(500) } catch (_: InterruptedException) { break }
+            }
+            runOnUiThread {
+                if (ready) {
+                    hint.visibility = android.view.View.GONE
+                    web.loadUrl(URL)
+                } else {
+                    hint.text = "启动超时：请检查是否已登录/网络权限，点此重试"
+                    hint.setOnClickListener {
+                        hint.visibility = android.view.View.GONE
+                        web.loadUrl(URL)
+                    }
+                }
+            }
+        }.start()
     }
 
     /** 不拦截按键：交给 Chromium/WebView（外接键盘的 Ctrl/Cmd 由前端 JS 处理）。 */
