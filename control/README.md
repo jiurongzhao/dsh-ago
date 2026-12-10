@@ -42,6 +42,9 @@
 | `aios-kernel.mjs` | AIOS 最小内核（Scheduler + Context/Memory/Storage/Tool Managers + `sys.*`），复用 operator-runtime。**33 测试** |
 | `feedback-bus.mjs` | 原子级反馈总线（5 粒 grain / 折扣信用分配 / UCB·ε 选择 / 采样 / 元反馈）。**84 测试** |
 | `closed-loop.mjs` | 闭环调度器（plan→execute→verify→reflect→replan，反馈驱动）。**38 测试** |
+| `ast-loader.mjs` | AST 逐语句插桩 load 钩子（`registerHooks()` 同步 load；`DSHAGO_AST=on` 才变换，fail-open）。**实验性、未接主路径** |
+| `ast/instrument.mjs` + `ast/runtime.mjs` + `ast/fixture.mjs` | AST 源码变换（acorn/acorn-walk）与 `__opstmt` 运行时（`grain:"statement"` 反馈）。**27 测试** |
+| `cognitive-scheduler.mjs` | 认知调度器（observe→attend→select→execute→verify→reflect→update；GoalStack/WorkingMemory/Attention/Budget）。**54 测试**。**实验性、未接主路径** |
 
 ## 1b. 算子 / AIOS / 反馈 / 闭环 / hooks 配置索引（v0.2.0 更新）
 
@@ -58,6 +61,8 @@
 | `operator-runtime.test.mjs` | 调度器测试（43 passed）；`aios-kernel.test.mjs` 内核测试（33 passed） |
 | `closed-loop.test.mjs` | 闭环调度器测试（38 passed）；`feedback-bus.test.mjs` 反馈总线测试（84 passed） |
 | `desktop-report.md` | 桌面三平台发行包报告（`scripts/pack-desktop.sh`；目前仅 linux-arm64，macOS/Windows 未构建） |
+| `ast-report.md` | AST 逐语句插桩 PoC 报告（变换方案 / 运行时钩子 / 采样 / 微基准 / 限制） |
+| `cognitive-scheduler-report.md` | 认知调度器报告（状态机 / 目标栈 / 工作记忆 / 注意力 / 预算 / 策略 / 理论引用） |
 | `operator-trace.jsonl` | 调用树审计（运行时重写；`MEMBRANE_*` 可改路径） |
 | `hooks/thinking.json` | thinking 域（LLM 请求字段：`stream(options)` 的 request） |
 | `hooks/system.json` | system 域（`SystemPrompt.assemble` 的 sections + systemUpdates） |
@@ -70,7 +75,8 @@
 > 算子 IR schema / 调度语义 / 预算见 `operator-report.md`；AIOS 内核接口见 `aios-report.md`；
 > 反馈总线（grain/信用/采样/元反馈）见 `feedback-atomic-report.md`；闭环调度器见
 > `closed-loop-report.md`；能力算子（19 个，OperatorResult）见 `capability-ops-report.md`；
-> 桌面发行包见 `desktop-report.md`。
+> 桌面发行包见 `desktop-report.md`；AST 逐语句插桩（实验性）见 `ast-report.md`；
+> 认知调度器（实验性）见 `cognitive-scheduler-report.md`。
 
 ## 2. 审计文件（全部 append-only）
 

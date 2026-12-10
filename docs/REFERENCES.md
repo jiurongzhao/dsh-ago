@@ -155,9 +155,28 @@
 
 ---
 
-## 7. 结论
+## 7. AST 逐语句 + 认知调度（v0.2.2 新增，实验性）
+
+### 7.1 AST 逐语句插桩（`control/ast/**` + `control/ast-loader.mjs`）
+
+| 项 | 内容 |
+|---|---|
+| 借鉴点 | **acorn / ESTree** 的 AST 解析 + **源码到源码变换**（source-to-source）思路。用 `acorn.parse`（`sourceType:"module"`，`locations+ranges`）+ `acorn-walk.full` 全量发现函数体，在每条「可插桩」叶子语句前后插入 `__opstmt(before/after)`，函数体包 `try/catch` 捕获异常；只做语句级兄弟插入 + 单语句体包花括号，不重写表达式/作用域/控制流，保证语义等价 |
+| 我们差异 | 不用 babel/esbuild 全量 codegen（只做 pos 升序 + order 升序的 offset 拼接，不重写表达式）；装载走 `node:module` 的 `registerHooks()` **同步 load 钩子**（非异步 `register()`，本机 Node 26.14 bootstrap 阶段即抛错）；仅 `DSHAGO_AST=on` 且命中白名单才变换，任何失败 fail-open 透传原文；开销目标是把「每条语句建 unit」降到 ~1/1000 采样（默认 ≈146 ns/语句） |
+
+### 7.2 认知调度器（`control/cognitive-scheduler.mjs`）
+
+| 项 | 内容 |
+|---|---|
+| 借鉴点 | **SOAR**（目标栈 goal/subgoal 压栈·完成·回退、算子优先级、僵局驱动的子目标分解）+ **ACT-R**（工作记忆容量 + 激活扩散淘汰、注意力 focus 集合、产生式选择）+ **CoALA**（模块化认知架构：记忆/动作/决策循环/反思）+ **AIOS**（调度器 + tokens/ms/calls/iterations 四维预算 + `sys.op.call`/`sys.loop.run`）+ **Reflexion**（失败归因驱动的 reflect→replan）+ **UCB1/多臂老虎机**（探索-利用平衡的算子选择，经 feedback-bus 信用统计） |
+| 我们差异 | 状态机 `observe→attend→select→execute→verify→(fail→reflect→update | success→update)` 是把这些认知组件压缩进**单进程内的可注入调度器**；executor 缺省仅返回 `ok` echo（真实运行须注入 `kernel`/`executor`），LLM 策略缺省无实现（须注入 `llmSelect`）；循环检测是启发式（算子签名 = 目标文本+算子+输入哈希；子目标深度护栏），不能证明语义收敛；**未接主路径**，实验性 PoC |
+
+---
+
+## 8. 结论
 
 - **认知架构层**：对齐 CoALA 的分层（记忆/决策/动作），落成可执行的算子 IR；Generative Agents / Reflexion / Voyager / MemGPT 的记忆与反思被抽象成 `memory.*` / `reflection.*` / `skill.*` 域，多数为 stub，逻辑后置。
 - **编排层**：AIOS 的「Agent 即进程 + syscall」是最直接的设计源（`control/aios-kernel.mjs`）；MetaGPT/AutoGen/LangGraph 的多智能体/图编排思想被压缩进 `meta.plan` / `orchestrator.loop` / `run(plan)` 的最小表达。
 - **反馈与闭环层**：FeedbackBus 的折扣信用分配 + UCB/ε 选择（`feedback-bus.mjs`）与 ClosedLoop 的 plan→verify→reflect→replan（`closed-loop.mjs`）把 PRM/RL credit 与 Reflexion 循环落成运行时组件，能力算子（19 个）统一返回 OperatorResult 并归一提交反馈。
+- **认知调度层（v0.2.2，实验性）**：`cognitive-scheduler.mjs` 把 SOAR/ACT-R/CoALA 的目标栈·工作记忆·注意力·预算·多策略选择压缩成 `observe→…→update` 状态机；`ast-loader.mjs` + `ast/**` 用 acorn 逐语句插桩，把 statement 粒度的执行轨迹写进 FeedbackBus（`grain:"statement"`）。两者**未接主路径**，仅实验性交付。
 - **沙箱层**：gVisor/Landlock/seccomp/bwrap/Codex/Claude 全部评估后，在 **Android 无 root、无 user-ns、无 Landlock、无 fanotify、无 KVM、SELinux Disabled、gVisor 系内核（seccomp ENOSYS / FUSE EPERM）** 的硬边界下，选择「seccomp 静态 denylist + ptrace 路径/connect + rlimit + cgroup + 策略矩阵」这一**唯一零 root 也能生效**的组合。

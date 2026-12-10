@@ -37,9 +37,11 @@ jobs:
               done
           echo "all JSON valid"
 
-      - name: Tests (operator-runtime / aios-kernel / closed-loop / feedback-bus / capability-ops)
+      - name: Tests (ast / cognitive / operator / aios / closed-loop / feedback / capability)
         run: |
           set -euo pipefail
+          node control/ast-instrument.test.mjs
+          node control/cognitive-scheduler.test.mjs
           node control/operator-runtime.test.mjs
           node control/aios-kernel.test.mjs
           node control/closed-loop.test.mjs

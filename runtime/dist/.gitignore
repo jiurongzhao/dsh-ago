@@ -1,5 +1,0 @@
-# 构建产物：runtime-<版本>.tar.gz（约 330MB/版本）不进仓库。
-# 重新生成：scripts/release-runtime.sh（或 --reuse 复用已有产物只刷新清单）。
-# 注意：每次重建的 sha256 都会变，必须让脚本同步刷新 runtime/manifest.json。
-*
-!.gitignore

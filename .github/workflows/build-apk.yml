@@ -9,13 +9,13 @@ on:
       runtime_tag:
         description: '下载 runtime.tar.zst 的 tag（release asset）'
         required: true
-        default: 'v0.2.1'
+        default: 'v0.2.2'
   workflow_call:
     inputs:
       runtime_tag:
         description: '下载 runtime.tar.zst 的 tag（release asset）'
         type: string
-        default: 'v0.2.1'
+        default: 'v0.2.2'
 
 permissions:
   contents: read

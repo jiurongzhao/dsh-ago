@@ -188,11 +188,14 @@ FUSE_SCRIPT_SRC="$REPO/scripts/deep-fuse.sh"
 # 控制膜：runtime 根 control/。缺任一必需文件直接失败（否则 App 里 tier 会静默失效）。
 CONTROL_SRC="$REPO/control"
 # 必需文件（v0.1.6 新增：operator-runtime / aios-kernel / operators / hooks 字段级钩子；
-#          v0.2.0 新增：feedback-bus / closed-loop / 能力算子 handlers）
+#          v0.2.0 新增：feedback-bus / closed-loop / 能力算子 handlers；
+#          v0.2.2 新增：ast-loader / cognitive-scheduler / ast/**（AST 逐语句 + 认知调度器，实验性））
 CONTROL_REQUIRED_FILES=(
   hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json
   pm-shim.mjs seccomp-shim.mjs flock-shim.mjs flock-loader.mjs flock-hooks.mjs
   sandbox-exec.sh README.md operator-runtime.mjs aios-kernel.mjs feedback-bus.mjs closed-loop.mjs
+  ast-loader.mjs cognitive-scheduler.mjs
+  ast/instrument.mjs ast/runtime.mjs ast/fixture.mjs
   operators/registry.json operators/operator-test.mjs
   hooks/memory.json hooks/retrieval.json hooks/system.json hooks/thinking.json hooks/tools.json
   operators/handlers/index.mjs operators/handlers/managers.mjs operators/handlers/memory.mjs
@@ -202,7 +205,7 @@ CONTROL_REQUIRED_FILES=(
   operators/handlers/reflection.mjs operators/handlers/retrieval-pipeline.mjs
   operators/handlers/memory-paging.mjs operators/handlers/context-pack.mjs operators/handlers/skills.mjs
 )
-CONTROL_REQUIRED_DIRS=(hooks operators operators/handlers)
+CONTROL_REQUIRED_DIRS=(hooks operators operators/handlers ast)
 for required in "${CONTROL_REQUIRED_FILES[@]}"; do
   [ -f "$CONTROL_SRC/$required" ] || { echo "错误：缺 $CONTROL_SRC/$required（控制膜必需）" >&2; exit 1; }
 done
@@ -219,6 +222,9 @@ VERIFY_TARBALL_ENTRIES=(
   control/closed-loop.mjs
   control/operator-runtime.mjs
   control/aios-kernel.mjs
+  control/ast-loader.mjs control/cognitive-scheduler.mjs
+  control/ast/instrument.mjs control/ast/runtime.mjs control/ast/fixture.mjs
+  node_modules/acorn/package.json node_modules/acorn-walk/package.json
   control/flock-shim.mjs control/flock-loader.mjs control/flock-hooks.mjs
   control/pm-shim.mjs control/seccomp-shim.mjs
   control/sandbox-exec.sh
@@ -335,6 +341,10 @@ build_stage() {
     cp -a "$PLUGIN_ROOT/$name" "$STAGE/plugin/$name"
     cp -a "$PLUGIN_ROOT/$name" "$STAGE/node_modules/@dshago/$name"
   done
+  # AST 插桩依赖 acorn/acorn-walk（实验性 ast-loader 的 import 目标）：vendor 里已含，
+  # 但 control/ast/instrument.mjs 从 control/ 向上解析，需 runtime 根 node_modules 有一份。
+  cp -a "$VENDOR_SRC/node_modules/acorn" "$STAGE/node_modules/acorn"
+  cp -a "$VENDOR_SRC/node_modules/acorn-walk" "$STAGE/node_modules/acorn-walk"
 
   echo "==> 复制容器兜底脚本"
   cp -a "$BOOT_SRC" "$STAGE/container-bootstrap.sh"
@@ -365,14 +375,16 @@ build_stage() {
   # NODE_OPTIONS=--import，用 <root>/control/policy.json 的 profiles 选档位规则集。
   # profile.json 是**运行时可写状态**（App「推理模型」选择器落盘），不打进包：
   # 缺失时 start.js 落回默认档 thinking，首次写档位时自己创建。
-  echo "==> 复制 control/（控制膜：hook.mjs / policy.json / policy-matrix.json / file-policy.json / net-policy.json / atoms.json / pm-shim.mjs / seccomp-shim.mjs / flock-shim.mjs / flock-loader.mjs / flock-hooks.mjs / operator-runtime.mjs / aios-kernel.mjs / hooks/*.json / operators/** / sandbox-exec.sh / README.md）"
+  echo "==> 复制 control/（控制膜：hook.mjs / policy.json / policy-matrix.json / file-policy.json / net-policy.json / atoms.json / pm-shim.mjs / seccomp-shim.mjs / flock-shim.mjs / flock-loader.mjs / flock-hooks.mjs / operator-runtime.mjs / aios-kernel.mjs / feedback-bus.mjs / closed-loop.mjs / ast-loader.mjs / cognitive-scheduler.mjs / ast/** / hooks/*.json / operators/** / sandbox-exec.sh / README.md）"
   mkdir -p "$STAGE/control"
-  for entry in hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json pm-shim.mjs seccomp-shim.mjs flock-shim.mjs flock-loader.mjs flock-hooks.mjs operator-runtime.mjs aios-kernel.mjs feedback-bus.mjs closed-loop.mjs sandbox-exec.sh README.md; do
+  for entry in hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json pm-shim.mjs seccomp-shim.mjs flock-shim.mjs flock-loader.mjs flock-hooks.mjs operator-runtime.mjs aios-kernel.mjs feedback-bus.mjs closed-loop.mjs ast-loader.mjs cognitive-scheduler.mjs sandbox-exec.sh README.md; do
     cp -a "$CONTROL_SRC/$entry" "$STAGE/control/$entry"
   done
   # 字段级钩子（control/hooks/*.json）与算子运行时（control/operators/**，含 registry.json + handlers/）
   cp -a "$CONTROL_SRC/hooks" "$STAGE/control/hooks"
   cp -a "$CONTROL_SRC/operators" "$STAGE/control/operators"
+  # AST 逐语句插桩（实验性，未接主路径；ast-loader.mjs 的 import 目标）
+  cp -a "$CONTROL_SRC/ast" "$STAGE/control/ast"
 
   # 修正权限：node 与 .node 原生模块在解压后要可执行
   if [ "$BIONIC_LAYOUT" = 1 ]; then
@@ -435,6 +447,29 @@ verify_tarball() {
   echo "    校验通过：${#VERIFY_TARBALL_ENTRIES[@]} 个关键条目全部存在。"
 }
 
+# 打包后 import 校验：从 tar 抽出 control/ + runtime 根 node_modules/acorn*，真实 import
+# 新增模块（ast-loader / cognitive-scheduler / ast/runtime / ast/instrument），确认运行时依赖
+# 可解析（acorn/acorn-walk 已复制到 runtime 根 node_modules）。缺一即失败（exit 1）。
+verify_imports() {
+  local t="$1"
+  local tmp spec
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/dsh-import-verify.XXXXXX")"
+  echo
+  echo "==> 打包后 import 校验（新增控制模块 import 目标可解析，缺一即失败）："
+  tar "${TAR_OPTS[@]}" -xf "$t" -C "$tmp" control node_modules/acorn node_modules/acorn-walk 2>/dev/null || true
+  for spec in ./control/ast-loader.mjs ./control/cognitive-scheduler.mjs ./control/ast/runtime.mjs ./control/ast/instrument.mjs; do
+    if (cd "$tmp" && node --input-type=module -e "await import(process.argv[1])" "$spec" >/dev/null 2>&1); then
+      echo "    ✓ $spec"
+    else
+      echo "    ✗ import 失败：$spec" >&2
+      rm -rf "$tmp"
+      return 1
+    fi
+  done
+  rm -rf "$tmp"
+  echo "    校验通过：4 个关键模块全部可 import。"
+}
+
 # 统计 tar 内条目：文件/目录/软链
 tar_stats() {
   local t="$1"
@@ -490,11 +525,14 @@ do_loose() {
   cp -a "$FUSE_BIN_SRC" "$LOOSE_DIR/$FUSE_BIN_DEST"
   chmod 755 "$LOOSE_DIR/$FUSE_BIN_DEST"
   cp -a "$FUSE_SCRIPT_SRC" "$LOOSE_DIR/scripts/deep-fuse.sh"
-  for entry in hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json pm-shim.mjs seccomp-shim.mjs flock-shim.mjs flock-loader.mjs flock-hooks.mjs operator-runtime.mjs aios-kernel.mjs feedback-bus.mjs closed-loop.mjs sandbox-exec.sh README.md; do
+  for entry in hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json pm-shim.mjs seccomp-shim.mjs flock-shim.mjs flock-loader.mjs flock-hooks.mjs operator-runtime.mjs aios-kernel.mjs feedback-bus.mjs closed-loop.mjs ast-loader.mjs cognitive-scheduler.mjs sandbox-exec.sh README.md; do
     cp -aL "$CONTROL_SRC/$entry" "$LOOSE_DIR/control/$entry"
   done
   cp -aL "$CONTROL_SRC/hooks" "$LOOSE_DIR/control/hooks"
   cp -aL "$CONTROL_SRC/operators" "$LOOSE_DIR/control/operators"
+  cp -aL "$CONTROL_SRC/ast" "$LOOSE_DIR/control/ast"
+  cp -aL "$VENDOR_SRC/node_modules/acorn" "$LOOSE_DIR/node_modules/acorn"
+  cp -aL "$VENDOR_SRC/node_modules/acorn-walk" "$LOOSE_DIR/node_modules/acorn-walk"
   if [ "$BIONIC_LAYOUT" = 1 ]; then
     chmod 755 "$LOOSE_DIR/bin/node" 2>/dev/null || true
   else
@@ -523,6 +561,7 @@ if [ "$CHECK_ONLY" = 1 ]; then
   echo "==> tar 内统计："
   tar_stats "$TMP_TAR"
   verify_tarball "$TMP_TAR"
+  verify_imports "$TMP_TAR"
 
   echo
   echo "==> 与源目录一致性比对（tar 内条目 vs staging 条目）："
@@ -577,6 +616,7 @@ echo
 echo "==> tar 内统计："
 tar_stats "$TARBALL"
 verify_tarball "$TARBALL"
+verify_imports "$TARBALL"
 
 FINAL_BYTES=$(stat -c %s "$TARBALL")
 echo

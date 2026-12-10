@@ -411,6 +411,10 @@ build_stage() {
     cp -a "$PLUGIN_ROOT/$plugin_name" "$STAGE/plugin/$plugin_name"
     cp -a "$PLUGIN_ROOT/$plugin_name" "$STAGE/node_modules/@dshago/$plugin_name"
   done < <(ls -1 "$PLUGIN_ROOT" 2>/dev/null | sort)
+  # AST 插桩依赖 acorn/acorn-walk（实验性 ast-loader 的 import 目标）：vendor 已含，
+  # 但 control/ast/instrument.mjs 从 control/ 向上解析，补一份到根 node_modules。
+  cp -a "$VENDOR_SRC/node_modules/acorn" "$STAGE/node_modules/acorn"
+  cp -a "$VENDOR_SRC/node_modules/acorn-walk" "$STAGE/node_modules/acorn-walk"
 
   echo "==> control/（控制膜：剔除运行时可写状态与测试）"
   cp -a "$CONTROL_SRC" "$STAGE/control"
