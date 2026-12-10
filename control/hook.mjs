@@ -428,6 +428,10 @@ function localBindings(source) {
 // Registry atoms for one module file → the concrete bindings to wrap, deduped by
 // local binding (a class exported both named and as `default` is ONE binding).
 function genericEntriesFor(pkg, moduleFile, source) {
+  // 性能开关：默认只对工具类包做通用包装（启动少包几百个原子）；MEMBRANE_GENERIC_SCOPE=all
+  // 可恢复全量包装（审计覆盖最全，但启动更慢）。
+  const genericScope = String(process.env.MEMBRANE_GENERIC_SCOPE ?? 'tools').toLowerCase();
+  if (genericScope === 'tools' && !(pkg === 'dsh-tools' || pkg.startsWith('dsh-tool-'))) return [];
   const atoms = genericIndex.get(`${pkg}\u0000${moduleFile}`)
   if (atoms === undefined || atoms.length === 0) return []
   const locals = localBindings(source)

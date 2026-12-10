@@ -45,7 +45,9 @@ class MainActivity : Activity() {
         // 原 `ChromiumProvisioner.prepareSync()`（写内核 FRE prefs，需 su）已从启动流程移除。
         // 内核预置改为「用户/agent 明确触发 root 后」补做（见 InitActivity 的重试 root 成功分支）；
         // 未预置时 ActivityView 可能停在 Cromite 首次运行页。
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && EmbeddedChromium.isAvailable(this)) {
+        // 性能优先：ActivityView 仅在 Android 10（云手机实测稳定）启用；Android 11+ 直接用
+        // 系统 WebView，避免 Cromite 冷启动 + ActivityView 初始化失败后二次降级的额外耗时。
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q && EmbeddedChromium.isAvailable(this)) {
             setupActivityView()
         } else {
             setupWebView()
