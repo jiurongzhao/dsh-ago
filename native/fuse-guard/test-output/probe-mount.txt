@@ -1,0 +1,6 @@
+### probe-mount
+### cmd: /home/sfghhb/work/dsh-ago/native/fuse-guard/build/fuse-guard --probe-mount --mount /data/user/0/org.cortex.terminal/files/cortex/tmp/dshago-fuse-view --backing /home/sfghhb/work/dsh-ago
+
+[fuse-guard] mount(2) fuse @ /data/user/0/org.cortex.terminal/files/cortex/tmp/dshago-fuse-view failed: Operation not permitted (errno=1)
+mounted=0 errno=1 (Operation not permitted)
+### exit=1

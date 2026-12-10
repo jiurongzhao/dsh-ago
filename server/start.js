@@ -73,6 +73,7 @@ const PROXY_PORT = argValue('--proxy-port', 8080);
 const HOST = '127.0.0.1';
 
 let dshChild;
+let fuseChild;
 let proxyServer;
 let proxy;
 let shuttingDown = false;
@@ -440,7 +441,7 @@ const TIER_PLANS = {
   // 到 >110s 都起不来（每次采样一条 appendFileSync，dsh 启动期有百万级包装调用）。
   // 更密只适合短时取证：MEMBRANE_SAMPLE=<n> 覆盖。档位差异体现在**规则集**与进程级收紧，不在采样密度。
   pro: { profile: 'pro', generic: true, sample: 200, pm: true, cgroup: false, preload: false },
-  'deep-research': { profile: 'deep-research', generic: true, sample: 200, pm: true, cgroup: true, preload: true, rlimit: true, seccomp: true, ptrace: true },
+  'deep-research': { profile: 'deep-research', generic: true, sample: 200, pm: true, cgroup: true, preload: true, rlimit: true, seccomp: true, ptrace: true, fuse: true },
 };
 const CGROUP_NAME = process.env.DSH_CGROUP_NAME || 'dsh-cgroup';
 /**
@@ -683,9 +684,11 @@ function probePtrace(bin) {
 
 /**
  * deep 档 ptrace 策略（**目录级粗白名单**，宁可粗也不要把 dsh 自己挡死）：
- *   read  —— runtime/node 前缀、系统与运行时目录、审计目录所在盘；
- *   write —— 只有运行时数据目录、runtime 根、临时目录、/dev/null；其余写意图一律 EACCES；
- *   exec  —— node 本体 + 系统 bin + runtime 内 bin（dsh 起子进程用）；
+ *   read  —— 更宽松：`/` 全放行（读基本不拦），并保留 runtime/node/系统/运行时/审计目录前缀；
+ *   write —— 放行 agent 区域（DSH_HOME/DSH_ROOT/RUNTIME_ROOT/临时目录）与 /data /sdcard /storage
+ *            /mnt /tmp /etc /usr /opt /var /run /dev/null /proc/self；其余写意图 EACCES；
+ *            不主动加 /system /vendor /product /apex（系统关键分区由策略层兜底拒绝）；
+ *   exec  —— node 本体 + 系统 bin + runtime 内 bin + /data /system /apex /usr /sbin /vendor /product；
  *   connect —— 模式默认 **audit（只审计不拦截）**：dsh 自己要连模型 API，一刀切拦端口会
  *              把 agent 打死；但白名单里始终带上 dsh 自己的**本地端口**（上游 web 端口与
  *              反代端口，如 127.0.0.1:7070/8080），这样把模式切成 enforce 时不会把自己挡死。
@@ -695,20 +698,24 @@ function probePtrace(bin) {
  */
 function buildPtracePolicy(bin) {
   const read = dedupePaths([
+    '/',
     RUNTIME_ROOT, DSH_ROOT, DSH_HOME_DIR, DSH_VENDOR,
     path.dirname(process.execPath),
     os.tmpdir(),
     '/tmp', '/etc', '/proc', '/sys', '/dev', '/usr', '/opt', '/var', '/run',
     '/system', '/apex', '/data', '/vendor', '/product', '/mnt',
+    '/bin', '/lib', '/sdcard', '/storage',
   ]);
   const write = dedupePaths([
     DSH_HOME_DIR, DSH_ROOT, RUNTIME_ROOT, os.tmpdir(),
     '/tmp', '/dev/null', '/proc/self',
+    '/data', '/sdcard', '/storage', '/mnt', '/etc', '/usr', '/opt', '/var', '/run',
   ]);
   const exec = dedupePaths([
     process.execPath, path.dirname(process.execPath),
     DSH_ROOT, RUNTIME_ROOT,
     '/system/bin', '/system/xbin', '/bin', '/usr/bin', '/data/local/tmp',
+    '/data', '/system', '/apex', '/usr', '/sbin', '/vendor', '/product',
   ]);
   const auditPath = process.env.DSHAGO_PTRACE_AUDIT || path.join(DSH_HOME_DIR, 'ptrace-audit.jsonl');
   try { fs.mkdirSync(path.dirname(auditPath), { recursive: true }); } catch { /* 建不出来就让 supervisor 自己报 */ }
@@ -767,6 +774,123 @@ function resolvePtraceSetup(plan) {
     failures.push(`${path.basename(path.dirname(bin))}/${path.basename(bin)}：${probe.reason}`);
   }
   return { on: false, reason: `自检未通过（${failures.join('；')}）` };
+}
+
+/**
+ * deep-research 的 FUSE 路径级文件视图产物候选（raw /dev/fuse，不依赖 libfuse）。
+ * android 设备优先 android-arm64 产物，host glibc 产物兜底；谁真能跑由 probeFuseMount 判定。
+ */
+function resolveFuseCandidates() {
+  const explicit = process.env.DSHAGO_FUSE_BIN;
+  if (explicit && fs.existsSync(explicit)) return [explicit];
+  const onAndroid = process.platform === 'android' || fs.existsSync('/system/bin/linker64');
+  const rels = (onAndroid
+    ? [path.join('build', 'android-arm64', 'fuse-guard'), path.join('build', 'fuse-guard')]
+    : [path.join('build', 'fuse-guard'), path.join('build', 'android-arm64', 'fuse-guard')]
+  ).map((rel) => path.join('native', 'fuse-guard', rel));
+  const out = [];
+  const roots = [RUNTIME_ROOT, path.resolve(__dirname, '..')];
+  for (const root of roots) {
+    for (const rel of rels) {
+      const file = path.join(root, rel);
+      try {
+        if (fs.existsSync(file) && (fs.statSync(file).mode & 0o111) !== 0 && !out.includes(file)) out.push(file);
+      } catch { /* 权限/竞态：换下一个候选 */ }
+    }
+  }
+  return out;
+}
+
+/** /dev/fuse 是否可用：字符设备且 open(O_RDWR) 可达。mount 本身需 CAP_SYS_ADMIN，另行探测。 */
+function fuseDevUsable() {
+  try {
+    const st = fs.statSync('/dev/fuse');
+    if (!st.isCharacterDevice()) return false;
+    const fd = fs.openSync('/dev/fuse', fs.constants.O_RDWR);
+    fs.closeSync(fd);
+    return true;
+  } catch { return false; }
+}
+
+/**
+ * deep 档 FUSE 策略（前缀白名单，agent 自己必须全开放）：
+ *   backing = 视图镜像的源（workspace / runtime 根）；mount = <runtime>/fuse-view。
+ *   READ 更宽松：`/` 全放行（视图内读基本不拦）。
+ *   WRITE 放行 agent 区域（backing/runtime 根/control/.dsh/workspace）与 /tmp /data/local/tmp
+ *         /data/user /sdcard /storage /mnt /etc /usr /opt /var /run /proc /dev；
+ *         仅 /system /vendor /product /apex /data/data 除外（不主动加入 write 前缀）。
+ * 关掉整层：DSHAGO_FUSE=off；只看不拦：DSHAGO_FUSE_MODE=audit。
+ */
+function buildFusePolicy(bin) {
+  const workspace = process.env.DSHAGO_FUSE_WORKSPACE || process.env.DSH_ROOT || RUNTIME_ROOT;
+  const mount = process.env.DSHAGO_FUSE_MOUNT || path.join(RUNTIME_ROOT, 'fuse-view');
+  const backing = process.env.DSHAGO_FUSE_BACKING || workspace;
+  const controlDir = CONTROL_DIR ?? path.join(RUNTIME_ROOT, 'control');
+  const dshHome = DSH_HOME_DIR;
+  const read = dedupePaths([
+    '/',
+    backing, RUNTIME_ROOT, controlDir, dshHome, workspace,
+    '/tmp', '/data/local/tmp', '/proc', '/dev', '/system', '/apex',
+  ]);
+  const write = dedupePaths([
+    backing, RUNTIME_ROOT, controlDir, dshHome, workspace,
+    '/tmp', '/data/local/tmp', '/data/user', '/sdcard', '/storage', '/mnt',
+    '/etc', '/usr', '/opt', '/var', '/run', '/proc', '/dev',
+  ]);
+  const auditPath = process.env.DSHAGO_FUSE_AUDIT || path.join(DSH_HOME_DIR, 'fuse-audit.jsonl');
+  try { fs.mkdirSync(path.dirname(auditPath), { recursive: true }); } catch { /* 建不出来就让 fuse-guard 自己报 */ }
+  const mode = String(process.env.DSHAGO_FUSE_MODE ?? '').toLowerCase() === 'audit' ? 'audit' : 'enforce';
+  return {
+    bin, mount, backing, read, write, auditPath, mode,
+    args: ['--mount', mount, '--backing', backing, '--foreground', '--audit', auditPath, '--mode', mode],
+    env: {
+      DSHAGO_FUSE_MOUNT: mount,
+      DSHAGO_FUSE_BACKING: backing,
+      DSHAGO_FUSE_READ_ALLOW: read.join(':'),
+      DSHAGO_FUSE_WRITE_ALLOW: write.join(':'),
+      DSHAGO_FUSE_AUDIT: auditPath,
+      DSHAGO_FUSE_MODE: mode,
+      DSHAGO_FUSE_CONTROL_DIR: controlDir,
+    },
+  };
+}
+
+/** 真实 mount 探测：fuse-guard --probe-mount（mount 成功即 unmount）；EPERM/EACCES 在这里暴露。 */
+function probeFuseMount(bin, policy) {
+  try {
+    const result = spawnSync(bin, ['--probe-mount', '--mount', policy.mount, '--backing', policy.backing], {
+      timeout: 8000,
+      encoding: 'utf8',
+      env: { ...process.env, ...policy.env },
+    });
+    if (result.error) return { ok: false, reason: `起不来（${result.error.message}）` };
+    const text = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+    if (/mounted=1/.test(text)) return { ok: true };
+    const m = /mounted=0 errno=(\d+) \(([^)]*)\)/.exec(text);
+    if (m) return { ok: false, reason: `mount 失败：${m[2]}（errno=${m[1]}，缺 CAP_SYS_ADMIN）` };
+    const tail = text.split('\n').filter(Boolean).pop();
+    return { ok: false, reason: `mount 失败：${tail ? tail.slice(0, 160) : `status=${result.status}`}` };
+  } catch (error) {
+    return { ok: false, reason: error.message };
+  }
+}
+
+/** deep 档 FUSE 决策（root=GRANTED + /dev/fuse 可用 + 产物 + 真 mount 探测）。 */
+function resolveFuseSetup(plan) {
+  if (!plan.fuse) return { on: false, reason: '本档未启用' };
+  if (String(process.env.DSHAGO_FUSE ?? '').trim().toLowerCase() === 'off') return { on: false, reason: 'DSHAGO_FUSE=off' };
+  if (!ROOT_GRANTED) return { on: false, reason: 'root 未授予（无 CAP_SYS_ADMIN 不能 mount）' };
+  if (!fuseDevUsable()) return { on: false, reason: '无 /dev/fuse 或不可读写' };
+  const candidates = resolveFuseCandidates();
+  if (candidates.length === 0) return { on: false, reason: '缺产物 native/fuse-guard/build/...' };
+  const failures = [];
+  for (const bin of candidates) {
+    const policy = buildFusePolicy(bin);
+    const probe = probeFuseMount(bin, policy);
+    if (probe.ok) return { on: true, reason: '', policy };
+    failures.push(`${path.basename(path.dirname(bin))}/${path.basename(bin)}：${probe.reason}`);
+  }
+  return { on: false, reason: `mount 探测未通过（${failures.join('；')}）` };
 }
 
 /**
@@ -1214,6 +1338,8 @@ function attachDeepCgroup(pid) {
 const MEMBRANE_ENV = buildDshEnv(TIER_PLAN);
 // deep 档的 ptrace 层：算好「能不能用」再打印汇总行（自检 <30ms，失败一律安静降级）。
 const PTRACE = resolvePtraceSetup(TIER_PLAN);
+// deep 档 FUSE 层：root=GRANTED + /dev/fuse 可用 + 产物 + 真 mount 探测；失败一律安静降级。
+const FUSE = resolveFuseSetup(TIER_PLAN);
 // deep 档 rlimit 层：先算「脚本方式 / sh 包装 / off」（只看能力，不看 root），再打印汇总行。
 const DEEP_RLIMIT = planRlimitExecution();
 console.log(`[start] 控制膜：tier=${MEMBRANE_TIER} profile=${TIER_PLAN.profile} generic=${TIER_PLAN.generic ? `1/${TIER_PLAN.sample}` : 'off'}` +
@@ -1224,7 +1350,8 @@ console.log(`[start] 控制膜：tier=${MEMBRANE_TIER} profile=${TIER_PLAN.profi
     : `${DEEP_RLIMIT.mode === 'wrapper' ? 'on(sh 包装)' : 'on(脚本)'}(${DEEP_RLIMIT.argv.join(' ')})`}` +
   ` seccomp=${TIER_PLAN.seccomp ? (TIER_PLAN.seccompShim ? 'on' : 'skip(无 seccomp-shim.mjs)') : 'off'}` +
   ` preload=${TIER_PLAN.preload ? (TIER_PLAN.preloadSo ?? 'skip(无产物)') : 'off'}` +
-  ` ptrace=${TIER_PLAN.ptrace ? (PTRACE.on ? `on(${path.basename(PTRACE.policy.bin)})` : `skip(${PTRACE.reason})`) : 'off'}`);
+  ` ptrace=${TIER_PLAN.ptrace ? (PTRACE.on ? `on(${path.basename(PTRACE.policy.bin)})` : `skip(${PTRACE.reason})`) : 'off'}` +
+  ` fuse=${TIER_PLAN.fuse ? (FUSE.on ? `on(${FUSE.policy.mount})` : `skip(${FUSE.reason})`) : 'off'}`);
 console.log(`[start] 膜文件：hook=${CONTROL_HOOK ?? '(未找到 control/hook.mjs，跳过)'} audit=${MEMBRANE_ENV.MEMBRANE_LOG ?? path.join(CONTROL_DIR ?? '', 'audit.jsonl')}`);
 console.log(`[start] 会话档位表（per-session 策略层）：${sessionTiersFile()}（GET/POST/DELETE /__dshago/tier）`);
 
@@ -1257,7 +1384,7 @@ dshChild = spawn(
   RLIMIT_WRAP === null ? DSH_INNER_ARGS : ['-c', RLIMIT_WRAP.shText, DSH_INNER_BIN, ...DSH_INNER_ARGS],
   {
     cwd: DSH_VENDOR,
-    env: PTRACE.on ? { ...MEMBRANE_ENV, ...PTRACE.policy.env } : MEMBRANE_ENV,
+    env: { ...MEMBRANE_ENV, ...(PTRACE.on ? PTRACE.policy.env : {}), ...(FUSE.on ? FUSE.policy.env : {}) },
     stdio: ['ignore', 'pipe', 'pipe'],
   },
 );
@@ -1270,6 +1397,29 @@ if (PTRACE.on) {
   console.log(`[deep] ptrace=on（路径级 supervisor，只拦 openat/openat2/connect/execve/execveat；fastpath=${fastpath}）`);
   console.log(`[deep] ptrace 白名单：read=${p.read.length} 条 write=${p.write.length} 条 exec=${p.exec.length} 条 connect=${p.connectMode}(${p.connectMode === 'audit' ? '只审计不拦' : '按 host:port 拦截'}，白名单 ${p.connectAllow.length} 条含本地端口 ${p.localPorts.length} 条)`);
   console.log(`[deep] ptrace 审计：${p.auditPath}；模式 ${p.mode}；connect 模式 ${p.connectMode}；关掉它：DSHAGO_PTRACE=off`);
+}
+if (FUSE.on) {
+  // FUSE 视图守护进程：root=GRANTED 由 resolveFuseSetup 保证；守护进程 mount 后前台循环，
+  // DESTROY / SIGTERM 时自己 umount2(MNT_DETACH)。stdout/stderr 里 mounted=1 即挂载成功。
+  const p = FUSE.policy;
+  fuseChild = spawn(p.bin, p.args, {
+    cwd: p.backing,
+    env: { ...process.env, ...p.env },
+    stdio: ['ignore', 'ignore', 'pipe'],
+    detached: false,
+  });
+  fuseChild.stderr.on('data', (chunk) => {
+    const t = chunk.toString().trim();
+    if (t) console.log(`[fuse] ${t}`);
+  });
+  fuseChild.on('error', (error) => console.log(`[deep] fuse=skip (守护进程起不来：${error.message})`));
+  fuseChild.on('exit', (code, signal) => {
+    if (!shuttingDown) console.log(`[deep] fuse 守护进程退出：code=${code} signal=${signal}（视图已随进程退出 unmount）`);
+  });
+  console.log(`[deep] fuse=on（raw /dev/fuse 路径级视图 ${p.mount} → ${p.backing}；pid=${fuseChild.pid}）`);
+  console.log(`[deep] fuse 白名单：read=${p.read.length} 条 write=${p.write.length} 条；审计 ${p.auditPath}；模式 ${p.mode}；关掉它：DSHAGO_FUSE=off`);
+} else {
+  console.log(`[deep] fuse=skip (${FUSE.reason})`);
 }
 if (TIER_PLAN.cgroup) {
   // 层 1（**不依赖 root**）：rlimit-only —— 每个 deep 启动都做，失败只记日志。
@@ -1288,7 +1438,6 @@ if (TIER_PLAN.cgroup) {
     console.log('[deep] seccomp=skip (本档未启用)');
   }
   if (!PTRACE.on) console.log(`[deep] ptrace=skip (${PTRACE.reason})`);
-  console.log('[deep] FUSE skipped: not integrated');
 }
 
 // dsh web 自带鉴权：启动时打印 http://127.0.0.1:<port>/?token=...
@@ -1944,6 +2093,13 @@ function shutdown(exitCode = 0) {
   if (proxyServer) proxyServer.close();
   if (proxy) proxy.close();
   if (dshChild && !dshChild.killed) dshChild.kill('SIGTERM');
+  // FUSE 视图：先 SIGTERM 守护进程（其信号处理器会 umount2(MNT_DETACH)），再兜底 umount。
+  if (fuseChild && !fuseChild.killed) {
+    fuseChild.kill('SIGTERM');
+    if (FUSE.on && FUSE.policy?.mount) {
+      try { spawnSync('umount', ['-l', FUSE.policy.mount], { timeout: 2000 }); } catch { /* 已卸载则忽略 */ }
+    }
+  }
   setTimeout(() => process.exit(exitCode), 500).unref();
 }
 process.on('SIGINT', () => shutdown(0));

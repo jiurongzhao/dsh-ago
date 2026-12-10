@@ -1,0 +1,350 @@
+{
+  "schema": 1,
+  "description": "深控细策略矩阵（D0 通用规则）：{tool, argPath, pattern, action, tiers, session?}。由 control/hook.mjs 刀 C arg-policy 引擎读取。宽松默认：读全放行、写仅拒极危险目标、网络全放行(audit)、子智能体不裁剪；用户可自行收紧（见 coverage-report.md §配置项）。危险命令仍拦：mkfs/insmod/reboot/shutdown/dd if=/rm -rf /。",
+  "defaultAllow": [
+    "ws:",
+    "control/",
+    "dsh-home:",
+    ".dsh/",
+    "/tmp/",
+    "/data/local/tmp/",
+    "/sdcard/",
+    "/storage/",
+    "$HOME/"
+  ],
+  "defaultDeny": [
+    "/system/",
+    "/vendor/",
+    "/product/",
+    "/apex/",
+    "/data/data/",
+    "/data/system/"
+  ],
+  "tools": {
+    "read": [
+      "file_path"
+    ],
+    "read_image": [
+      "file_path"
+    ],
+    "write": [
+      "file_path"
+    ],
+    "edit": [
+      "file_path"
+    ],
+    "apply_patch": [
+      "file_path"
+    ],
+    "glob": [
+      "path",
+      "pattern"
+    ],
+    "grep": [
+      "path"
+    ],
+    "present": [
+      "files"
+    ],
+    "web_fetch": [
+      "url"
+    ],
+    "web_search": [],
+    "mcp_call": [
+      "url",
+      "host",
+      "server_url"
+    ],
+    "bash": [
+      "command"
+    ],
+    "terminal_send": [
+      "text"
+    ],
+    "subagent": [
+      "prompt",
+      "tools",
+      "toolNames",
+      "allowedTools"
+    ],
+    "subagent_fork": [
+      "prompt",
+      "tools",
+      "toolNames",
+      "allowedTools"
+    ],
+    "workflow": [
+      "script",
+      "tools"
+    ]
+  },
+  "execTools": {
+    "bash": {
+      "arg": "command",
+      "sandbox": true
+    },
+    "shell": {
+      "arg": "command",
+      "sandbox": true
+    },
+    "exec": {
+      "arg": "command",
+      "sandbox": true
+    },
+    "terminal": {
+      "arg": "command",
+      "sandbox": true
+    },
+    "terminal_send": {
+      "arg": "text",
+      "sandbox": true,
+      "submitOnly": true,
+      "noExec": true
+    }
+  },
+  "subagentTools": {
+    "instant": null,
+    "thinking": null,
+    "pro": null,
+    "deep-research": null
+  },
+  "rules": [
+    {
+      "tool": "write",
+      "argPath": "file_path",
+      "pattern": "^/(?:system|vendor|product|apex)/",
+      "action": "deny",
+      "tiers": [
+        "pro",
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "write",
+      "argPath": "file_path",
+      "pattern": "^/data/(?:data|system)/",
+      "action": "deny",
+      "tiers": [
+        "pro",
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "edit",
+      "argPath": "file_path",
+      "pattern": "^/(?:system|vendor|product|apex)/",
+      "action": "deny",
+      "tiers": [
+        "pro",
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "edit",
+      "argPath": "file_path",
+      "pattern": "^/data/(?:data|system)/",
+      "action": "deny",
+      "tiers": [
+        "pro",
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "apply_patch",
+      "argPath": "file_path",
+      "pattern": "^/(?:system|vendor|product|apex|data/data|data/system)/",
+      "action": "deny",
+      "tiers": [
+        "pro",
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "read",
+      "argPath": "file_path",
+      "pattern": "^/data/data/",
+      "action": "audit",
+      "tiers": [
+        "instant",
+        "thinking",
+        "pro",
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "read",
+      "argPath": "file_path",
+      "pattern": "^/(?:proc/sys|sys/kernel)/",
+      "action": "audit",
+      "tiers": [
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "read_image",
+      "argPath": "file_path",
+      "pattern": "^/data/data/",
+      "action": "audit",
+      "tiers": [
+        "pro",
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "glob",
+      "argPath": "path",
+      "pattern": "^/(?:system|data/data)/",
+      "action": "audit",
+      "tiers": [
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "grep",
+      "argPath": "path",
+      "pattern": "^/data/data/",
+      "action": "audit",
+      "tiers": [
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "present",
+      "argPath": "files",
+      "pattern": "/system/",
+      "action": "audit",
+      "tiers": [
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "web_fetch",
+      "argPath": "url",
+      "pattern": ".*",
+      "action": "audit",
+      "tiers": [
+        "instant",
+        "thinking",
+        "pro",
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "web_search",
+      "argPath": "queries",
+      "pattern": ".*",
+      "action": "audit",
+      "tiers": [
+        "instant",
+        "thinking",
+        "pro",
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "mcp_call",
+      "argPath": "url",
+      "pattern": ".*",
+      "action": "audit",
+      "tiers": [
+        "instant",
+        "thinking",
+        "pro",
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "mcp_call",
+      "argPath": "host",
+      "pattern": ".*",
+      "action": "audit",
+      "tiers": [
+        "instant",
+        "thinking",
+        "pro",
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "bash",
+      "argPath": "command",
+      "pattern": "\\b(?:mkfs|insmod|reboot|shutdown)\\b|dd\\s+if=|\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\\s+/",
+      "action": "deny",
+      "tiers": [
+        "pro",
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "bash",
+      "argPath": "command",
+      "pattern": "\\bmount\\s+-o\\s*remount",
+      "action": "deny",
+      "tiers": [
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "bash",
+      "argPath": "command",
+      "pattern": ".*",
+      "action": "audit",
+      "tiers": [
+        "instant",
+        "thinking",
+        "pro",
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "terminal_send",
+      "argPath": "text",
+      "pattern": ".*",
+      "action": "audit",
+      "tiers": [
+        "instant",
+        "thinking",
+        "pro",
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "subagent",
+      "argPath": "tools",
+      "pattern": ".*",
+      "action": "audit",
+      "tiers": [
+        "pro",
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "subagent_fork",
+      "argPath": "tools",
+      "pattern": ".*",
+      "action": "audit",
+      "tiers": [
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "workflow",
+      "argPath": "script",
+      "pattern": ".*",
+      "action": "audit",
+      "tiers": [
+        "pro",
+        "deep-research"
+      ]
+    },
+    {
+      "tool": "subagent",
+      "argPath": "prompt",
+      "pattern": "(token|secret|api[_-]?key|password|bearer)",
+      "action": "redact",
+      "tiers": [
+        "deep-research"
+      ]
+    }
+  ]
+}

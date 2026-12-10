@@ -1,0 +1,7 @@
+  [ok] read-allow(view) r -> allow=1 (expect 1) errno=0 rule=/home/sfghhb/work/dsh-ago
+  [ok] write-allow(view) w -> allow=1 (expect 1) errno=0 rule=/home/sfghhb/work/dsh-ago
+  [ok] write-deny(outside) w -> allow=0 (expect 0) errno=13 rule=
+  [ok] read-deny(outside) r -> allow=0 (expect 0) errno=2 rule=
+  [ok] control-writable(policy.json) w -> allow=1 (expect 1) errno=0 rule=/home/sfghhb/work/dsh-ago
+  [ok] dev-null-read r -> allow=1 (expect 1) errno=0 rule=/dev
+  [ok] dev-null-write w -> allow=1 (expect 1) errno=0 rule=/dev

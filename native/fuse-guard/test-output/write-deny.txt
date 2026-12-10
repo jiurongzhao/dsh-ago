@@ -1,0 +1,1 @@
+  [ok] write-deny(outside) w -> allow=0 (expect 0) errno=13 rule=

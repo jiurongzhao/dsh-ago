@@ -1,0 +1,26 @@
+version=1.0.0
+mount=(unset)
+backing=/home/sfghhb/work/dsh-ago
+backing_real=/home/sfghhb/work/dsh-ago
+audit=(stderr only)
+mode=enforce
+READ_ALLOW (10):
+  /home/sfghhb/work/dsh-ago
+  /home/sfghhb/work/dsh-ago/control
+  /home/sfghhb/work/dsh-ago/.dsh
+  /tmp
+  /data/local/tmp
+  /proc
+  /dev
+  /system
+  /apex
+  /sys
+WRITE_ALLOW (8):
+  /home/sfghhb/work/dsh-ago
+  /home/sfghhb/work/dsh-ago/control
+  /home/sfghhb/work/dsh-ago/.dsh
+  /tmp
+  /data/local/tmp
+  /proc
+  /dev
+  /sys

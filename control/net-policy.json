@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "description": "按 tier 的 host allowlist（web_fetch/web_search/MCP 工具参数 host/url）。宽松默认：未知 host 一律放行并 audit 记录，不默认 deny；仅显式黑名单（云元数据端点等）拒绝。用户可把某 tier 的 action 改为 \"deny\" 收紧为「未知 host 拒绝」。",
+  "defaultAction": "audit",
+  "allowAll": true,
+  "denyHosts": [
+    "169.254.169.254",
+    "metadata.google.internal",
+    "metadata.azure.internal"
+  ],
+  "tools": {
+    "web_fetch": ["url"],
+    "web_search": [],
+    "mcp_call": ["url", "host", "server_url"]
+  },
+  "tiers": {
+    "instant": { "action": "audit" },
+    "thinking": { "action": "audit" },
+    "pro": { "action": "audit" },
+    "deep-research": { "action": "audit" }
+  }
+}

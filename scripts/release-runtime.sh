@@ -13,6 +13,8 @@
 #     以及 native/ptrace-supervisor/build/android-arm64/ptrace-supervisor（deep 档路径级
 #     supervisor，start.js 用 --selftest 判定可用性），否则 App 内更新后 deep 档会静默退化成
 #     [deep] seccomp=skip / [deep] ptrace=skip。
+#     FUSE 视图同样打包：native/fuse-guard/build/android-arm64/fuse-guard + scripts/deep-fuse.sh，
+#     否则 deep 档 [deep] fuse=skip（缺产物）。
 #   2. 真实计算 size 与 sha256（sha256sum）
 #   3. 生成/更新 runtime/manifest.json（App 侧 RuntimeUpdater.check() 拉取的那份清单），
 #      写完立刻用 tar.gz 实际值反查一遍，不一致直接非零退出
@@ -247,8 +249,13 @@ SECCOMP_ADDON_DEST="native/seccomp-shim/build/android-arm64/seccomp_shim.node"
 # deep 档 ptrace supervisor：start.js 按同一约定路径解析 + `--selftest` 判定可用性
 PTRACE_BIN_SRC="$REPO/native/ptrace-supervisor/build/android-arm64/ptrace-supervisor"
 PTRACE_BIN_DEST="native/ptrace-supervisor/build/android-arm64/ptrace-supervisor"
+# deep 档 FUSE 视图：raw /dev/fuse 路径级文件视图 + 构建/取证脚本
+FUSE_BIN_SRC="$REPO/native/fuse-guard/build/android-arm64/fuse-guard"
+FUSE_BIN_DEST="native/fuse-guard/build/android-arm64/fuse-guard"
+FUSE_SCRIPT_SRC="$REPO/scripts/deep-fuse.sh"
 [ -f "$SECCOMP_ADDON_SRC" ] || die "缺 $SECCOMP_ADDON_SRC（deep 档 seccomp denylist 需要；先跑 native/seccomp-shim/build-android-arm64.sh）"
 [ -f "$PTRACE_BIN_SRC" ] || die "缺 $PTRACE_BIN_SRC（deep 档 ptrace supervisor 需要；先跑 native/ptrace-supervisor/build-android-arm64.sh）"
+[ -f "$FUSE_BIN_SRC" ] || die "缺 $FUSE_BIN_SRC（deep 档 FUSE 视图需要；先跑 native/fuse-guard/build-android-arm64.sh）"
 
 URL="$(resolve_url)"
 
@@ -298,6 +305,7 @@ build_stage() {
   mkdir -p "$STAGE/scripts"
   if [ -f "$RUNNER_SRC" ]; then cp -a "$RUNNER_SRC" "$STAGE/scripts/container-run.sh"; fi
   cp -a "$CGROUP_SRC" "$STAGE/scripts/deep-cgroup.sh"
+  cp -a "$FUSE_SCRIPT_SRC" "$STAGE/scripts/deep-fuse.sh"
   # deep 档 seccomp addon：路径必须与 control/seccomp-shim.mjs 里 addonCandidates() 的
   # `native/seccomp-shim/build/android-arm64/seccomp_shim.node` 一致（不一致 = 装不上，静默降级）。
   info "==> 复制 seccomp addon（$SECCOMP_ADDON_DEST）"
@@ -309,6 +317,11 @@ build_stage() {
   mkdir -p "$STAGE/$(dirname "$PTRACE_BIN_DEST")"
   cp -a "$PTRACE_BIN_SRC" "$STAGE/$PTRACE_BIN_DEST"
   chmod 755 "$STAGE/$PTRACE_BIN_DEST"
+  # deep 档 FUSE 视图（bionic/arm64 可执行文件）：与 start.js resolveFuseCandidates() 约定路径一致。
+  info "==> 复制 fuse-guard（$FUSE_BIN_DEST）"
+  mkdir -p "$STAGE/$(dirname "$FUSE_BIN_DEST")"
+  cp -a "$FUSE_BIN_SRC" "$STAGE/$FUSE_BIN_DEST"
+  chmod 755 "$STAGE/$FUSE_BIN_DEST"
   # 控制膜进 runtime 根 control/（与 pack-runtime.sh 同构）：start.js 按 control/profile.json
   # 的 tier 给 dsh 子进程设 NODE_OPTIONS=--import <root>/control/hook.mjs。
   # profile.json 是运行时可写状态，不打进包（缺省档 thinking，首次写档位时自建）。
@@ -412,9 +425,11 @@ ${PLUGIN_CONTENTS}    "control/hook.mjs",
     "control/seccomp-shim.mjs",
     "native/seccomp-shim/build/android-arm64/seccomp_shim.node",
     "native/ptrace-supervisor/build/android-arm64/ptrace-supervisor",
+    "native/fuse-guard/build/android-arm64/fuse-guard",
     "container-bootstrap.sh",
     "scripts/container-run.sh",
-    "scripts/deep-cgroup.sh"
+    "scripts/deep-cgroup.sh",
+    "scripts/deep-fuse.sh"
   ],
   "generatedAt": "$GENERATED_AT",
   "distributed": false,

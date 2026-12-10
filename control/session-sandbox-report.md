@@ -95,3 +95,48 @@ token→cookie 握手后 root 均 **HTTP 200**、48163 字节、含 `__DSH_BOOT_
 - **审计路径**：默认 runtime 根 `.dsh/`，回退 `$HOME/.dsh`、`/tmp`；写失败仅 stderr。
 - **改写只影响交给 executeToolBatch 的 input**：模型可见的 tool/call 事件 arguments 不变；异常一律回退原命令。
 - 开关：`MEMBRANE_SANDBOX=0` 全关；`MEMBRANE_SANDBOX_EXEC` 覆盖脚本路径；`MEMBRANE_SANDBOX_SH` 覆盖解释器。
+
+## 5. task-38 单命令开销优化（改后实测）
+
+真机基线（上一轮）：plain `sh -c true`×20=76ms；sandbox 无 cgroup=2271ms(~114ms/次)；
+sandbox+su cgroup=6246ms(~312ms/次)。瓶颈是**每次命令都 `su -c` 建组 + 多个 `$(…)` 子 shell**
+（`cd|pwd`×2、`dirname`×2、审计 `tr|cut|tr|sed|dirname|mkdir|date` 串、cleanup 再 `su -c`）。
+
+### 5.1 改动（`control/sandbox-exec.sh`）
+
+1. **cgroup 缓存（首次 su，后续免 su）**：首次 deep 命令用 `su -c` 建
+   `/sys/fs/cgroup/{pids,memory,cpu,cpuacct}/dsh-<session>`、设限（pids 512 / mem 1G / cpu 50%）、
+   把本脚本 `$$` 写入各 `cgroup.procs` 后 `chmod 666`（= 缓存标记）。后续命令走快速路径：
+   `[ -w …/cgroup.procs ]` 命中即直接 `printf '%s' $$ > cgroup.procs`（免 su）；直写失败自愈回落 su。
+   **cgroup 目录不再 rmdir**（保留作缓存），故 cleanup 整个删掉（少一次 su）。
+2. **少子 shell**：`SELF_DIR/RUNTIME_ROOT` 改用 `${0%/*}` / `${SELF_DIR%/*}` 参数展开
+   （去掉 `cd|pwd|dirname` 各 2 次 fork）；审计目录解析 `${_cand%/*}` 去掉 `dirname` fork；
+   `safe_name` 由 `tr|cut` 缩为单 `tr`。
+3. **base64 单次解码**：保持 `printf|base64 -d` 单层（hook 只编码一次，无重复解码）。
+4. **审计单次 `>>`**：目录只在 `resolve_audit_file` mkdir 一次，`audit_append` 不再每次
+   `mkdir -p $(dirname)`；CMD 转义由「tr|cut + tr|sed」四进程缩为「单 `cut` + 单 `sed`」。
+5. **ulimit 按需**：`ulimit -n/-p` 只对 `deep-research|pro` 档执行（其它档 0 开销）。
+
+### 5.2 容器实测（20×true，`sh -n`/`bash -n` 通过）
+
+| 路径 | 改前 | 改后 | 目标 |
+| --- | --- | --- | --- |
+| plain `sh -c true`×20 | 22ms (~1ms/次) | 22ms (~1ms/次) | — |
+| 无 cgroup（CG_ROOT 缺失，跳过 su） | 889ms (~44ms/次) | **370ms (~18ms/次)** | ≤30ms/次 ✅ |
+| cgroup 可用：**首次**（su 建组+chmod 666） | 每次 su ~76ms/次 | **42ms（仅一次）** | — |
+| cgroup 可用：**首次后**（直写 cgroup.procs） | 每次 su ~76ms/次 | **379ms/20 (~18ms/次)** | ≤60ms/次 ✅ |
+
+（容器 fork 开销低于真机，绝对数偏小；相对优化=固定 fork 数从 ~21 降到 ~6。）
+
+证据：
+- **免 su 实证**：把 PATH 里的 `su` 换成记账 stub，20 次 warm 命令 `su` 被调用 **0 次**，
+  且审计 `mode=sandbox`（说明直写 cgroup.procs 成功、未回退）。
+- **chmod 666 实证**：首次后 `ls -l` 三个 `cgroup.procs` 均 `-rw-rw-rw-`（缓存标记生效）。
+- **fail-open 实证**：真容器 `/sys/fs/cgroup` 只读（su 在、mkdir 拒）→ `mode=sandbox-rlimit`、rc=0；
+  CG_ROOT 缺失 → 跳过 su；base64 空+有 fallback → 原命令执行；空+无 fallback → exit 127 且审计落盘。
+- **JSON 转义实证**：含 `"`、`\`、`\n` 的命令审计行 `python3 json.loads` 校验通过。
+
+### 5.3 打包确认
+
+`scripts/pack-runtime.sh` 已在必需清单（L178）与 staging（L309）/ --loose（L401）两处复制循环包含
+`sandbox-exec.sh`，本次脚本改动无需改 pack（文件名不变）；`sh -n` 通过。未跑全量 tar（体积大、非本任务要求）。

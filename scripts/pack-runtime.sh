@@ -28,7 +28,9 @@
 #   node_modules/@dshago/<name>/ ← 同一批插件的包名副本：runtime 以 DSH_HOME=<root>/.dsh 启动，
 #                             profile 目录的祖先链包含 <root>/node_modules，patch 里的包名才解析得到
 #   control/                ← 控制膜：hook.mjs（L2 ESM 膜）+ policy.json（档位规则集）+
-#                             atoms.json（刀 B 原子注册表）+ pm-shim.mjs（pro/deep 的 PM 垫片）+
+#                             policy-matrix.json（刀 C 细策略矩阵）+ file-policy.json（文件路径 allow/deny）+
+#                             net-policy.json（host allowlist/黑名单）+ atoms.json（刀 B 原子注册表）+
+#                             pm-shim.mjs（pro/deep 的 PM 垫片）+
 #                             seccomp-shim.mjs（deep 档第二个 --import：早期装 seccomp denylist，fail-open）+
 #                             sandbox-exec.sh（per-session 沙箱执行器：hook 改写 bash/exec 命令过它，
 #                             deep/pro 会话内 rlimit/cgroup + 审计；instant/thinking 不经过）。
@@ -173,9 +175,15 @@ SECCOMP_ADDON_DEST="native/seccomp-shim/build/android-arm64/seccomp_shim.node"
 # 并在启动时用 `--selftest` 判定可用性；缺产物/自检不过 → 安静跳过 [deep] ptrace=skip。
 PTRACE_BIN_SRC="$REPO/native/ptrace-supervisor/build/android-arm64/ptrace-supervisor"
 PTRACE_BIN_DEST="native/ptrace-supervisor/build/android-arm64/ptrace-supervisor"
+# 深控 FUSE 产物：deep 档的 raw /dev/fuse 路径级文件视图（bionic/arm64 可执行文件）。
+# start.js 按 <runtime>/native/fuse-guard/build/android-arm64/fuse-guard 约定解析，root=GRANTED +
+# /dev/fuse 可用 + mount 探测通过才 on，否则安静跳过 [deep] fuse=skip。
+FUSE_BIN_SRC="$REPO/native/fuse-guard/build/android-arm64/fuse-guard"
+FUSE_BIN_DEST="native/fuse-guard/build/android-arm64/fuse-guard"
+FUSE_SCRIPT_SRC="$REPO/scripts/deep-fuse.sh"
 # 控制膜：runtime 根 control/。缺任一必需文件直接失败（否则 App 里 tier 会静默失效）。
 CONTROL_SRC="$REPO/control"
-for required in hook.mjs policy.json atoms.json pm-shim.mjs seccomp-shim.mjs sandbox-exec.sh; do
+for required in hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json pm-shim.mjs seccomp-shim.mjs sandbox-exec.sh; do
   [ -f "$CONTROL_SRC/$required" ] || { echo "错误：缺 $CONTROL_SRC/$required（控制膜必需）" >&2; exit 1; }
 done
 [ -f "$CGROUP_SRC" ] || { echo "错误：缺 $CGROUP_SRC（deep-research 档 cgroup attach 需要）" >&2; exit 1; }
@@ -185,6 +193,10 @@ done
 }
 [ -f "$PTRACE_BIN_SRC" ] || {
   echo "错误：缺 $PTRACE_BIN_SRC（deep 档 ptrace supervisor 需要；先跑 native/ptrace-supervisor/build-android-arm64.sh）" >&2
+  exit 1
+}
+[ -f "$FUSE_BIN_SRC" ] || {
+  echo "错误：缺 $FUSE_BIN_SRC（deep 档 FUSE 视图需要；先跑 native/fuse-guard/build-android-arm64.sh）" >&2
   exit 1
 }
 # 插件不再硬编码：plugin/ 下所有带 cordis.patch.yml 的目录都打进 runtime（启动器会逐个 --patch，
@@ -231,7 +243,7 @@ fi
 echo "server         : $(human "$SERVER_BYTES")  (start.js + node_modules)"
 echo "vendor-current : $(human "$VENDOR_BYTES")  (node_modules + deepseek-ai 审计树，全保留)"
 echo "plugin         : $(human $((PLUGIN_BYTES * 2)))  (plugin/{${PLUGIN_NAMES[*]}} + node_modules/@dshago 包名副本)"
-echo "control        : $(human "$CONTROL_BYTES")  (控制膜 hook.mjs + policy.json + atoms.json + pm-shim.mjs + seccomp-shim.mjs)"
+echo "control        : $(human "$CONTROL_BYTES")  (控制膜 hook.mjs + policy.json + policy-matrix.json + file-policy.json + net-policy.json + atoms.json + pm-shim.mjs + seccomp-shim.mjs + sandbox-exec.sh)"
 echo "seccomp addon  : $(human "$SECCOMP_BYTES")  ($SECCOMP_ADDON_DEST)"
 echo "兜底脚本       : $(human $((BOOT_BYTES + RUNNER_BYTES)))"
 echo "----------------------------------------"
@@ -287,6 +299,7 @@ build_stage() {
   mkdir -p "$STAGE/scripts"
   cp -a "$RUNNER_SRC" "$STAGE/scripts/container-run.sh"
   cp -a "$CGROUP_SRC" "$STAGE/scripts/deep-cgroup.sh"
+  cp -a "$FUSE_SCRIPT_SRC" "$STAGE/scripts/deep-fuse.sh"
 
   # deep 档 seccomp：control/seccomp-shim.mjs 按 `native/seccomp-shim/build/android-arm64/seccomp_shim.node`
   # 这个相对 runtime 根的约定路径加载 addon，所以整条路径原样打进包（android-arm64 的 bionic .node）。
@@ -300,13 +313,19 @@ build_stage() {
   cp -a "$PTRACE_BIN_SRC" "$STAGE/$PTRACE_BIN_DEST"
   chmod 755 "$STAGE/$PTRACE_BIN_DEST"
 
+  # deep 档 FUSE 视图：start.js 按同一约定路径解析；必须带可执行位。
+  echo "==> 复制 fuse-guard（$FUSE_BIN_DEST）"
+  mkdir -p "$STAGE/$(dirname "$FUSE_BIN_DEST")"
+  cp -a "$FUSE_BIN_SRC" "$STAGE/$FUSE_BIN_DEST"
+  chmod 755 "$STAGE/$FUSE_BIN_DEST"
+
   # 控制膜进 runtime 根 control/：start.js 用 <root>/control/hook.mjs 作为 dsh 子进程的
   # NODE_OPTIONS=--import，用 <root>/control/policy.json 的 profiles 选档位规则集。
   # profile.json 是**运行时可写状态**（App「推理模型」选择器落盘），不打进包：
   # 缺失时 start.js 落回默认档 thinking，首次写档位时自己创建。
-  echo "==> 复制 control/（控制膜：hook.mjs / policy.json / atoms.json / pm-shim.mjs / seccomp-shim.mjs / sandbox-exec.sh）"
+  echo "==> 复制 control/（控制膜：hook.mjs / policy.json / policy-matrix.json / file-policy.json / net-policy.json / atoms.json / pm-shim.mjs / seccomp-shim.mjs / sandbox-exec.sh）"
   mkdir -p "$STAGE/control"
-  for entry in hook.mjs policy.json atoms.json pm-shim.mjs seccomp-shim.mjs sandbox-exec.sh; do
+  for entry in hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json pm-shim.mjs seccomp-shim.mjs sandbox-exec.sh; do
     cp -a "$CONTROL_SRC/$entry" "$STAGE/control/$entry"
   done
 
@@ -358,7 +377,7 @@ tar_stats() {
   echo "   总条目     : $total（文件 $files / 目录 $dirs / 软链 $links）"
   echo "   压缩后体积 : $(human "$(stat -c %s "$t")") $( [ "$ZSTD" = 1 ] && echo '(zstd)' || echo '(gzip)' )"
   echo "    插件条目   : $(tar "${TAR_OPTS[@]}" -tf "$t" | grep -cE '^(plugin|node_modules/@dshago)/' || true)"
-  echo "    深控条目   : $(tar "${TAR_OPTS[@]}" -tf "$t" | grep -cE '^(control/seccomp-shim\.mjs|native/seccomp-shim/build/android-arm64/seccomp_shim\.node|native/ptrace-supervisor/build/android-arm64/ptrace-supervisor)$' || true)（期望 3）"
+  echo "    深控条目   : $(tar "${TAR_OPTS[@]}" -tf "$t" | grep -cE '^(control/seccomp-shim\.mjs|native/seccomp-shim/build/android-arm64/seccomp_shim\.node|native/ptrace-supervisor/build/android-arm64/ptrace-supervisor|native/fuse-guard/build/android-arm64/fuse-guard|scripts/deep-fuse\.sh)$' || true)（期望 5）"
 }
 
 # ---------------------------------------------------------------- 松散模式（旧行为）
@@ -398,7 +417,11 @@ do_loose() {
   mkdir -p "$LOOSE_DIR/$(dirname "$PTRACE_BIN_DEST")"
   cp -a "$PTRACE_BIN_SRC" "$LOOSE_DIR/$PTRACE_BIN_DEST"
   chmod 755 "$LOOSE_DIR/$PTRACE_BIN_DEST"
-  for entry in hook.mjs policy.json atoms.json pm-shim.mjs seccomp-shim.mjs sandbox-exec.sh; do
+  mkdir -p "$LOOSE_DIR/$(dirname "$FUSE_BIN_DEST")"
+  cp -a "$FUSE_BIN_SRC" "$LOOSE_DIR/$FUSE_BIN_DEST"
+  chmod 755 "$LOOSE_DIR/$FUSE_BIN_DEST"
+  cp -a "$FUSE_SCRIPT_SRC" "$LOOSE_DIR/scripts/deep-fuse.sh"
+  for entry in hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json pm-shim.mjs seccomp-shim.mjs sandbox-exec.sh; do
     cp -aL "$CONTROL_SRC/$entry" "$LOOSE_DIR/control/$entry"
   done
   if [ "$BIONIC_LAYOUT" = 1 ]; then
@@ -455,6 +478,8 @@ if [ "$CHECK_ONLY" = 1 ]; then
   tar "${TAR_OPTS[@]}" -tf "$TMP_TAR" | grep -E '^native/seccomp-shim/build/android-arm64/seccomp_shim\.node$' || echo "    （未找到）"
   echo "    深控 ptrace 产物（含可执行位）:"
   tar "${TAR_OPTS[@]}" -tvf "$TMP_TAR" | grep -E 'native/ptrace-supervisor/build/android-arm64/ptrace-supervisor$' || echo "    （未找到）"
+  echo "    深控 fuse-guard 产物（含可执行位）:"
+  tar "${TAR_OPTS[@]}" -tvf "$TMP_TAR" | grep -E 'native/fuse-guard/build/android-arm64/fuse-guard$' || echo "    （未找到）"
   echo "    node 可执行位 :"
   tar "${TAR_OPTS[@]}" -tvf "$TMP_TAR" | grep -E '(^| )node$' || echo "    （未找到）"
 

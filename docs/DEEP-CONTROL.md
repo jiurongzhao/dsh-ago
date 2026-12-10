@@ -45,7 +45,7 @@
 
 ## 5. 明确没做/不可用
 
-- **FUSE**：未接；root 下路径级由 ptrace 覆盖，FUSE 需额外挂载/libfuse，暂不做；
+- **FUSE**：已接 `native/fuse-guard`（raw `/dev/fuse`，无 libfuse）+ `scripts/deep-fuse.sh`；编译/交叉编译/纯策略自检/打包/start.js 集成全部完成，但 `mount(2)` type=fuse 需 root + `CAP_SYS_ADMIN`，本容器 CapEff=0 → `EPERM`，`[deep] fuse=skip(...)`；真机 root 才点亮 `fuse=on`（详见 §7.3 / `control/fuse-report.md`）；
 - **Android LD_PRELOAD**：bionic 会静默丢弃，真机不可用；用 seccomp（syscall 号）+ptrace（路径）兜底；
 - **ptrace 快路径有回退**：默认 seccomp RET_TRACE（只对 openat/openat2/connect/execve/execveat 停一次），装不上/收不到 `PTRACE_EVENT_SECCOMP` 的老内核自动回退 PTRACE_SYSCALL（`DSHAGO_PTRACE_FASTPATH=0` 强制回退）；
 - **connect 默认只审计**（不拦），避免挡 dsh 自身出网；需要拦截显式设 `DSHAGO_PTRACE_CONNECT_MODE=enforce`（按 host:port 白名单）。
@@ -107,3 +107,45 @@ DSHAGO_SECCOMP=off            关闭 seccomp denylist
   `control/hook.mjs` 改写成「先过 `control/sandbox-exec.sh`」（子进程套 rlimit nofile 8192 / nproc 4096，并尝试 cgroup
   `dsh-<session>`，cgroup 需 root 且 cgroupfs 可写才生效）；instant/thinking 不改写；**仅 bash/exec 类工具**走子进程沙箱，
   其它工具仍在 dsh 进程内（deny/redact 策略层照旧兜底）。详细见 `control/session-sandbox-report.md`。
+
+### 7.3 v0.1.4 新增：覆盖矩阵 + FUSE + 宽松默认（2026-12-10）
+
+- **覆盖矩阵（刀 C D0 arg-policy）**：`control/policy-matrix.json` 覆盖 **16 工具 / 23 规则**，
+  由 `control/hook.mjs` 在 `executeToolBatch` 内做参数级细策略（deny/redact/audit + 子智能体裁剪）。
+  16 工具：`read/read_image/write/edit/apply_patch/glob/grep/present/web_fetch/web_search/mcp_call/
+  bash/terminal_send/subagent/subagent_fork/workflow`；23 规则表见 `control/coverage-report.md` §2。
+  执行沙箱 execTools 5 个（`bash/shell/exec/terminal/terminal_send`），subagentTools 4 档默认 `null`（不裁剪）。
+- **per-session 沙箱 18ms**：`control/sandbox-exec.sh` 经 task-38 优化后，容器实测 20×true
+  **~18ms/次**（无 cgroup；cgroup 可用且缓存后亦 18ms/次，首次 su 建组仅一次 42ms），
+  相对优化固定 fork 数从 ~21 降到 ~6（`control/session-sandbox-report.md` §5.2）。
+- **FUSE（刀 D3）**：`native/fuse-guard` raw `/dev/fuse`（无 libfuse）+ `scripts/deep-fuse.sh`。
+  容器 mount `EPERM`（CapEff=0、无 `CAP_SYS_ADMIN`，`sudo root` 亦同）；纯策略自检 **7/7 全绿**
+  （`{"selftest":true,"checks":7,"failed":0}`）；Android 产物 `fuse-guard` **33712 B**（bionic PIE）。
+  `[deep] fuse=on`（有 root + CAP_SYS_ADMIN）/ `fuse=skip(...)`（默认无 root）。详见 `control/fuse-report.md`。
+- **宽松默认**：读全放行（`readDenyPrefixes=[]`）、写仅拒 `/system /vendor /product /apex
+  /data/data /data/system`（`/data/local/tmp /sdcard /storage /tmp workspace control/ .dsh` 全放行）、
+  网络未知 host 默认 audit 放行、子智能体默认不裁剪；危险命令仍拦 `mkfs/insmod/reboot/shutdown/dd if=/rm -rf /`。
+  收紧开关见 `control/coverage-report.md` §7。
+- **ptrace 白名单**：`[deep] ptrace 白名单：read=20 write=6 exec=8 connect=audit(白名单 6 条含本地端口 6 条)`
+  （目录级粗白名单 + `/dev/null` 等 builtin + `/apex` 软链补丁；connect 默认 audit、`enforce` 才拦）。
+
+## 8. 方案引用与开销口径
+
+**同类沙箱方案对比**（Android on-device 硬边界下为何选 seccomp+ptrace+rlimit+cgroup+矩阵）：
+
+| 方案 | 机制 | DSH 取舍 |
+|---|---|---|
+| **Landlock** | 无特权 LSM，进程自限文件路径（5.13+；6.7+ 才加 TCP connect） | 本容器 5.10 无 Landlock；需原生 addon + 内核 5.13+，且不覆盖网络/进程。有内核时是更省 CPU 的文件层候选 |
+| **seccomp user-notify** | `SECCOMP_RET_USER_NOTIF` 交 supervisor 决定 | 本内核 `seccomp(2)`=ENOSYS、`prctl` 不接受 `NEW_LISTENER`；DSH 走 RET_TRACE + ptrace 快路径（openat 23.4µs/次）等价实现路径决策 |
+| **gVisor** | 用户态内核（Sentry）重实现 syscall | 本容器就是 gVisor 系（`seccomp(2)` ENOSYS、FUSE `EPERM`）；完整隔离但 MB 级运行时，on-device App 太重 |
+| **Bubblewrap (bwrap)** | 无特权 user-namespace 沙箱 | 本机 `unshare` ENOSYS、`bwrap` 失败；Android 默认禁用 App user-ns，无 root 不可用 |
+| **OpenAI Codex sandbox** | 服务端远程执行，容器/gVisor 隔离 | DSH 本地执行，不能依赖远端；对齐点是「策略矩阵 + 工具级 deny」而非隔离层 |
+| **Claude Code sandbox** | macOS seatbelt / Linux bubblewrap-like，命令 allowlist + 文件权限弹窗 | DSH 在 Android 用 seccomp + ptrace(路径/connect) + rlimit + cgroup(需 root) + 矩阵组成等价物 |
+
+结论：Android 无 Landlock（5.10）/无 user-ns/无 fanotify/无 KVM/SELinux Disabled 的硬边界下，
+DSH 的「seccomp 静态 denylist + ptrace 路径/connect + rlimit + cgroup + 策略矩阵」是**唯一零 root 也能生效**的组合
+（`control/coverage-report.md` §6）。
+
+**深控开销口径**：深控是**运行时策略层**（改工具调用参数/审计/子进程沙箱），
+**不增加模型 token、不改变模型/推理档位**——模型可见的 tool/call 事件 arguments 不变，
+仅执行结果在 deny/redact 命中时被替换；四档只影响「策略 + 进程级隔离」，与模型选择正交。

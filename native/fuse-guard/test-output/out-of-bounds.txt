@@ -1,0 +1,1 @@
+  [ok] read-deny(outside) r -> allow=0 (expect 0) errno=2 rule=

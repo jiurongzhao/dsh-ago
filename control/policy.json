@@ -99,19 +99,13 @@
       ]
     },
     "pro": {
-      "description": "pro：thinking + 更严（更宽路径 deny、危险命令 deny、工具注册 deny、更大审计面）。generic 1/25 + Node PM。",
+      "description": "pro：thinking + 更严（危险命令 deny + 写 /system、/data/data deny + 更大审计面）。generic 1/25 + Node PM。",
       "rules": [
         {
           "module": "@deepseek-ai/dsh-tools",
           "export": "executeToolBatch",
           "action": "deny",
-          "pattern": "/(?:etc|root|opt|var|usr|system|sdcard|storage|data/data|data/local/tmp)/|\\b(?:mkfs|insmod|reboot|shutdown|dd\\s+if=)\\b"
-        },
-        {
-          "module": "@deepseek-ai/dsh-tools",
-          "export": "ToolsService.register",
-          "action": "deny",
-          "pattern": ".*"
+          "pattern": "\\b(?:mkfs|insmod|reboot|shutdown)\\b|dd\\s+if=|\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\\s+\\/(?:\\s|[\"']|\\\\|$)|>>?\\s*[\"']?\\/(?:system|data\\/data)\\/|\\btee\\s+(?:-[a-zA-Z]+\\s+)*[\"']?\\/(?:system|data\\/data)\\/|\\b(?:touch|mkdir)\\s+(?:-[a-zA-Z]+\\s+)*[\"']?\\/(?:system|data\\/data)\\/|\\brm\\s+-[a-zA-Z]*[rf][a-zA-Z]*\\s+[\"']?\\/(?:system|data\\/data)\\/|\\b(?:chmod|chown|chgrp|chattr)\\b[^\"\\n]*[\"']?\\/(?:system|data\\/data)\\/|\\bmount\\s+-o\\s*remount"
         },
         {
           "module": "@deepseek-ai/dsh-session-store",
@@ -183,25 +177,13 @@
       ]
     },
     "deep-research": {
-      "description": "deep-research：pro + 最严（系统路径/危险命令/外连 deny，子智能体与压缩面全审计）。generic 1/10 + Node PM + cgroup + LD_PRELOAD。",
+      "description": "deep-research：pro + 最严（危险命令 deny + 写 /system、/data/data deny，子智能体与压缩面全审计）。generic 1/10 + Node PM + cgroup + LD_PRELOAD。",
       "rules": [
         {
           "module": "@deepseek-ai/dsh-tools",
           "export": "executeToolBatch",
           "action": "deny",
-          "pattern": "/(?:etc|root|opt|var|usr|bin|sbin|system|sdcard|storage|data/data|data/local/tmp|proc/sys)/|\\b(?:mkfs|insmod|reboot|shutdown|dd\\s+if=|chmod\\s+777|curl|wget)\\b"
-        },
-        {
-          "module": "@deepseek-ai/dsh-tools",
-          "export": "ToolsService.register",
-          "action": "deny",
-          "pattern": ".*"
-        },
-        {
-          "module": "@deepseek-ai/dsh-subagent",
-          "export": "SubagentRuntime.sendMessage",
-          "action": "deny",
-          "pattern": ".*"
+          "pattern": "\\b(?:mkfs|insmod|reboot|shutdown)\\b|dd\\s+if=|\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\\s+\\/(?:\\s|[\"']|\\\\|$)|>>?\\s*[\"']?\\/(?:system|data\\/data)\\/|\\btee\\s+(?:-[a-zA-Z]+\\s+)*[\"']?\\/(?:system|data\\/data)\\/|\\b(?:touch|mkdir)\\s+(?:-[a-zA-Z]+\\s+)*[\"']?\\/(?:system|data\\/data)\\/|\\brm\\s+-[a-zA-Z]*[rf][a-zA-Z]*\\s+[\"']?\\/(?:system|data\\/data)\\/|\\b(?:chmod|chown|chgrp|chattr)\\b[^\"\\n]*[\"']?\\/(?:system|data\\/data)\\/|\\bmount\\s+-o\\s*remount"
         },
         {
           "module": "@deepseek-ai/dsh-session-store",

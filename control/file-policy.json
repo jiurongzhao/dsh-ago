@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "description": "按 tier 的文件路径前缀 allow/deny（read/write/edit/glob/grep 等文件工具参数 path/paths/pattern）。宽松默认：不匹配任何 deny 前缀 → 放行；读永远不因路径拒绝。写仅拒绝极危险目标 /system /vendor /product /apex /data/data(其他应用) /data/system；/data/local/tmp /sdcard /storage /tmp workspace control/ .dsh 一律放行。deny 命中返回工具错误并审计。",
+  "defaultAction": "allow",
+  "writeDenyPrefixes": [
+    "/system/",
+    "/vendor/",
+    "/product/",
+    "/apex/",
+    "/data/data/",
+    "/data/system/"
+  ],
+  "readDenyPrefixes": [],
+  "writeTools": ["write", "edit", "apply_patch"],
+  "readTools": ["read", "read_image", "glob", "grep", "present"],
+  "tiers": {
+    "instant": { "extraWriteDeny": [], "extraReadDeny": [] },
+    "thinking": { "extraWriteDeny": [], "extraReadDeny": [] },
+    "pro": { "extraWriteDeny": [], "extraReadDeny": [] },
+    "deep-research": { "extraWriteDeny": [], "extraReadDeny": [] }
+  }
+}

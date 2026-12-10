@@ -1,0 +1,10 @@
+{
+  "selftest": {
+    "selftest": true,
+    "checks": 7,
+    "failed": 0
+  },
+  "probe-mount": false,
+  "probe-mount-tmp": false,
+  "probe-mount-sudo": false
+}

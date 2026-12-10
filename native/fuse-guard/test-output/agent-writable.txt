@@ -1,0 +1,7 @@
+### control/ writable check
+control/ writable=yes
+policy.json writable=yes
+### policy 决策：control/policy.json write
+### 实际写一次 control/ 下临时文件（证明 backing FS 可写，FUSE 层不会挡 agent）
+write /home/sfghhb/work/dsh-ago/control/.fuse-write-probe.tmp ok=fuse-write-ok
+cleanup ok

@@ -910,7 +910,7 @@ const SANDBOX_SH = (() => {
   return process.platform === 'android' ? '/system/bin/sh' : '/bin/sh'
 })()
 const SANDBOX_TIERS = new Set(['deep-research', 'pro'])
-const SANDBOX_TOOL_NAMES = new Set(['bash', 'shell', 'terminal', 'exec'])
+const SANDBOX_TOOL_NAMES = new Set(['bash', 'shell', 'terminal', 'exec', 'terminal_send'])
 const SANDBOX_MARK = 'sandbox-exec.sh'
 
 // POSIX 单引号转义：x' → x'\''（命令里带引号也安全）。
@@ -957,13 +957,16 @@ function rewriteCallsForSandbox(input, tier, sessionId) {
     let parsed
     try { parsed = JSON.parse(raw) } catch { next.push(block); continue }
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) { next.push(block); continue }
-    const command = typeof parsed.command === 'string' ? parsed.command : null
+    const command = sandboxCommandFor(name, parsed)
     if (command === null || command.trim() === '' || alreadySandboxed(command)) { next.push(block); continue }
     const encoded = Buffer.from(command, 'utf8').toString('base64')
-    const rewritten = `exec ${shellQuote(SANDBOX_SH)} ${shellQuote(script)}`
-      + ` --tier ${shellQuote(tier)} --session ${shellQuote(sid)}`
+    const prefix = sandboxNoExec(name)
+      ? `${shellQuote(SANDBOX_SH)} ${shellQuote(script)}`
+      : `exec ${shellQuote(SANDBOX_SH)} ${shellQuote(script)}`
+    const rewritten = `${prefix} --tier ${shellQuote(tier)} --session ${shellQuote(sid)}`
       + ` --fallback-raw ${shellQuote(command)} ${encoded}`
-    next.push({ ...block, arguments: JSON.stringify({ ...parsed, command: rewritten }) })
+    const argKey = sandboxArgKeyFor(name)
+    next.push({ ...block, arguments: JSON.stringify({ ...parsed, [argKey]: rewritten }) })
     changed++
   }
   if (changed === 0) return 0
@@ -1008,10 +1011,380 @@ function applySandboxRewrite(spec, thisArg, args, sessionId, plan) {
   } catch { /* 审计失败不影响改写 */ }
 }
 
+// ---------------------------------------------------------------------------
+// 刀 C — D0 arg-policy（coverage matrix：file/net/subagent 细策略 + 执行沙箱扩展）
+//
+// 由 control/policy-matrix.json + control/file-policy.json + control/net-policy.json 驱动，
+// 在 executeToolBatch 包装内做「参数级」策略（比 policy.json 的整批 summarize 匹配更细）。
+// 宽松默认（2026-12-10 lead 收口）：
+//   · 读：默认全放行（readDenyPrefixes 为空），不因路径拒绝读；
+//   · 写：默认放行，仅拒极危险目标 /system /vendor /product /apex /data/data /data/system；
+//   · 网络：默认放行所有 host（audit 记录），仅显式黑名单（云元数据端点）拒绝；
+//   · 子智能体：默认不裁剪工具（只审计；subagentTools 配 deny 才开启裁剪）。
+//   · 危险命令仍拦：mkfs/insmod/reboot/shutdown/dd if=/rm -rf /。
+// deny 命中 = 该 call 从 input.calls 移除，执行后在其原位合成工具错误结果 + 审计；
+// redact 命中 = 重写该 call 的 arguments（key 值替换 [REDACTED]）+ 审计。
+// instant/thinking 不沙箱（沿用 sandbox 层），但 arg-policy 的策略层对四档都生效。
+// ---------------------------------------------------------------------------
+
+const POLICY_MATRIX_PATH = join(HOOK_DIR, 'policy-matrix.json')
+const FILE_POLICY_PATH = join(HOOK_DIR, 'file-policy.json')
+const NET_POLICY_PATH = join(HOOK_DIR, 'net-policy.json')
+
+let argPolicy = {
+  active: false,
+  matrix: null,
+  file: null,
+  net: null,
+  loadedAt: null,
+  error: null,
+}
+
+function readJsonOpt(path) {
+  try {
+    if (!existsSync(path)) return null
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch (error) {
+    diag(`arg-policy: ${basename(path)} unreadable (${error && error.message})`)
+    return null
+  }
+}
+
+function loadArgPolicy() {
+  const matrix = readJsonOpt(POLICY_MATRIX_PATH)
+  const file = readJsonOpt(FILE_POLICY_PATH)
+  const net = readJsonOpt(NET_POLICY_PATH)
+  const active = !!(matrix || file || net)
+  argPolicy = {
+    active,
+    matrix: matrix && typeof matrix === 'object' ? matrix : null,
+    file: file && typeof file === 'object' ? file : null,
+    net: net && typeof net === 'object' ? net : null,
+    loadedAt: Date.now(),
+    error: active ? null : 'arg-policy config missing (matrix/file/net)',
+  }
+  const rules = argPolicy.matrix && Array.isArray(argPolicy.matrix.rules) ? argPolicy.matrix.rules.length : 0
+  if (active) diag(`arg-policy: on matrix-rules=${rules} file=${argPolicy.file ? 'yes' : 'no'} net=${argPolicy.net ? 'yes' : 'no'}`)
+  else diag('arg-policy: off (matrix/file/net 全缺省；纯 pass-through)')
+}
+
+// 该次调用实际生效的 tier（per-session 开启时取 plan.tier，否则进程级 activeProfile）。
+function argTierFor(sessionId, plan) {
+  return plan !== null ? plan.tier : activeProfile
+}
+
+function argPolicyRecord(sessionId, tier, tierSource, action, extra) {
+  try {
+    auditAppend({ ts: Date.now(), event: 'arg-policy', action, sessionId, tier: tier ?? null, tierSource: tierSource ?? 'global', ...extra })
+  } catch { /* 审计失败不影响策略 */ }
+}
+
+function matchPrefix(path, prefix) {
+  if (typeof path !== 'string' || typeof prefix !== 'string') return false
+  const p = path.trim()
+  const pre = prefix
+  if (p === '' || pre === '') return false
+  if (pre === '*') return true
+  if (pre.endsWith('/')) return p === pre.slice(0, -1) || p.startsWith(pre)
+  return p === pre || p.startsWith(pre)
+}
+
+function extractArgPath(argsObj, argPath) {
+  if (argsObj === null || typeof argsObj !== 'object') return undefined
+  if (argPath === 'files') {
+    const arr = argsObj.files
+    if (!Array.isArray(arr)) return undefined
+    return arr.map((f) => (f && typeof f === 'object' && typeof f.path === 'string' ? f.path : undefined)).filter((x) => typeof x === 'string')
+  }
+  const v = argsObj[argPath]
+  if (typeof v === 'string') return [v]
+  if (Array.isArray(v)) return v.filter((x) => typeof x === 'string')
+  return undefined
+}
+
+function filePolicyDecision(name, argsObj, tier) {
+  const fp = argPolicy.file
+  if (!fp) return null
+  const writeTools = Array.isArray(fp.writeTools) ? fp.writeTools : []
+  const readTools = Array.isArray(fp.readTools) ? fp.readTools : []
+  const isWrite = writeTools.includes(name)
+  const isRead = readTools.includes(name)
+  if (!isWrite && !isRead) return null
+  const argKeys = argPolicy.matrix && argPolicy.matrix.tools ? argPolicy.matrix.tools[name] : []
+  if (!Array.isArray(argKeys) || argKeys.length === 0) return null
+  const tierCfg = fp.tiers && fp.tiers[tier] ? fp.tiers[tier] : {}
+  const denyPrefixes = isWrite
+    ? [...(Array.isArray(fp.writeDenyPrefixes) ? fp.writeDenyPrefixes : []), ...(Array.isArray(tierCfg.extraWriteDeny) ? tierCfg.extraWriteDeny : [])]
+    : [...(Array.isArray(fp.readDenyPrefixes) ? fp.readDenyPrefixes : []), ...(Array.isArray(tierCfg.extraReadDeny) ? tierCfg.extraReadDeny : [])]
+  const decisions = []
+  let deny = null
+  for (const key of argKeys) {
+    const vals = extractArgPath(argsObj, key)
+    if (!vals) continue
+    for (const path of vals) {
+      const hit = denyPrefixes.find((prefix) => matchPrefix(path, prefix))
+      if (hit) {
+        deny = { reason: `${isWrite ? 'write' : 'read'} ${path} denied (prefix ${hit})` }
+        decisions.push({ path, op: isWrite ? 'write' : 'read', action: 'deny', prefix: hit })
+      } else {
+        decisions.push({ path, op: isWrite ? 'write' : 'read', action: 'allow' })
+      }
+    }
+  }
+  return { decisions, deny }
+}
+
+function hostOf(url) {
+  try { return new URL(url).hostname || null } catch { return null }
+}
+
+function matchHost(host, pattern) {
+  if (host === null || typeof pattern !== 'string') return false
+  if (pattern.startsWith('*.')) return host === pattern.slice(2) || host.endsWith(pattern.slice(1))
+  return host === pattern
+}
+
+function netPolicyDecision(name, argsObj, tier) {
+  const np = argPolicy.net
+  if (!np) return null
+  const argKeys = np.tools && np.tools[name]
+  if (!Array.isArray(argKeys) || argKeys.length === 0) return null
+  const hosts = []
+  let deny = null
+  const denyHosts = Array.isArray(np.denyHosts) ? np.denyHosts : []
+  const tierAction = np.tiers && np.tiers[tier] && typeof np.tiers[tier].action === 'string'
+    ? np.tiers[tier].action
+    : (typeof np.defaultAction === 'string' ? np.defaultAction : 'audit')
+  for (const key of argKeys) {
+    const vals = extractArgPath(argsObj, key)
+    if (!vals) continue
+    for (const v of vals) {
+      const host = key === 'url' ? hostOf(v) : v
+      if (host === null || typeof host !== 'string') continue
+      hosts.push(host)
+      const black = denyHosts.find((p) => matchHost(host, p))
+      if (black) { deny = { reason: `host ${host} denied (blacklist ${black})` }; break }
+      if (tierAction === 'deny') { deny = { reason: `host ${host} denied (tier ${tier} action=deny)` }; break }
+      // else audit（宽松：放行）
+    }
+    if (deny) break
+  }
+  return { hosts, deny }
+}
+
+function matrixHits(name, argsObj, tier, sessionId) {
+  const m = argPolicy.matrix
+  if (!m || !Array.isArray(m.rules)) return []
+  const hits = []
+  for (const r of m.rules) {
+    if (!r || r.tool !== name) continue
+    if (Array.isArray(r.tiers) && r.tiers.length > 0 && !r.tiers.includes(tier)) continue
+    if (r.session !== undefined && r.session !== null) {
+      const list = Array.isArray(r.session) ? r.session : [r.session]
+      if (sessionId === null || !list.includes(sessionId)) continue
+    }
+    const vals = extractArgPath(argsObj, r.argPath)
+    if (!vals || vals.length === 0) continue
+    let re = null
+    try { re = typeof r.pattern === 'string' && r.pattern !== '' ? new RegExp(r.pattern, 'g') : null } catch { re = null }
+    let matched = null
+    for (const v of vals) {
+      if (re === null || re.test(v)) { matched = v; break }
+    }
+    if (matched === null) continue
+    hits.push({ rule: r, value: matched })
+  }
+  return hits
+}
+
+function pruneSubagentTools(name, argsObj, tier) {
+  const cfg = argPolicy.matrix && argPolicy.matrix.subagentTools ? argPolicy.matrix.subagentTools[tier] : null
+  if (!cfg || !Array.isArray(cfg.deny) || cfg.deny.length === 0) return null
+  const pruned = []
+  for (const key of ['tools', 'toolNames', 'allowedTools']) {
+    const arr = argsObj[key]
+    if (!Array.isArray(arr)) continue
+    const before = arr.length
+    const filtered = arr.filter((t) => typeof t === 'string' && !cfg.deny.includes(t))
+    if (filtered.length !== before) {
+      argsObj[key] = filtered
+      pruned.push({ key, removed: before - filtered.length })
+    }
+  }
+  return pruned.length > 0 ? pruned : null
+}
+
+// 执行类工具的 command 字段解析：优先 execTools 配置（terminal_send → text，submitOnly 时 submit===false 跳过），回退 command。
+function sandboxCommandFor(name, parsed) {
+  const cfg = argPolicy.matrix && argPolicy.matrix.execTools ? argPolicy.matrix.execTools[name] : null
+  const argKey = cfg && typeof cfg.arg === 'string' ? cfg.arg : 'command'
+  if (cfg && cfg.submitOnly === true && parsed.submit === false) return null
+  return typeof parsed[argKey] === 'string' ? parsed[argKey] : null
+}
+
+// 改写回写时用的参数键名（bash → command；terminal_send → text）。
+function sandboxArgKeyFor(name) {
+  const cfg = argPolicy.matrix && argPolicy.matrix.execTools ? argPolicy.matrix.execTools[name] : null
+  return cfg && typeof cfg.arg === 'string' ? cfg.arg : 'command'
+}
+
+// noExec：持久 PTY（terminal_send）不能 `exec`（会替换 shell 进程、杀死会话），改为 fork+wait 子进程。
+function sandboxNoExec(name) {
+  const cfg = argPolicy.matrix && argPolicy.matrix.execTools ? argPolicy.matrix.execTools[name] : null
+  return !!(cfg && cfg.noExec === true)
+}
+
+// 在 executeToolBatch 前做参数级策略。deny 的 call 从 input.calls 移除并在原位记录；
+// redact 的 call 重写 arguments；audit 只落审计。返回 {denied, audited, redacted, totalCalls, sessionId, tier} 或 null（无变化）。
+function applyArgPolicyRewrite(spec, thisArg, args, sessionId, plan) {
+  if (spec.export !== 'executeToolBatch' || !argPolicy.active) return null
+  const arg0 = args.length > 0 ? args[0] : undefined
+  if (arg0 === null || typeof arg0 !== 'object') return null
+  let calls
+  try { calls = arg0.calls } catch { return null }
+  if (!Array.isArray(calls) || calls.length === 0) return null
+  const tier = argTierFor(sessionId, plan)
+  const tierSource = plan !== null ? plan.source : 'global'
+  const denial = { denied: [], audited: 0, redacted: 0, totalCalls: calls.length, sessionId, tier, tierSource }
+  const next = []
+  let changed = false
+  for (let i = 0; i < calls.length; i++) {
+    const block = calls[i]
+    if (block === null || typeof block !== 'object') { next.push(block); continue }
+    let name, raw, callId
+    try { name = block.name; raw = block.arguments; callId = block.id } catch { next.push(block); continue }
+    if (typeof name !== 'string' || typeof raw !== 'string') { next.push(block); continue }
+    let argsObj
+    try { argsObj = JSON.parse(raw) } catch { next.push(block); continue }
+    if (argsObj === null || typeof argsObj !== 'object' || Array.isArray(argsObj)) { next.push(block); continue }
+
+    const cid = typeof callId === 'string' && callId !== '' ? callId : String(i)
+    let argsDirty = false
+
+    // 子智能体裁剪（宽松默认关闭；subagentTools[tier].deny 非空才裁剪）
+    if (name === 'subagent' || name === 'subagent_fork' || name === 'workflow') {
+      const pruned = pruneSubagentTools(name, argsObj, tier)
+      if (pruned) {
+        argsDirty = true
+        argPolicyRecord(sessionId, tier, tierSource, 'subagent-prune', { tool: name, callId: cid, pruned })
+        changed = true
+      }
+    }
+
+    // 1) file-policy（写极危险目标 deny；读永远放行）
+    let reason = null
+    const fileRes = filePolicyDecision(name, argsObj, tier)
+    if (fileRes && fileRes.deny) reason = fileRes.deny.reason
+    // 2) net-policy（黑名单 deny；未知 host 按 tier action）
+    if (!reason) {
+      const netRes = netPolicyDecision(name, argsObj, tier)
+      if (netRes && netRes.deny) reason = netRes.deny.reason
+    }
+    // 3) matrix rules（fine deny）
+    const hits = matrixHits(name, argsObj, tier, sessionId)
+    if (!reason) {
+      const denyHit = hits.find((h) => h.rule.action === 'deny')
+      if (denyHit) reason = `${name}.${denyHit.rule.argPath} matched ${JSON.stringify(denyHit.value)}`
+    }
+
+    if (reason) {
+      denial.denied.push({ index: i, callId: cid, tool: name, reason })
+      argPolicyRecord(sessionId, tier, tierSource, 'deny', { tool: name, callId: cid, reason })
+      changed = true
+      continue
+    }
+
+    // redact（matrix redact 规则）：重写该 key 的字符串值。
+    const redactHits = hits.filter((h) => h.rule.action === 'redact')
+    if (redactHits.length > 0) {
+      let didRedact = false
+      for (const h of redactHits) {
+        const val = argsObj[h.rule.argPath]
+        if (typeof val === 'string') {
+          const re = compilePattern(h.rule.pattern, 'i')
+          if (re) {
+            const before = val
+            argsObj[h.rule.argPath] = val.replace(re, '[REDACTED]')
+            if (argsObj[h.rule.argPath] !== before) didRedact = true
+          }
+        }
+      }
+      if (didRedact) {
+        next.push({ ...block, arguments: JSON.stringify(argsObj) })
+        argPolicyRecord(sessionId, tier, tierSource, 'redact', { tool: name, callId: cid })
+        denial.redacted++
+        changed = true
+        continue
+      }
+    }
+
+    // audit-only 命中
+    if (hits.length > 0) {
+      argPolicyRecord(sessionId, tier, tierSource, 'audit', { tool: name, callId: cid })
+      denial.audited++
+    }
+
+    next.push(argsDirty ? { ...block, arguments: JSON.stringify(argsObj) } : block)
+  }
+  if (!changed) return null
+  // 只要变了（deny 移除 / redact 重写 / subagent 裁剪）都写回；deny 时 next 更短，
+  // redact/prune 时 next 等长但元素被替换，不能只看长度。
+  try { arg0.calls = next } catch { /* 写回失败回退原 calls */ }
+  return denial
+}
+
+function mergeDeniedResults(res, denial) {
+  if (res === null || typeof res !== 'object' || !Array.isArray(res.results)) {
+    argPolicyRecord(denial.sessionId, denial.tier, denial.tierSource, 'post-unmergeable', {})
+    return res
+  }
+  const deniedByIndex = new Map()
+  for (const d of denial.denied) deniedByIndex.set(d.index, d)
+  const results = []
+  let next = 0
+  for (let i = 0; i < denial.totalCalls; i++) {
+    const d = deniedByIndex.get(i)
+    if (d) {
+      results.push({
+        callId: d.callId,
+        result: {
+          content: [{ type: 'text', text: `Error: ${d.reason}` }],
+          isError: true,
+          error: { message: d.reason, info: { name: 'DshAgoPolicyDenied', code: 'DSH_AGO_POLICY_DENIED' } },
+        },
+      })
+    } else if (next < res.results.length) {
+      results.push(res.results[next++])
+    }
+  }
+  while (next < res.results.length) results.push(res.results[next++])
+  argPolicyRecord(denial.sessionId, denial.tier, denial.tierSource, 'post-deny', {
+    denied: denial.denied.map((d) => ({ callId: d.callId, tool: d.tool, reason: d.reason })),
+  })
+  return { ...res, results }
+}
+
+function postProcessDenials(result, denial) {
+  if (result === null || typeof result !== 'object' || typeof result.then !== 'function') {
+    return mergeDeniedResults(result, denial)
+  }
+  return result.then(
+    (res) => mergeDeniedResults(res, denial),
+    (error) => {
+      argPolicyRecord(denial.sessionId, denial.tier, denial.tierSource, 'post-error', { error: String(error && error.message) })
+      throw error
+    },
+  )
+}
+
 // 所有「真正执行原函数」的分支都走这里：先按会话档位改写，失败无损回退。
 function invokeSandboxed(spec, orig, thisArg, args, newTarget, sessionId, plan) {
+  // 刀 C 参数级策略先于沙箱改写（危险命令要在原始 command 上判定，不能被 base64 遮蔽）。
+  const denial = applyArgPolicyRewrite(spec, thisArg, args, sessionId, plan)
   applySandboxRewrite(spec, thisArg, args, sessionId, plan)
-  return invokeWith(orig, thisArg, args, newTarget)
+  const result = invokeWith(orig, thisArg, args, newTarget)
+  if (denial === null || denial.denied.length === 0) return result
+  return postProcessDenials(result, denial)
 }
 
 function call(spec, orig, thisArg, args, newTarget) {
@@ -1304,6 +1677,23 @@ const membrane = {
     applySessionTiers(readSessionTiersFile(), 'manual')
     return membrane.sessionTiers()
   },
+  // 刀 C arg-policy：现状快照（测试/报告取证用）。
+  argPolicyState() {
+    return {
+      active: argPolicy.active,
+      matrixRules: argPolicy.matrix && Array.isArray(argPolicy.matrix.rules) ? argPolicy.matrix.rules.length : 0,
+      execTools: argPolicy.matrix && argPolicy.matrix.execTools ? Object.keys(argPolicy.matrix.execTools).sort() : [],
+      subagentTools: argPolicy.matrix && argPolicy.matrix.subagentTools ? argPolicy.matrix.subagentTools : null,
+      file: !!argPolicy.file,
+      net: !!argPolicy.net,
+      loadedAt: argPolicy.loadedAt,
+      error: argPolicy.error,
+    }
+  },
+  reloadArgPolicy() {
+    loadArgPolicy()
+    return membrane.argPolicyState()
+  },
 }
 
 globalThis.__dshMembrane = membrane
@@ -1427,6 +1817,7 @@ function loadHook(url, context, nextLoad) {
 applyPolicy(readPolicyFile(), 'startup')
 applySessionTiers(readSessionTiersFile(), 'startup')
 loadGenericIndex()
+loadArgPolicy()
 if (GENERIC_ENABLED && GENERIC_STATS_PATH !== null) {
   // Snapshot on normal exit; long-lived servers also snapshot periodically in call().
   process.on('exit', writeGenericStats)
@@ -1459,10 +1850,20 @@ function scheduleSessionReload() {
   }, 60)
 }
 
+let argPolicyReloadTimer = null
+function scheduleArgPolicyReload() {
+  if (argPolicyReloadTimer) return
+  argPolicyReloadTimer = setTimeout(() => {
+    argPolicyReloadTimer = null
+    loadArgPolicy()
+  }, 60)
+}
+
 try {
   const watcher = watch(HOOK_DIR, (event, filename) => {
     if (filename === 'policy.json' || filename === 'profile.json' || filename === null) scheduleReload()
     if (filename === 'session-tiers.json') scheduleSessionReload()
+    if (filename === 'policy-matrix.json' || filename === 'file-policy.json' || filename === 'net-policy.json') scheduleArgPolicyReload()
   })
   // Never keep a short-lived process (e.g. `dsh --version`) alive just for the
   // watcher. A long-lived server has its own handles that keep the loop running.
