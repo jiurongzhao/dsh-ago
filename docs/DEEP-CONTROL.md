@@ -415,3 +415,6 @@ URL 离线确定，不触网）。详见 `control/aios-report.md`。
   runtime 根 `node_modules/` 补 `acorn`/`acorn-walk`（vendor 已含，复制一份供 `control/ast/instrument.mjs`
   向上解析）；`--check` 退出码 0（0 缺失），打包后 import 校验 4 个关键模块（ast-loader / cognitive-scheduler /
   ast/runtime / ast/instrument）全部可 import。
+- 测试口径：`ci.yml` 跑 5 个核心测试（operator/aios/closed-loop/feedback/capability）+ `node --check`
+  （`find control -name '*.mjs'` 覆盖 ast/cognitive 语法）；ast(27)/cognitive(54) 两组测试依赖
+  acorn/acorn-walk（在 gitignore 的 `node_modules`/vendor 里），**本地跑全绿**、不进 CI 用例。
