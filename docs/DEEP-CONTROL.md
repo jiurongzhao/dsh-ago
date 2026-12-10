@@ -281,3 +281,80 @@ URL 离线确定，不触网）。详见 `control/aios-report.md`。
 `control/aios-kernel.mjs`、`control/flock-{shim,loader,hooks}.mjs`、`control/README.md`；
 `--check` 与源目录一致性 **0 缺失 / 0 多余**。运行时 zstd -9 产物 `app/src/main/assets/runtime.tar.zst`。
 新增 `docs/REFERENCES.md`（借鉴点/差异对照），`control/README.md` 补算子/AIOS/hooks 配置索引。
+
+## 11. v0.2.0：FeedbackBus 原子化 + 闭环调度 + 19 能力算子 + 桌面 Linux 包（2026-12-10）
+
+### 11.1 FeedbackBus 原子化（grain/atomic，`control/feedback-bus.mjs`）
+
+在 task-56 原子级反馈总线之上，把反馈粒度再细分到 **grain / path / parentId** 三层：
+
+- **5 粒 grain**：`token | statement | atom | decision | field`（各 grain 独立采样：decision/field 1/100、
+  atom 1/10、statement 1/1000、token off）；聚合层级 `token → statement → atom → operator → plan → session`
+  （折扣 0.6 + grain 权重加权）；path 前缀滚动聚合（`messages[2].content → messages[2] → messages`）。
+- **发射器**：`submitAtom / submitDecision / submitField / submitStatement`；`hook.mjs` 接入
+  `emitDecision / emitField / emitAtom`（decision/field 携带 domain/action/path/score/cost，默认 open、fail-open）。
+- **元反馈**：`metaFeedback(weights, thresholds, sampleRates, grainWeights)`（默认 no-op）；
+  环形缓冲 + 批量落盘 `control/feedback.jsonl`（`flushBatch` 触发 + `flush()` 手动/退出）。
+- **信用分配**：`credit(u) = signal(u) + 0.6 · Σ credit(child)`（正负信号都向上传播）；UCB1/ε-greedy
+  `choose()`、`failureAttribution()` 失败归因、`reallocateBudget` 预算再分配。
+- 测试：`node control/feedback-bus.test.mjs` → **84 passed / 0 failed**。详见 `control/feedback-atomic-report.md`。
+
+### 11.2 19 能力算子（capability operators，`control/operators/handlers/*`）
+
+- **19 个能力算子**（17 新增 registry 条目 + `verification.check`/`context.prune` 两处既有条目接线），
+  统一返回 **OperatorResult** `{status,score,confidence,cost{tokens,ms},artifacts,error}`；
+  `emitFeedback(bus, opId, result, ctx)` 直接把结果归一为 FeedbackUnit 提交（bus 未注入则跳过）。
+- 覆盖 `verification.*`（check/llm_judge/self_consistency）、`thinking.*`、`reflection.*`、
+  `retrieval-pipeline.*`、`memory-paging.*`、`context-pack.*`、`skills.*` 等域；
+  离线依赖（model/judge/scorer/verifier/fetch）默认走 STUB 确定性桩。
+- registry 最终规模：**106 条目（L0 73 / L1 33 / 32 域）**。
+- 测试：`node control/operators/capability-ops.test.mjs` → **PASS 102 / FAIL 0**。详见 `control/capability-ops-report.md`。
+
+### 11.3 ClosedLoop 闭环调度器（`control/closed-loop.mjs`）
+
+- 状态机 `plan → execute → verify → (fail → reflect → replan | success → memory.write → learn)`；
+  终止：`done` / `budget_exhausted` / `max_iterations` / `loop_detected` / `cancelled`。
+- 反馈接入：submit 结果、`aggregate('opId')`、`choose`（UCB/ε）选算子、`reallocateBudget`、
+  `failureAttribution` 驱动 replan；调用树 `iteration → plan/step/verify/reflect/replan/memory/learn`。
+- 测试：`node control/closed-loop.test.mjs` → **38 passed / 0 failed**。详见 `control/closed-loop-report.md`。
+
+### 11.4 AIOS 集成（`control/aios-kernel.mjs`）
+
+- `createAiosKernel({ feedbackBus, closedLoop })` 为正式入口（`createKernel` 保留向后兼容别名）；
+  未注入时自动建仅内存 `feedbackBus + closedLoop`（`jsonlPath:null`，不落盘）。
+- `sys.op.call` → OperatorResult（附 `opResult` 字段）+ 提交反馈（拒绝路径 `deny()` 显式提交）；
+  `sys.loop.run(goal, plan)` → ClosedLoop（executor 接 kernel runtime，复用同一 feedbackBus）。
+- kernel registry：**114 = 106 manifest + 8 AIOS 合成算子**（`memory.append/read`、`context.assemble`、
+  `retrieval.web`、`manager.{context,memory,storage,tool}`）。
+- 测试：`node control/aios-kernel.test.mjs` → **33 passed / 0 failed**。详见 `control/aios-report.md` / `control/v02-report.md`。
+
+### 11.5 同源 operator 路由（`server/start.js`）
+
+- `GET /__dshago/operator/list` → `{ok,count,l0,l1,domains,operators:[...]}`（count=114）；
+  `POST /__dshago/operator {opId,input,budget}` → 内部 `runtime.call`。
+- 错误码映射：`OK`→200、`OPERATOR_NOT_FOUND`→400、`BUDGET_EXCEEDED`→429、`CALL_NOT_ALLOWED`→403、
+  `NOT_IMPLEMENTED`→501、坏 body→400、未授权→401（配了 `DSHAGO_OPERATOR_TOKEN` 时）。
+- 内核懒加载，加载失败只 500 该路由、不阻塞启动。容器 HTTP 实测 **9/9 通过**（list / call / 未知算子 /
+  超预算 / 坏 body，见 `control/v02-report.md` §3）。
+
+### 11.6 测试数与打包
+
+| 测试 | 结果 |
+|---|---|
+| `node --check`（control 5 个核心 .mjs） | 通过 |
+| operator-runtime.test.mjs | 43 passed, 0 failed |
+| aios-kernel.test.mjs | 33 passed, 0 failed |
+| closed-loop.test.mjs | 38 passed, 0 failed |
+| feedback-bus.test.mjs | 84 passed, 0 failed |
+| capability-ops.test.mjs | PASS 102 / FAIL 0 |
+
+`scripts/pack-runtime.sh` 必需清单补齐 `feedback-bus.mjs` / `closed-loop.mjs` 与 8 个能力算子 handler，
+`--check` 退出码 0（tar 内 vs staging 条目 **0 缺失 / 0 多余**）。
+
+### 11.7 桌面 Linux 包（`scripts/pack-desktop.sh`）
+
+- 新增桌面三平台（linux/darwin/win）发行脚本，用 nodejs.org 官方 glibc/mac/win node（非 bionic node），
+  桌面端深控（seccomp/cgroup/ptrace/FUSE）按 platform guard 静默降级。
+- **如实记录**：目前**只产出 `linux-arm64` 一个包**（本机同构、原生闭包完整），
+  `dist/desktop/0.2.3-alpha.4/dsh-ago-linux-arm64.tar.gz` = **344,269,738 B（≈329 MB）**；
+  **macOS / Windows 未构建**（需在对应平台重跑）。详见 `control/desktop-report.md`。

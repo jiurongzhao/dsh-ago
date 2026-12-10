@@ -12,7 +12,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 借鉴点 | 把智能体拆成 **记忆（working/episodic/semantic/procedural）+ 决策循环（planning/action）+ 动作空间** 的分层架构。`control/operators/registry.json` 的 **29 域 / 89 条目**（L0 原子算子 + L1 元算子，`kind:perceive/observe/select/store/retrieve/transform/evaluate/act/meta`）即按 CoALA 的模块分解落地；`orchestrator.loop` / `meta.plan` 对应其决策循环的「计划 → 行动 → 观察」 |
+| 借鉴点 | 把智能体拆成 **记忆（working/episodic/semantic/procedural）+ 决策循环（planning/action）+ 动作空间** 的分层架构。`control/operators/registry.json` 的 **32 域 / 106 条目**（L0 73 + L1 33，`kind:perceive/observe/select/store/retrieve/transform/evaluate/act/meta`）即按 CoALA 的模块分解落地；`orchestrator.loop` / `meta.plan` 对应其决策循环的「计划 → 行动 → 观察」 |
 | 我们差异 | CoALA 是**概念框架**（无实现约束），我们把它落成**可执行的 IR + 调度器**：每个域是 manifest 条目，L1 元算子返回 `{op|plan|patch}` 供 `createRuntime` 递归调度，并带预算/循环/调用树硬约束 |
 
 ### 1.2 Generative Agents（Stanford，2023）
@@ -27,7 +27,7 @@
 | 项 | 内容 |
 |---|---|
 | 借鉴点 | **失败后自我批评并重试**的循环。registry 里 `reflection.*`、`verification.*` 两域（`verification.check/crosscheck/verdict`）即为此预留；`control/operators/handlers/verification-check.mjs` 已接线的 `verification.check`（minLength/maxLength/contains/notContains/regex → ok + violations）是 Reflexion「验证器」的最小实现 |
-| 我们差异 | Reflexion 的反思是**模型生成的自然语言记忆**；我们把它结构化成**算子断言 + 结构化 violations**，反思文本由模型在工具层完成，不由内核强推 |
+| 我们差异 | Reflexion 的反思是**模型生成的自然语言记忆**；我们把它结构化成**算子断言 + 结构化 violations**，反思文本由模型在工具层完成，不由内核强推。v0.2.0 起 `control/closed-loop.mjs` 落地完整闭环状态机 `plan→execute→verify→(fail→reflect→replan | success→memory.write→learn)`，失败归因（`failureAttribution`）+ UCB/ε 选算子驱动 replan，是 Reflexion「失败→反思→重试」的结构化调度实现（见 `control/closed-loop-report.md`） |
 
 ### 1.4 Voyager（2023，Minecraft 技能库）
 
@@ -60,7 +60,7 @@
 | 项 | 内容 |
 |---|---|
 | 借鉴点 | **把 LLM 智能体当「进程」管理**：Agent Scheduler、Context/Memory/Storage/Tool Managers、Access Manager、`sys.*` 系统调用。`control/aios-kernel.mjs` 是最小实现：Scheduler（FIFO/优先级/协作式抢占/取消 + 并发上限）+ 四个 Manager（L1 算子）+ `sys.op.call/sys.context.*/sys.memory.*/sys.storage.*/sys.tool.list`（全部经 operator-runtime 的预算/循环/调用树） |
-| 我们差异 | AIOS 是完整 OS（含调度器、内存、存储、工具、访问控制与 LLM 内核调度）；我们只做**最小内核 + 合成算子**（97 条目，synthetic 条目运行时并入，不回写 registry），抢占是**协作式**（依赖任务查 `cancelToken`），token 预算用 `ceil(len/4)` 估算，无真实 tokenizer |
+| 我们差异 | AIOS 是完整 OS（含调度器、内存、存储、工具、访问控制与 LLM 内核调度）；我们只做**最小内核 + 合成算子**（114 条目 = 106 manifest + 8 synthetic，synthetic 条目运行时并入、不回写 registry），抢占是**协作式**（依赖任务查 `cancelToken`），token 预算用 `ceil(len/4)` 估算，无真实 tokenizer |
 
 ### 3.2 MetaGPT（2024，多智能体 SOP）
 
@@ -80,7 +80,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 借鉴点 | **把智能体流程建模为图 + 状态机**，节点=动作、边=转移、条件边=分支。我们的 `canCall` 图（89 条条目 + 103 条边）、`run(plan)` 的条件步骤、`orchestrator.loop` 的 `until` 条件，是同一思想的静态/受限表达 |
+| 借鉴点 | **把智能体流程建模为图 + 状态机**，节点=动作、边=转移、条件边=分支。我们的 `canCall` 图（106 条条目 + 103 条边）、`run(plan)` 的条件步骤、`orchestrator.loop` 的 `until` 条件，是同一思想的静态/受限表达 |
 | 我们差异 | LangGraph 是**通用图执行框架**（循环、分支、检查点、人机回环）；我们**不做通用 DAG 拓扑排序**，`run(plan)` 只做顺序+条件，`canCall` 默认不强制（仅可选 `enforceCanCall`），循环检测靠「同 op + 同 input hash」而非图分析 |
 
 ---
@@ -137,8 +137,27 @@
 
 ---
 
-## 6. 结论
+## 6. 反馈与闭环（v0.2.0 新增）
+
+### 6.1 FeedbackBus 信用分配（`control/feedback-bus.mjs`）
+
+| 项 | 内容 |
+|---|---|
+| 借鉴点 | **过程奖励模型 / RL credit assignment 的「折扣回报」口径**（`credit(u) = signal(u) + 0.6·Σ credit(child)`，正负信号都沿调用树向上传播）+ **UCB1 / ε-greedy** 多臂老虎机选择。5 粒 grain（`token/statement/atom/decision/field`）的聚合层级 `token→statement→atom→operator→plan→session` 与 RL 的轨迹分层对齐 |
+| 我们差异 | 没有真实 tokenizer/embedding，token/statement 粒仅保留 schema + 发射器；`score` 是启发式（clamp 到 [0,1]，`signal=2·score-1`），`discount=0.6`/`grainWeights=1` 是经验默认，`metaFeedback` 是 no-op 扩展点（未接在线学习）。采样是「落盘采样」而非「决策采样」，hook 侧 `retain:false` 只落盘不内存聚合 |
+
+### 6.2 ClosedLoop 闭环调度（`control/closed-loop.mjs`）
+
+| 项 | 内容 |
+|---|---|
+| 借鉴点 | Reflexion（失败→反思→重试）与 Self-Refine 的「计划→执行→验证→修正」循环。状态机 `plan→execute→verify→(fail→reflect→replan | success→memory.write→learn)` 是同一思想的结构化实现；`failureAttribution` + `reallocateBudget` 把失败信号转成下一次尝试的预算/算子选择 |
+| 我们差异 | 终止条件硬化为 `done / budget_exhausted / max_iterations / loop_detected / cancelled`（尝试边界集中检查）；执行器可注入（默认接 `operator-runtime.call`），反思/重规划由注入的 `planner(plan, reflection)` 产出，不由内核生成自然语言；循环检测靠「同 op + 同 input hash」而非语义比对 |
+
+---
+
+## 7. 结论
 
 - **认知架构层**：对齐 CoALA 的分层（记忆/决策/动作），落成可执行的算子 IR；Generative Agents / Reflexion / Voyager / MemGPT 的记忆与反思被抽象成 `memory.*` / `reflection.*` / `skill.*` 域，多数为 stub，逻辑后置。
 - **编排层**：AIOS 的「Agent 即进程 + syscall」是最直接的设计源（`control/aios-kernel.mjs`）；MetaGPT/AutoGen/LangGraph 的多智能体/图编排思想被压缩进 `meta.plan` / `orchestrator.loop` / `run(plan)` 的最小表达。
+- **反馈与闭环层**：FeedbackBus 的折扣信用分配 + UCB/ε 选择（`feedback-bus.mjs`）与 ClosedLoop 的 plan→verify→reflect→replan（`closed-loop.mjs`）把 PRM/RL credit 与 Reflexion 循环落成运行时组件，能力算子（19 个）统一返回 OperatorResult 并归一提交反馈。
 - **沙箱层**：gVisor/Landlock/seccomp/bwrap/Codex/Claude 全部评估后，在 **Android 无 root、无 user-ns、无 Landlock、无 fanotify、无 KVM、SELinux Disabled、gVisor 系内核（seccomp ENOSYS / FUSE EPERM）** 的硬边界下，选择「seccomp 静态 denylist + ptrace 路径/connect + rlimit + cgroup + 策略矩阵」这一**唯一零 root 也能生效**的组合。

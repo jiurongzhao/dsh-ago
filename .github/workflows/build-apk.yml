@@ -1,0 +1,113 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK + NDK (r27c)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platforms;android-34 build-tools;34.0.0 ndk;27.2.12479018
+
+      - name: Download Kotlin compiler 1.9.22
+        run: |
+          set -euo pipefail
+          curl -sSL -o "$RUNNER_TEMP/kotlin-compiler-1.9.22.zip" \
+            "https://github.com/JetBrains/kotlin/releases/download/v1.9.22/kotlin-compiler-1.9.22.zip"
+          python3 - "$RUNNER_TEMP/kotlin-compiler-1.9.22.zip" "$RUNNER_TEMP" <<'PY'
+          import sys, zipfile
+          zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
+          PY
+          chmod +x "$RUNNER_TEMP/kotlinc/bin/"*
+          "$RUNNER_TEMP/kotlinc/bin/kotlinc" -version
+
+      - name: Download runtime.tar.zst asset (v0.1.6)
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/assets
+          curl -sSL -o app/src/main/assets/runtime.tar.zst \
+            "https://github.com/jiurongzhao/dsh-ago/releases/download/v0.1.6/runtime.tar.zst"
+          ls -la app/src/main/assets/runtime.tar.zst
+          sha256sum app/src/main/assets/runtime.tar.zst
+
+      - name: Build APK (scripts/manual-build.sh)
+        run: |
+          set -euo pipefail
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export REPO="$GITHUB_WORKSPACE"
+          export AAPT2="$ANDROID_HOME/build-tools/34.0.0/aapt2"
+          export AAPT2_LD="$ANDROID_HOME/build-tools/34.0.0/lib64"
+          export KOTLINC="$RUNNER_TEMP/kotlinc/bin/kotlinc"
+          export KOTLIN_LIB="$RUNNER_TEMP/kotlinc/lib"
+          export BUILD_DIR="$RUNNER_TEMP/apkbuild"
+          export OUT_APK="$BUILD_DIR/com.dshago.apk"
+          export KEYSTORE="$RUNNER_TEMP/dshago.keystore"
+          echo "OUT_APK=$OUT_APK" >> "$GITHUB_ENV"
+          bash scripts/manual-build.sh
+
+      - name: Sign APK (release keystore if configured)
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KS_B64:-}" ]; then
+            KS="$RUNNER_TEMP/release.keystore"
+            printf '%s' "$KS_B64" | base64 -d > "$KS"
+            PASS="${KS_PASS:?ANDROID_KEYSTORE_PASSWORD secret required when ANDROID_KEYSTORE_BASE64 set}"
+            ALIAS="${KS_ALIAS:-dshago}"
+            "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign \
+              --ks "$KS" --ks-key-alias "$ALIAS" \
+              --ks-pass "pass:$PASS" --key-pass "pass:$PASS" \
+              --out "$OUT_APK.signed" "$OUT_APK"
+            mv -f "$OUT_APK.signed" "$OUT_APK"
+            echo "SIGNED=release-keystore" >> "$GITHUB_ENV"
+          else
+            echo "SIGNED=debug-self-signed" >> "$GITHUB_ENV"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 not set - APK is self-signed (debug), not a release key"
+          fi
+
+      - name: Verify APK signature
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose "$OUT_APK"
+          ls -la "$OUT_APK"
+          echo "signing: ${SIGNED:-unknown}"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: com.dshago-apk
+          path: ${{ env.OUT_APK }}
+          if-no-files-found: error
+
+      - name: Publish release asset (tag only)
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$OUT_APK" --clobber
+          else
+            gh release create "$TAG" "$OUT_APK" --title "$TAG" --generate-notes
+          fi

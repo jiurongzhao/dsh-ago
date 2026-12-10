@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Syntax check (node --check)
+        run: |
+          set -euo pipefail
+          find control -name '*.mjs' -print0 | xargs -0 -r -n1 node --check
+          node --check server/start.js
+
+      - name: Validate JSON
+        run: |
+          set -euo pipefail
+          find control kernel runtime plugin -name '*.json' -not -path '*/node_modules*' -print0 \
+            | while IFS= read -r -d '' f; do
+                node -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "$f" \
+                  || { echo "INVALID JSON: $f"; exit 1; }
+              done
+          echo "all JSON valid"
+
+      - name: Tests (operator-runtime / aios-kernel / closed-loop / feedback-bus / capability-ops)
+        run: |
+          set -euo pipefail
+          node control/operator-runtime.test.mjs
+          node control/aios-kernel.test.mjs
+          node control/closed-loop.test.mjs
+          node control/feedback-bus.test.mjs
+          node control/operators/capability-ops.test.mjs

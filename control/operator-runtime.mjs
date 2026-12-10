@@ -30,10 +30,11 @@ import {
   appendFileSync,
   mkdirSync,
   writeFileSync,
+  readdirSync,
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -110,6 +111,60 @@ export function hashArgs(opId, input) {
     .update(stableStringify(input ?? {}))
     .digest('hex')
     .slice(0, 12);
+}
+
+// ---------------------------------------------------------------------------
+// OperatorResult 归一化 + 动态 handler 加载
+// ---------------------------------------------------------------------------
+const OP_RESULT_KEYS = ['status', 'score', 'confidence', 'cost', 'artifacts', 'error'];
+
+/**
+ * 把 runtime 调用结果归一为统一 OperatorResult（与 handlers/_opresult.mjs 六字段一致）：
+ *   { status:'ok'|'fail'|'partial', score:0..1|null, confidence:0..1|null,
+ *     cost:{tokens,ms}, artifacts:object, error:string|null }
+ * runtime 状态映射：ok→ok、stub→partial、其余（budget/loop/unknown/not_allowed/error/cancelled）→fail。
+ */
+export function normalizeOperatorResult(node) {
+  if (node == null) {
+    return { status: 'fail', score: 0, confidence: null, cost: { tokens: 0, ms: 0 }, artifacts: {}, error: 'null node' };
+  }
+  const inner = node.result ?? null;
+  const looksLikeOpResult = inner !== null && typeof inner === 'object'
+    && OP_RESULT_KEYS.some((k) => k in inner);
+  const status = node.status === 'ok'
+    ? 'ok'
+    : (node.status === 'stub' ? 'partial' : 'fail');
+  const score = looksLikeOpResult && inner.score != null
+    ? inner.score
+    : (status === 'ok' ? 1 : status === 'partial' ? 0.5 : 0);
+  const confidence = looksLikeOpResult && inner.confidence != null
+    ? inner.confidence
+    : (status === 'ok' ? 1 : null);
+  const cost = {
+    tokens: looksLikeOpResult && inner.cost?.tokens != null ? inner.cost.tokens : 0,
+    ms: Number.isFinite(node.durationMs) ? node.durationMs : 0,
+  };
+  const artifacts = looksLikeOpResult ? (inner.artifacts ?? {}) : (inner ?? {});
+  const error = looksLikeOpResult && inner.error != null
+    ? inner.error
+    : (status === 'ok' ? null : (node.code ?? node.status));
+  return { status, score, confidence, cost, artifacts, error };
+}
+
+/**
+ * 动态加载目录下所有 *.mjs handler 模块：模块若导出 `create(deps)`，调用它得到
+ * {opId → handler} 映射并合并；未导出 create 的模块（_opresult/index 等工具模块）自动跳过。
+ * 映射键即 registry impl 的 `#<opId>` 后缀（manifest impl 名）。
+ */
+export async function loadHandlers(dir, deps = {}) {
+  const files = readdirSync(dir).filter((f) => f.endsWith('.mjs')).sort();
+  const handlers = {};
+  for (const file of files) {
+    const mod = await import(pathToFileURL(join(dir, file)).href);
+    const factory = typeof mod?.create === 'function' ? mod.create : null;
+    if (factory) Object.assign(handlers, factory(deps));
+  }
+  return handlers;
 }
 
 // ---------------------------------------------------------------------------
@@ -316,6 +371,7 @@ export function createRuntime(registry, opts = {}) {
   const traceFile = opts.traceFile ?? null;
   const now = opts.now ?? (() => Date.now());
   const enforceCanCall = opts.enforceCanCall === true;
+  const feedbackBus = opts.feedbackBus ?? null;
 
   const traces = [];
   let totalCalls = 0; // 全局调用计数（跨所有 run）
@@ -654,7 +710,22 @@ export function createRuntime(registry, opts = {}) {
     const entry = byId.get(opId);
     const budget = opts.budget ?? entry?.budget ?? DEFAULT_BUDGET;
     openTraceFile();
-    return execute(opId, input, makeContext(budget, opts), null);
+    const node = await execute(opId, input, makeContext(budget, opts), null);
+    const opResult = normalizeOperatorResult(node);
+    if (feedbackBus && typeof feedbackBus.submit === 'function') {
+      feedbackBus.submit({
+        opId,
+        status: opResult.status,
+        score: opResult.score,
+        confidence: opResult.confidence,
+        cost: opResult.cost,
+        errorType: opResult.error,
+        sessionId: opts.sessionId ?? null,
+        planId: opts.planId ?? null,
+        parentId: opts.parentId ?? null,
+      });
+    }
+    return { ...node, opResult };
   }
 
   async function run(plan, opts = {}) {

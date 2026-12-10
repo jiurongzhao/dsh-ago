@@ -61,10 +61,10 @@ const synthHandlers = {
 // ---------------------------------------------------------------------------
 section('loadRegistry（真实 registry.json）');
 const registry = loadRegistry(REGISTRY_PATH);
-check('entries = 89', registry.counts.entries === 89, `got ${registry.counts.entries}`);
-check('L0 = 59 / L1 = 30', registry.counts.l0 === 59 && registry.counts.l1 === 30, `got L0=${registry.counts.l0} L1=${registry.counts.l1}`);
-check('domains = 29', registry.counts.domains === 29, `got ${registry.counts.domains}`);
-check('id→entry 索引完整', registry.byId.size === 89, `got ${registry.byId.size}`);
+check('entries = 106', registry.counts.entries === 106, `got ${registry.counts.entries}`);
+check('L0 = 73 / L1 = 33', registry.counts.l0 === 73 && registry.counts.l1 === 33, `got L0=${registry.counts.l0} L1=${registry.counts.l1}`);
+check('domains = 32', registry.counts.domains === 32, `got ${registry.counts.domains}`);
+check('id→entry 索引完整', registry.byId.size === 106, `got ${registry.byId.size}`);
 check('byId 含 3 个接线 op', ['tool.bash', 'orchestrator.loop', 'meta.plan'].every((id) => registry.byId.has(id)));
 check('knownCycles 载入', registry.knownCycles.length === 1 && registry.knownCycles[0].path.join(',') === 'planning.schedule,temporal.schedule,planning.schedule');
 
