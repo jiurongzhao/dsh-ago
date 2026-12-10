@@ -351,10 +351,13 @@ URL 离线确定，不触网）。详见 `control/aios-report.md`。
 `scripts/pack-runtime.sh` 必需清单补齐 `feedback-bus.mjs` / `closed-loop.mjs` 与 8 个能力算子 handler，
 `--check` 退出码 0（tar 内 vs staging 条目 **0 缺失 / 0 多余**）。
 
-### 11.7 桌面 Linux 包（`scripts/pack-desktop.sh`）
+### 11.7 桌面三平台包（`scripts/pack-desktop.sh`）
 
 - 新增桌面三平台（linux/darwin/win）发行脚本，用 nodejs.org 官方 glibc/mac/win node（非 bionic node），
   桌面端深控（seccomp/cgroup/ptrace/FUSE）按 platform guard 静默降级。
-- **如实记录**：目前**只产出 `linux-arm64` 一个包**（本机同构、原生闭包完整），
-  `dist/desktop/0.2.3-alpha.4/dsh-ago-linux-arm64.tar.gz` = **344,269,738 B（≈329 MB）**；
-  **macOS / Windows 未构建**（需在对应平台重跑）。详见 `control/desktop-report.md`。
+- **如实记录**：5 个目标 tar.gz 均已交叉打包（`dist/desktop/0.2.3-alpha.4/`），
+  **仅 `linux-arm64` 本机运行时验证**（同构、原生闭包完整）：
+  `dsh-ago-linux-arm64.tar.gz` = **344,275,387 B（≈329 MB）**，sha256
+  `8de180a988388473ea0fafaf30c8c77e4da9352a153d9c44feff2f7a537bb720`；
+  其余 4 个（linux-x64 / darwin-x64 / darwin-arm64 / win-x64）为**交叉产出、未在对应平台本机验证**
+  （原生可选依赖仍是本机 linux-arm64 构建）。详见 `control/desktop-report.md`。
