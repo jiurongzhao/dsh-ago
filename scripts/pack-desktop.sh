@@ -48,6 +48,7 @@
 #   scripts/pack-desktop.sh --only linux-arm64               # 只构建本机平台（先本地验证）
 #   scripts/pack-desktop.sh --only linux-x64,darwin-arm64    # 逗号分隔多平台
 #   scripts/pack-desktop.sh --node-version v24.24.0          # 指定 node 版本（默认 v26.15.0 LTS）
+#   scripts/pack-desktop.sh --runtime-bundle <runtime.tar.zst>  # vendor 不在仓库时，从 runtime 资产抽 vendor/plugin/control
 #   scripts/pack-desktop.sh --no-verify                      # 只打包，不跑本地解包启动验证
 #   scripts/pack-desktop.sh --keep-stage                     # 保留 staging 目录（调试用）
 #
@@ -67,14 +68,53 @@
 #     打印警告并在报告中记录；只有与构建机同构的平台是「原生闭包完整」的。
 set -euo pipefail
 
+# ---------------------------------------------------------------- 跨平台工具助手（macOS BSD / Windows Git Bash 兼容）
+# python：Windows runner 通常只有 `python`，macOS/Linux 有 `python3`。
+PY="python3"
+command -v "$PY" >/dev/null 2>&1 || { command -v python >/dev/null 2>&1 && PY="python"; }
+
+# 真实路径解析：GNU readlink -f；macOS readlink 无 -f → 用 python os.path.realpath。
+resolve_link() {
+  if readlink -f "$1" >/dev/null 2>&1; then
+    readlink -f "$1"
+  else
+    "$PY" -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$1"
+  fi
+}
+
+# sha256：Linux/Windows(Git Bash) 有 sha256sum，macOS 用 shasum -a 256。
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
+# sha1：同上一族。
+sha1_file() {
+  if command -v sha1sum >/dev/null 2>&1; then
+    sha1sum "$1" | awk '{print $1}'
+  else
+    shasum -a 1 "$1" | awk '{print $1}'
+  fi
+}
+
+# 文件字节数：Linux/Windows 用 stat -c，macOS 用 stat -f。
+file_size() {
+  if stat -c %s "$1" >/dev/null 2>&1; then
+    stat -c %s "$1"
+  else
+    stat -f %z "$1"
+  fi
+}
+
 REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 VENDOR_LINK="$REPO/vendor-current"
-VENDOR_SRC="$(readlink -f "$VENDOR_LINK")"
-VERSION="${VERSION:-$(basename "$VENDOR_SRC" | sed 's/^vendor-//')}"
-OUT_DIR="${OUT_DIR:-$REPO/dist/desktop/$VERSION}"
-CACHE_DIR="${CACHE_DIR:-$OUT_DIR/.cache}"
+VENDOR_SRC="$(resolve_link "$VENDOR_LINK")"
+PLUGIN_ROOT="$REPO/plugin"
+CONTROL_SRC="$REPO/control"
 NODE_VERSION="${NODE_VERSION:-v26.15.0}"
-NODE_DIST_BASE="https://nodejs.org/dist/$NODE_VERSION"
 NPM_REGISTRY="https://registry.npmjs.org"
 ADDON_VERSION="0.1.2"
 ADDON_SCOPE="@deepseek-ai"
@@ -83,6 +123,8 @@ ONLY=""
 NO_VERIFY=0
 KEEP_STAGE=0
 STAGE=""
+RUNTIME_BUNDLE=""
+RUNTIME_ROOT=""
 declare -a STAGES=()
 
 # 平台表：<os-arch>|<node 内二进制相对路径>|<npm 平台 addon 后缀（空=无）>
@@ -108,7 +150,7 @@ human() {
   }'
 }
 
-usage() { sed -n '2,50p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,53p' "$0" | sed 's/^# \{0,1\}//'; }
 
 cleanup() {
   if [ "$KEEP_STAGE" != 1 ]; then
@@ -137,6 +179,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --only) ONLY="$2"; shift ;;
     --node-version) NODE_VERSION="$2"; shift ;;
+    --runtime-bundle) RUNTIME_BUNDLE="$2"; shift ;;
     --no-verify) NO_VERIFY=1 ;;
     --keep-stage) KEEP_STAGE=1 ;;
     -h|--help) usage; exit 0 ;;
@@ -145,14 +188,65 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+# ---------------------------------------------------------------- runtime bundle（vendor 不在仓库时的替代源）
+# 从 runtime.tar.zst 解包取 vendor-current/plugin/control，覆盖仓库本地的 vendor/plugin/control 源。
+# 桌面包仍从 nodejs.org 拉官方 node 发行包、从 $REPO/server 拉 start.js 依赖闭包，不依赖 bundle 里的 node/server。
+extract_runtime_bundle() {
+  local bundle="$1" dest="$2"
+  echo "==> 解包 runtime bundle：$(basename "$bundle")"
+  mkdir -p "$dest"
+  case "$bundle" in
+    *.tar.zst|*.zst)
+      if command -v zstd >/dev/null 2>&1; then
+        zstd -dc "$bundle" | tar -xf - -C "$dest"
+      elif tar --help 2>&1 | grep -q -- '--zstd'; then
+        tar --zstd -xf "$bundle" -C "$dest"
+      else
+        die "解包 .tar.zst 需要 zstd（或支持 --zstd 的 GNU tar）"
+      fi
+      ;;
+    *.tar.gz|*.tgz|*.gz)
+      tar -xzf "$bundle" -C "$dest"
+      ;;
+    *.tar)
+      tar -xf "$bundle" -C "$dest"
+      ;;
+    *)
+      die "runtime bundle 需为 .tar.zst/.tar.gz/.tar：$bundle"
+      ;;
+  esac
+  [ -d "$dest/vendor-current" ] || die "runtime bundle 缺 vendor-current/（$bundle）"
+  [ -d "$dest/plugin" ] || die "runtime bundle 缺 plugin/（$bundle）"
+  [ -d "$dest/control" ] || die "runtime bundle 缺 control/（$bundle）"
+}
+
+if [ -n "$RUNTIME_BUNDLE" ]; then
+  [ -f "$RUNTIME_BUNDLE" ] || die "runtime bundle 不存在：$RUNTIME_BUNDLE"
+  RUNTIME_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/dsh-runtime-bundle.XXXXXX")"
+  STAGES+=("$RUNTIME_ROOT")
+  extract_runtime_bundle "$RUNTIME_BUNDLE" "$RUNTIME_ROOT"
+  VENDOR_SRC="$RUNTIME_ROOT/vendor-current"
+  PLUGIN_ROOT="$RUNTIME_ROOT/plugin"
+  CONTROL_SRC="$RUNTIME_ROOT/control"
+  info "runtime bundle 源：vendor-current/plugin/control 取自 $(basename "$RUNTIME_BUNDLE")"
+fi
+
+# 版本/产物目录/缓存目录/node 下载基址依赖上面的源选择，延迟到这里计算。
+VERSION="${VERSION:-$(basename "$VENDOR_SRC" | sed 's/^vendor-//')}"
+[ "$VERSION" = "current" ] && VERSION=""
+[ -n "$VERSION" ] || die "无法确定版本：请用 VERSION 环境变量显式指定（--runtime-bundle 时 bundle 内 vendor-current 无版本名）"
+OUT_DIR="${OUT_DIR:-$REPO/dist/desktop/$VERSION}"
+CACHE_DIR="${CACHE_DIR:-$OUT_DIR/.cache}"
+NODE_DIST_BASE="https://nodejs.org/dist/$NODE_VERSION"
+
 # ---------------------------------------------------------------- 工具与源校验
-command -v sha256sum >/dev/null 2>&1 || die "缺 sha256sum"
+( command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 ) || die "缺 sha256sum/shasum（用于校验）"
 command -v tar >/dev/null 2>&1 || die "缺 tar"
-command -v python3 >/dev/null 2>&1 || die "缺 python3（下载 + 解析 npm 元数据 + 解 zip）"
+command -v "$PY" >/dev/null 2>&1 || die "缺 python3/python（下载 + 解析 npm 元数据 + 解 zip）"
 [ -f "$REPO/server/start.js" ] || die "缺 $REPO/server/start.js"
-[ -e "$VENDOR_LINK" ] || die "缺 $REPO/vendor-current"
-[ -d "$REPO/plugin" ] || die "缺 $REPO/plugin"
-[ -d "$REPO/control" ] || die "缺 $REPO/control"
+[ -d "$VENDOR_SRC" ] || die "缺 vendor-current（$VENDOR_SRC）"
+[ -d "$PLUGIN_ROOT" ] || die "缺 plugin（$PLUGIN_ROOT）"
+[ -d "$CONTROL_SRC" ] || die "缺 control（$CONTROL_SRC）"
 [ -f "$VENDOR_SRC/node_modules/@deepseek-ai/dsh/lib/bin.js" ] || die "缺 vendor dsh 入口（lib/bin.js）"
 
 mkdir -p "$OUT_DIR" "$CACHE_DIR/node" "$CACHE_DIR/addons"
@@ -162,7 +256,7 @@ mkdir -p "$OUT_DIR" "$CACHE_DIR/node" "$CACHE_DIR/addons"
 dl() { # dl <url> <abs_dest>
   local url="$1" dest="$2"
   [ -f "$dest" ] && return
-  python3 - "$url" "$dest" <<'PY'
+  "$PY" - "$url" "$dest" <<'PY'
 import sys, os, shutil, urllib.request
 url, dest = sys.argv[1], sys.argv[2]
 os.makedirs(os.path.dirname(dest) or '.', exist_ok=True)
@@ -186,7 +280,7 @@ fetch_node() {
   local expect actual
   expect="$(awk -v f="$file" '$2==f {print $1}' "$SUMS_CACHE")"
   [ -n "$expect" ] || die "SHASUMS256.txt 中找不到 $file"
-  actual="$(sha256sum "$cache" | awk '{print $1}')"
+  actual="$(sha256_file "$cache")"
   [ "$actual" = "$expect" ] || die "$file sha256 不匹配：期望 $expect 实际 $actual"
   info "  sha256 OK（$expect）"
 }
@@ -199,26 +293,26 @@ fetch_addon() {
   local tgz="$CACHE_DIR/addons/$pkg-$ADDON_VERSION.tgz"
   dl "$NPM_REGISTRY/@deepseek-ai%2F$pkg/$ADDON_VERSION" "$json"
   local tarball integrity shasum
-  tarball="$(python3 -c "import json,sys;print(json.load(open('$json'))['dist']['tarball'])" 2>/dev/null || true)"
-  integrity="$(python3 -c "import json,sys;print(json.load(open('$json'))['dist'].get('integrity',''))" 2>/dev/null || true)"
-  shasum="$(python3 -c "import json,sys;print(json.load(open('$json'))['dist'].get('shasum',''))" 2>/dev/null || true)"
+  tarball="$("$PY" -c "import json,sys;print(json.load(open('$json'))['dist']['tarball'])" 2>/dev/null || true)"
+  integrity="$("$PY" -c "import json,sys;print(json.load(open('$json'))['dist'].get('integrity',''))" 2>/dev/null || true)"
+  shasum="$("$PY" -c "import json,sys;print(json.load(open('$json'))['dist'].get('shasum',''))" 2>/dev/null || true)"
   [ -n "$tarball" ] || die "npm 元数据解析失败：@deepseek-ai/$pkg（$json）"
   if [ ! -f "$tgz" ]; then
     info "  下载 @deepseek-ai/$pkg"
     dl "$tarball" "$tgz"
-    if [ -n "$integrity" ] && command -v openssl >/dev/null 2>&1; then
+    if [ -n "$integrity" ]; then
       local b64 got
       b64="${integrity#sha512-}"
-      got="$(openssl dgst -sha512 -binary "$tgz" | openssl base64 -A)"
+      got="$("$PY" -c 'import hashlib,base64,sys; print(base64.b64encode(hashlib.sha512(open(sys.argv[1],"rb").read()).digest()).decode())' "$tgz")"
       [ "$got" = "$b64" ] || die "@deepseek-ai/$pkg integrity 不匹配"
       info "  integrity OK（sha512）"
-    elif [ -n "$shasum" ] && command -v sha1sum >/dev/null 2>&1; then
+    elif [ -n "$shasum" ]; then
       local s1
-      s1="$(sha1sum "$tgz" | awk '{print $1}')"
+      s1="$(sha1_file "$tgz")"
       [ "$s1" = "$shasum" ] || die "@deepseek-ai/$pkg shasum 不匹配"
       info "  shasum OK（sha1）"
     else
-      warn "  无法校验 @deepseek-ai/$pkg 完整性（缺 openssl/sha1sum），仍继续"
+      warn "  无法校验 @deepseek-ai/$pkg 完整性（npm 元数据无 integrity/shasum），仍继续"
     fi
   else
     info "  (缓存命中) @deepseek-ai/$pkg"
@@ -241,7 +335,7 @@ unpack_node() {
   mkdir -p "$STAGE/node"
   if [ "$os_arch" = "win-x64" ]; then
     # 用 python3 zipfile 解包（避免容器里 Android unzip 对绝对路径落错根）
-    python3 - "$CACHE_DIR/node/$file" "$STAGE/node" <<'PY'
+    "$PY" - "$CACHE_DIR/node/$file" "$STAGE/node" <<'PY'
 import sys, zipfile
 src, dst = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(src) as z:
@@ -301,6 +395,7 @@ build_stage() {
       info "  已随 vendor-current 装好：$addon_dir"
     else
       fetch_addon "$addon" "$STAGE/vendor-current/node_modules/@deepseek-ai/$addon_dir"
+      mkdir -p "$STAGE/vendor-current/deepseek-ai"
       cp -a "$STAGE/vendor-current/node_modules/@deepseek-ai/$addon_dir" \
             "$STAGE/vendor-current/deepseek-ai/$addon_dir"
       info "  已注入：$addon_dir（node_modules + deepseek-ai 两处）"
@@ -312,13 +407,13 @@ build_stage() {
   local plugin_name
   while IFS= read -r plugin_name; do
     [ -n "$plugin_name" ] || continue
-    [ -f "$REPO/plugin/$plugin_name/cordis.patch.yml" ] || continue
-    cp -a "$REPO/plugin/$plugin_name" "$STAGE/plugin/$plugin_name"
-    cp -a "$REPO/plugin/$plugin_name" "$STAGE/node_modules/@dshago/$plugin_name"
-  done < <(ls -1 "$REPO/plugin" 2>/dev/null | sort)
+    [ -f "$PLUGIN_ROOT/$plugin_name/cordis.patch.yml" ] || continue
+    cp -a "$PLUGIN_ROOT/$plugin_name" "$STAGE/plugin/$plugin_name"
+    cp -a "$PLUGIN_ROOT/$plugin_name" "$STAGE/node_modules/@dshago/$plugin_name"
+  done < <(ls -1 "$PLUGIN_ROOT" 2>/dev/null | sort)
 
   echo "==> control/（控制膜：剔除运行时可写状态与测试）"
-  cp -a "$REPO/control" "$STAGE/control"
+  cp -a "$CONTROL_SRC" "$STAGE/control"
   rm -f "$STAGE/control/profile.json" "$STAGE/control/session-tiers.json" \
         "$STAGE/control/audit.jsonl" "$STAGE/control/operator-trace.jsonl" \
         "$STAGE/control/hooks-audit.jsonl" "$STAGE/control/audit.json" \
@@ -463,8 +558,8 @@ pack_one() {
     node server vendor-current plugin node_modules control start.sh start.cmd README
 
   local size sha
-  size="$(stat -c %s "$tarball")"
-  sha="$(sha256sum "$tarball" | awk '{print $1}')"
+  size="$(file_size "$tarball")"
+  sha="$(sha256_file "$tarball")"
   printf '%-34s %s\n' "$name.tar.gz" "$sha" >> "$OUT_DIR/SHA256SUMS.txt"
   echo "  $name.tar.gz  $(human "$size")  sha256=$sha"
 

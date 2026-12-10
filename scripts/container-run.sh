@@ -5,7 +5,7 @@
 # 定位：无 root 设备上的「容器终端」方案入口。proot / bionic-node(targetSdk 28) 方案均已放弃。
 #
 # 三段式检测（优先级从高到低）：
-#   ① 有 root（tsu 或 su -c id 成功）     → 直接 exec node（现状路径，等价于 init-root.sh 的预启动）
+#   ① 有 root（su -c id 成功）           → 直接 exec node（现状路径，等价于 init-root.sh 的预启动）
 #   ② 无 root 但已在容器内（Cortex 类，自带 glibc Linux 用户态）→ 直接 exec node（容器内原生运行）
 #   ③ 都不满足（裸 Android shell、无 root）→ 打印「需要 Cortex/Termux 等容器终端」并非零退出
 #
@@ -55,11 +55,8 @@ done
 
 # ---------------------------------------------------------------- 检测函数
 
-# ① 有 root 吗？tsu 优先，其次 su。用 </dev/null 避免卡在密码提示上。
+# ① 有 root 吗？用 su 检测（Magisk/KernelSU）。用 </dev/null 避免卡在密码提示上。
 have_root() {
-	if command -v tsu >/dev/null 2>&1; then
-		tsu -c 'id' </dev/null >/dev/null 2>&1 && { ROOT_TOOL=tsu; return 0; }
-	fi
 	if command -v su >/dev/null 2>&1; then
 		su -c 'id' </dev/null >/dev/null 2>&1 && { ROOT_TOOL=su; return 0; }
 	fi
@@ -203,7 +200,7 @@ fi
 # ---------------------------------------------------------------- 启动
 mkdir -p "$DSH_HOME"
 
-# 内联进命令的 env 前缀（root 模式经 su/tsu 中转，避免其清空环境）
+# 内联进命令的 env 前缀（root 模式经 su 中转，避免其清空环境）
 ENV_PREFIX="DSH_HOME='$DSH_HOME'"
 [ -n "${DSH_VENDOR:-}" ] && ENV_PREFIX="$ENV_PREFIX DSH_VENDOR='$DSH_VENDOR'"
 

@@ -12,7 +12,8 @@ DSH 全部已发布包，以及构建脚本与文档。
 它跑起来的样子：App 内嵌一个 Chromium（或降级为系统 WebView）加载本机
 `http://127.0.0.1:8080` 上的 DSH Web 界面；终端由 DSH 自带的
 `dsh-terminal` / `dsh-client-ui-sidebar-terminal` 等官方插件提供（右侧边栏 shell 标签），
-进程以 **root** 身份运行（由 `su`/`tsu` 拉起），因此终端里也是 root。
+进程以 **root** 身份运行（由 Magisk `su` 可选拉起；无 root 时以 App uid 运行自带 bionic node）。
+即 **Android 自包含（系统 sh + 可选 Magisk su）**，不再依赖 Cortex/容器终端。
 
 **这不是官方仓库**，与 DeepSeek 官方无关。
 

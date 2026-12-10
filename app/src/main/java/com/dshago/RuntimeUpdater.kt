@@ -90,14 +90,13 @@ object RuntimeUpdater {
     const val SWITCH_JOURNAL = ".runtime.switch"
 
     /**
-     * 历史 root 可执行目录 / 容器共享目录（与 FirstRunInitializer 的常量保持一致）。
+     * 历史 root 可执行目录（与 FirstRunInitializer 的常量保持一致）。
      *
-     * 注意：应用内更新已不再往这两个目录复制 runtime —— 约 1.1GB 的 `cp -a` 实测 64.8s，
+     * 注意：应用内更新已不再往这个目录复制 runtime —— 约 1.1GB 的 `cp -a` 实测 64.8s，
      * 必然被 su 的 15s 超时打断；新版本直接从 filesDir 私有 runtime 重启（见
      * [RootNodeLauncher.restartFromRuntimeDir]）。
      */
     const val ROOT_DIR = "/data/local/tmp/dsh-ago"
-    const val SDCARD_DIR = "/sdcard/dsh-ago"
 
     /** 反代健康检查地址（server/start.js 的 8080）。 */
     const val HEALTH_URL = "http://127.0.0.1:8080/"

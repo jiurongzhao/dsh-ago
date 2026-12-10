@@ -2,6 +2,7 @@
 #
 # startup-bench.sh — 启动优化三项（ART AOT / zstd 容器格式 / node 快照）的可复现基准
 #
+# 仅开发脚本：只在开发/调优机运行，不进 runtime 包；真机通道用 tsu（开发机专用 root）。
 # 对应 docs/STARTUP-LEVERS.md。每项都可以单独跑，数字直接来自本机/真机，不写死。
 #
 # 用法：

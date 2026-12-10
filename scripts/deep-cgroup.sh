@@ -28,8 +28,8 @@
 # 全局: -g/--name NAME  组名（默认 $DSH_CGROUP_NAME 或 dsh-cgroup）
 #
 # 权限: 本环境 uid0 也可能没有 CAP_SYS_ADMIN(CapEff=0)，直接写 cgroupfs 会 EPERM。
-#       每个写操作先试直接写，失败后按 DSH_CGROUP_PRIV=auto|direct|tsu|sudo|su
-#       自动降级（auto 依次探测 direct → tsu → sudo → su，用 mkdir+rmdir 探针实测）。
+#       每个写操作先试直接写，失败后按 DSH_CGROUP_PRIV=auto|direct|sudo|su
+#       自动降级（auto 依次探测 direct → sudo → su，用 mkdir+rmdir 探针实测）。
 #
 # env 覆盖: DSH_CGROUP_PRIV, DSH_CGROUP_NAME, DSH_CGROUP_PIDS_DIR,
 #           DSH_CGROUP_MEMORY_DIR, DSH_CGROUP_CPU_DIR
@@ -73,13 +73,12 @@ find_controllers() {
 }
 
 # ---------------------------------------------------------------- 权限降级
-priv_probe_mode() { # $1=direct|tsu|sudo|su
+priv_probe_mode() { # $1=direct|sudo|su
   local mode=$1 probe snippet
   probe="${CTRL[pids]}/.dshcg-probe-$$"
   snippet="mkdir -p $(sq "$probe") && rmdir $(sq "$probe")"
   case $mode in
     direct) bash -c "$snippet" ;;
-    tsu)    command -v tsu  >/dev/null || return 1; tsu -c "$snippet" ;;
     sudo)   command -v sudo >/dev/null || return 1; sudo -n bash -c "$snippet" ;;
     su)     command -v su   >/dev/null || return 1; su -c "$snippet" ;;
     *) return 1 ;;
@@ -95,18 +94,17 @@ select_priv() {
     fi
     return
   fi
-  for m in direct tsu sudo su; do
+  for m in direct sudo su; do
     if priv_probe_mode "$m"; then PRIV_MODE=$m; break; fi
   done
   [ -n "$PRIV_MODE" ] || PRIV_MODE=none
-  [ "$PRIV_MODE" = none ] && log "warn: 无可用写权限通道（direct/tsu/sudo/su 全部失败）"
+  [ "$PRIV_MODE" = none ] && log "warn: 无可用写权限通道（direct/sudo/su 全部失败）"
 }
 
 priv_sh() {
   PRIV_OPS=$((PRIV_OPS+1))
   case $PRIV_MODE in
     direct) bash -c "$1" ;;
-    tsu)    tsu -c "$1" ;;
     sudo)   sudo -n bash -c "$1" ;;
     su)     su -c "$1" ;;
     *)      return 127 ;;
@@ -333,7 +331,7 @@ cmd_clean() {
 
 # ---------------------------------------------------------------- rlimit-only（无 root / 无 cgroup）
 # 只做一件事：对目标 pid 树逐进程 prlimit。不建组、不读写 cgroupfs、不做特权探测
-# （因此不需要 root，也不会触发 tsu/sudo/su）。降限对自己或自己的子进程（同 uid）合法。
+# （因此不需要 root，也不会触发 sudo/su）。降限对自己或自己的子进程（同 uid）合法。
 cmd_rlimit_only() {
   local pid=$1 pids p ok=0 bad=0 rc=0 f
   [ -n "$pid" ] || die "rlimit-only: 需要目标 PID（用法: deep-cgroup.sh --rlimit-only attach PID [--tree]）"

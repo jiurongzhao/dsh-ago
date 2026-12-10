@@ -2,9 +2,6 @@ package com.dshago
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
@@ -25,7 +22,7 @@ import java.net.URL
  * 流程：
  *   1. 后台线程跑 [FirstRunInitializer.run]，进度回调实时刷新本页文案；
  *   2. 轮询 http://127.0.0.1:8080/（最多 60s）→ 就绪后启动 [MainActivity]（WebView）并 finish；
- *   3. 超时 / 未就绪时显示可操作兜底：复制启动命令 / 重试 / 打开容器终端 / 按需授权入口。
+ *   3. 超时 / 未就绪时显示可操作兜底：悬浮终端 / 无障碍 / 电池优化 / 重试（按需授权入口）。
  *
  * 无 androidx：纯 android.app.Activity + 程序化布局，避免引入额外依赖与 R 资源。
  */
@@ -129,8 +126,6 @@ class InitActivity : Activity() {
         }
         fallbackLayout = fallback
 
-        fallback.addView(makeButton("复制启动命令") { copyBootstrapCommand() })
-        fallback.addView(makeButton("打开容器终端") { openContainerTerminal() })
         // 按需授权入口（**只有点这些按钮才会申请/弹框**；启动与后台永远 0 请求）
         // 注：本页**没有任何 root 相关入口/文案**——默认完全按无 root，App 不主动提、不引导、不检查。
         fallback.addView(makeButton("开启悬浮终端") { enableFloatingTerminal() })
@@ -213,32 +208,6 @@ class InitActivity : Activity() {
             Log.w(FirstRunInitializer.TAG, "跳转 MainActivity 失败：${it.message}")
         }
         finish()
-    }
-
-    /** 复制启动命令到剪贴板。 */
-    private fun copyBootstrapCommand() {
-        runCatching {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("dsh-ago bootstrap", FirstRunInitializer.BOOTSTRAP_CMD))
-            toast("已复制启动命令")
-        }.onFailure {
-            toast("复制失败：${it.message}")
-        }
-    }
-
-    /** 打开容器终端（Cortex）；失败提示手动打开。 */
-    private fun openContainerTerminal() {
-        val intent = packageManager.getLaunchIntentForPackage(FirstRunInitializer.CONTAINER_PKG)
-        if (intent != null) {
-            runCatching {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(intent)
-            }.onFailure {
-                toast("打开终端失败：${it.message}")
-            }
-        } else {
-            toast("未安装 ${FirstRunInitializer.CONTAINER_PKG}，请手动打开容器终端并粘贴命令")
-        }
     }
 
     /** 重试初始化（重新跑一遍流程）。 */

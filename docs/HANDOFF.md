@@ -179,9 +179,9 @@ L3 LD_PRELOAD      → 路径/地址级（PoC，未产品化）
 | 项 | 值 |
 |---|---|
 | 设备 | 云手机 SM-S711U1 / Android 10 / API 29 / arm64；显示 720×1280（screencap 输出 1080×1920，1.5×） |
-| 运行时 | Cortex Terminal 容器（Ubuntu GLIBC 2.43）；容器与 device 同内核/同 CPU/同存储 |
-| root | 真 Android root 用 `tsu`；容器 `su` 只是容器 root |
-| **Magisk 放行 App** | `tsu -c 'magisk --sqlite "INSERT OR REPLACE INTO policies (uid,policy,until,logging,notification) VALUES (10102,2,0,1,1)"'`；不放行时 App 的 `su` 静默失败 |
+| 运行时 | **Android 自包含**：系统 sh + 可选 Magisk `su`；bionic node 从 filesDir/runtime 直接 exec（详见 docs/SELF-CONTAINED.md） |
+| root | Magisk `su`（可选）；无 root 时 bionic node 以 App uid 运行 |
+| **Magisk 放行 App** | `su -c 'magisk --sqlite "INSERT OR REPLACE INTO policies (uid,policy,until,logging,notification) VALUES (10102,2,0,1,1)"'`；不放行时 App 的 `su` 静默失败 |
 | **输入注入** | **不可用**：`input tap/swipe/keyevent` 退出码 0 但界面不变（对照 Settings 截图 md5 相同）→ 自动化只能用 intent |
 | **curl** | `/system/bin/curl`（Android bionic 7.64.1）：`-o` 写容器路径（/tmp、/home）**rc=23**；写 `/data/local/tmp` 正常。脚本一律用 `>` 重定向 |
 | 网络 | `raw.githubusercontent.com` 不可达；GitHub release 直连超时；可用镜像 `ghfast.top` ≈0.85–1.4 MB/s（`gh-proxy.com` 仅 ~90 KB/s） |

@@ -1,0 +1,192 @@
+name: Desktop
+
+# 全平台桌面包构建矩阵（linux-x64/linux-arm64/darwin-x64/darwin-arm64/win-x64）。
+#
+# 可复用（workflow_call，供 release.yml 的 desktop job 调用）+ 手动（workflow_dispatch，本地验证用）。
+# 每个矩阵腿：下载 runtime.tar.zst（release asset）→ scripts/pack-desktop.sh --runtime-bundle 抽取
+# vendor-current/plugin/control 并构建对应平台包 → 原生启动冒烟（同构平台）→ 上传 artifact。
+#
+# 注意：本仓库 vendor/ 不入库（.gitignore 排除）。桌面构建用 runtime.tar.zst 作为 vendor 来源；
+# node 运行时仍从 nodejs.org 官方发行包下载并校验 sha256。
+
+on:
+  workflow_dispatch:
+    inputs:
+      runtime_tag:
+        description: '下载 runtime.tar.zst 的 tag（release asset）'
+        required: true
+        default: 'v0.1.6'
+      version:
+        description: '包版本（默认取 runtime_tag 去掉 v 前缀）'
+        required: false
+        default: ''
+  workflow_call:
+    inputs:
+      runtime_tag:
+        description: '下载 runtime.tar.zst 的 tag（release asset）'
+        type: string
+        default: 'v0.1.6'
+      version:
+        description: '包版本（默认取 runtime_tag 去掉 v 前缀）'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x64
+            smoke: true
+          - os: ubuntu-latest
+            platform: linux-arm64
+            smoke: false   # ubuntu-latest 是 x64，arm64 交叉产出、无法原生冒烟
+          - os: macos-15-intel
+            platform: darwin-x64
+            smoke: true
+          - os: macos-14
+            platform: darwin-arm64
+            smoke: true
+          - os: windows-latest
+            platform: win-x64
+            smoke: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install zstd
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v zstd >/dev/null 2>&1; then
+            echo "zstd 已存在：$(zstd --version 2>&1 | head -1)"
+            exit 0
+          fi
+          case "$RUNNER_OS" in
+            Linux)   sudo apt-get update && sudo apt-get install -y zstd ;;
+            macOS)   brew install zstd ;;
+            Windows) choco install zstandard -y --no-progress ;;
+          esac
+          zstd --version
+
+      - name: Download runtime.tar.zst
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.runtime_tag }}"
+          URL="https://github.com/jiurongzhao/dsh-ago/releases/download/${TAG}/runtime.tar.zst"
+          echo "runtime_tag=$TAG"
+          echo "url=$URL"
+          mkdir -p "$RUNNER_TEMP"
+          curl -sSL --retry 3 -o "$RUNNER_TEMP/runtime.tar.zst" "$URL"
+          ls -la "$RUNNER_TEMP/runtime.tar.zst"
+          sha256sum "$RUNNER_TEMP/runtime.tar.zst" 2>/dev/null || shasum -a 256 "$RUNNER_TEMP/runtime.tar.zst"
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          TAG="${{ inputs.runtime_tag }}"
+          VER="${{ inputs.version }}"
+          [ -n "$VER" ] || VER="${TAG#v}"
+          VER="${VER#v}"
+          echo "VERSION=$VER" >> "$GITHUB_ENV"
+          echo "resolved version=$VER"
+
+      - name: Build desktop package (${{ matrix.platform }})
+        shell: bash
+        env:
+          OUT_DIR: ${{ runner.temp }}/dist
+          CACHE_DIR: ${{ runner.temp }}/cache
+        run: |
+          set -euo pipefail
+          export VERSION="${VERSION:?}"
+          bash scripts/pack-desktop.sh \
+            --only "${{ matrix.platform }}" \
+            --runtime-bundle "$RUNNER_TEMP/runtime.tar.zst" \
+            --no-verify
+          echo "PKG=dsh-ago-${{ matrix.platform }}" >> "$GITHUB_ENV"
+          echo "--- 产物 ---"
+          ls -la "$RUNNER_TEMP/dist"
+          cat "$RUNNER_TEMP/dist/SHA256SUMS.txt"
+
+      - name: Smoke test (native launch, Linux/macOS)
+        if: matrix.smoke && runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SMOKE_DIR="$RUNNER_TEMP/smoke"
+          rm -rf "$SMOKE_DIR"; mkdir -p "$SMOKE_DIR"
+          tar -xzf "$RUNNER_TEMP/dist/${PKG}.tar.gz" -C "$SMOKE_DIR"
+          PORT=18081; PROXY=18080
+          ( cd "$SMOKE_DIR"
+            ./start.sh --port "$PORT" --proxy-port "$PROXY" --no-browser > smoke.log 2>&1 &
+            echo $! > smoke.pid )
+          PID="$(cat "$SMOKE_DIR/smoke.pid" 2>/dev/null || true)"
+          ok=0
+          for i in $(seq 1 90); do
+            code="$(curl -fsS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PROXY/__dshago/tier" 2>/dev/null || echo 000)"
+            [ "$code" = "200" ] && { ok=1; break; }
+            [ -n "$PID" ] && ! kill -0 "$PID" 2>/dev/null && break
+            sleep 1
+          done
+          echo "GET /__dshago/tier -> $(curl -fsS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PROXY/__dshago/tier" 2>/dev/null || echo ERR)"
+          [ -n "$PID" ] && kill "$PID" 2>/dev/null || true
+          sleep 2
+          pkill -9 -f "server/start\.js --port $PORT --proxy-port $PROXY" 2>/dev/null || true
+          if [ "$ok" != "1" ]; then
+            echo "---- smoke.log ----"; tail -80 "$SMOKE_DIR/smoke.log" || true
+            echo "SMOKE FAILED (${{ matrix.platform }})"; exit 1
+          fi
+          echo "SMOKE OK (${{ matrix.platform }})"
+
+      - name: Smoke test (native launch, Windows)
+        if: matrix.smoke && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $smoke = Join-Path $env:RUNNER_TEMP "smoke"
+          New-Item -ItemType Directory -Force -Path $smoke | Out-Null
+          tar -xzf (Join-Path $env:RUNNER_TEMP "dist\$env:PKG.tar.gz") -C $smoke
+          $port = 18081; $proxy = 18080
+          $proc = Start-Process -FilePath "cmd.exe" `
+            -ArgumentList "/c start.cmd --port $port --proxy-port $proxy --no-browser" `
+            -WorkingDirectory $smoke -PassThru -WindowStyle Hidden `
+            -RedirectStandardOutput (Join-Path $smoke "smoke.log") `
+            -RedirectStandardError (Join-Path $smoke "smoke.err")
+          $ok = $false
+          for ($i = 0; $i -lt 90; $i++) {
+            try {
+              $r = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$proxy/__dshago/tier" -TimeoutSec 2
+              if ($r.StatusCode -eq 200) { $ok = $true; break }
+            } catch {}
+            Start-Sleep -Seconds 1
+          }
+          if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+          Get-CimInstance Win32_Process |
+            Where-Object { $_.CommandLine -match "server\\start\.js --port $port --proxy-port $proxy" } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+          if (-not $ok) {
+            Write-Output "---- smoke.log ----"; if (Test-Path "$smoke\smoke.log") { Get-Content "$smoke\smoke.log" -Tail 80 }
+            Write-Output "---- smoke.err ----"; if (Test-Path "$smoke\smoke.err") { Get-Content "$smoke\smoke.err" -Tail 80 }
+            Write-Error "SMOKE FAILED (win-x64)"; exit 1
+          }
+          Write-Output "SMOKE OK (win-x64)"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-ago-${{ matrix.platform }}
+          path: ${{ runner.temp }}/dist/dsh-ago-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7

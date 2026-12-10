@@ -8,7 +8,7 @@
 // dsh 子进程/反代/PTY、不占端口），再用假环境驱动真实的 checkUpdates()：
 //   - 假 registry：本地 http server 返回固定 registry 文档（另有一个「只连不答」的假 server）
 //   - 假 vendor  ：临时目录 + package.json（含 version / engines.node）
-//   - 假 tsu     ：临时 bin 目录里放一个可执行 `tsu`，打印固定的 dumpsys webviewupdate
+//   - 假 su     ：临时 bin 目录里放一个可执行 `su`，打印固定的 dumpsys webviewupdate
 //   - 假 manifest：临时 kernel/manifest.json（用 DSH_KERNEL_MANIFEST 指过去）
 // 这样跑的是生产代码本身，只有「外部世界」是假的。
 import { spawn } from 'node:child_process';
@@ -71,10 +71,10 @@ const DUMP_TEXT_CROMITE = DUMP_TEXT
   .replace('    com.google.android.webview is NOT installed.',
     '    Valid package org.cromite.cromite (versionName: 153.0.8010.37, versionCode: 8010037, targetSdkVersion: 34) is  installed/enabled for all users');
 
-/** 假 tsu：放在临时 bin 目录里，靠 PATH 前置生效。exit!=0 用来模拟「本机没有 root/读不到」。 */
-function makeFakeTsu({ output = DUMP_TEXT, exit = 0 } = {}) {
+/** 假 su：放在临时 bin 目录里，靠 PATH 前置生效。exit!=0 用来模拟「本机没有 root/读不到」。 */
+function makeFakeSu({ output = DUMP_TEXT, exit = 0 } = {}) {
   const dir = fs.mkdtempSync(path.join(TMP, 'bin-'));
-  const file = path.join(dir, 'tsu');
+  const file = path.join(dir, 'su');
   fs.writeFileSync(file, `#!/bin/sh\ncat <<'DUMP_EOF'\n${output}\nDUMP_EOF\nexit ${exit}\n`);
   fs.chmodSync(file, 0o755);
   return dir;
@@ -110,7 +110,7 @@ function startRegistry(handler) {
 }
 
 /** 跑一次真实的 start.js（自检模式），返回退出码 / 耗时 / 输出。 */
-function runCheck({ vendor, registry, state, tsu, manifest, extraEnv = {} }) {
+function runCheck({ vendor, registry, state, su, manifest, extraEnv = {} }) {
   const env = {
     ...process.env,
     DSH_UPDATE_CHECK_ONLY: '1',
@@ -118,7 +118,7 @@ function runCheck({ vendor, registry, state, tsu, manifest, extraEnv = {} }) {
     DSH_VENDOR: vendor,
     DSH_REGISTRY: registry,
     DSH_KERNEL_MANIFEST: manifest,
-    PATH: `${tsu}:${process.env.PATH}`,
+    PATH: `${su}:${process.env.PATH}`,
     ...extraEnv,
   };
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
@@ -152,7 +152,7 @@ await scenario('场景 1 全部正常', async () => {
       vendor: makeVendor(),
       registry: registry.url,
       state,
-      tsu: makeFakeTsu(),
+      su: makeFakeSu(),
       manifest: makeManifest(),
     });
     check('正常：退出码 0', run.code === 0, `code=${run.code} signal=${run.signal}`);
@@ -187,7 +187,7 @@ await scenario('场景 2 registry 超时', async () => {
       vendor: makeVendor(),
       registry: registry.url,
       state,
-      tsu: makeFakeTsu(),
+      su: makeFakeSu(),
       manifest: makeManifest(),
     });
     check('超时：退出码 0（降级不抛错）', run.code === 0, `code=${run.code} signal=${run.signal}`);
@@ -216,7 +216,7 @@ await scenario('场景 3 vendor 缺失', async () => {
       vendor: makeVendor({ withPackage: false }),
       registry: registry.url,
       state,
-      tsu: makeFakeTsu(),
+      su: makeFakeSu(),
       manifest: makeManifest(),
     });
     check('vendor 缺失：退出码 0', run.code === 0, `code=${run.code} signal=${run.signal}`);
@@ -234,7 +234,7 @@ await scenario('场景 3 vendor 缺失', async () => {
 
 // ---------------------------- 场景 4（附加）：manifest 包名已装 → 读该包
 // ---------------------------- 场景 5（附加）：engines 不满足 → node.needsUpdate=true
-// ---------------------------- 场景 6（附加）：tsu 失败 → kernel.installed=null
+// ---------------------------- 场景 6（附加）：su 失败 → kernel.installed=null
 // ---------------------------- 场景 7（附加）：DSH_UPDATE_CHECK=off → 不写文件
 
 await scenario('场景 4 manifest 包名已装', async () => {
@@ -245,7 +245,7 @@ await scenario('场景 4 manifest 包名已装', async () => {
       vendor: makeVendor(),
       registry: registry.url,
       state,
-      tsu: makeFakeTsu({ output: DUMP_TEXT_CROMITE }),
+      su: makeFakeSu({ output: DUMP_TEXT_CROMITE }),
       manifest: makeManifest(),
     });
     const doc = readState(file);
@@ -264,7 +264,7 @@ await scenario('场景 5 engines 不满足', async () => {
       vendor: makeVendor({ engines: '>=99.0.0' }),
       registry: registry.url,
       state,
-      tsu: makeFakeTsu(),
+      su: makeFakeSu(),
       manifest: makeManifest(),
     });
     const doc = readState(file);
@@ -274,7 +274,7 @@ await scenario('场景 5 engines 不满足', async () => {
   } finally { await registry.close(); }
 });
 
-await scenario('场景 6 tsu 失败', async () => {
+await scenario('场景 6 su 失败', async () => {
   const { dir: state, file } = freshState();
   const registry = await startRegistry(ANSWER);
   try {
@@ -282,14 +282,14 @@ await scenario('场景 6 tsu 失败', async () => {
       vendor: makeVendor(),
       registry: registry.url,
       state,
-      tsu: makeFakeTsu({ exit: 1 }),
+      su: makeFakeSu({ exit: 1 }),
       manifest: makeManifest(),
     });
     const doc = readState(file);
-    check('tsu 失败：退出码 0', run.code === 0, `code=${run.code} signal=${run.signal}`);
-    check('tsu 失败：kernel.installed=null', doc?.kernel?.installed === null, String(doc?.kernel?.installed));
-    check('tsu 失败：kernel.latest 仍可读', doc?.kernel?.latest === '153.0.8010.37', String(doc?.kernel?.latest));
-    check('tsu 失败：kernel.needsUpdate=false', doc?.kernel?.needsUpdate === false, String(doc?.kernel?.needsUpdate));
+    check('su 失败：退出码 0', run.code === 0, `code=${run.code} signal=${run.signal}`);
+    check('su 失败：kernel.installed=null', doc?.kernel?.installed === null, String(doc?.kernel?.installed));
+    check('su 失败：kernel.latest 仍可读', doc?.kernel?.latest === '153.0.8010.37', String(doc?.kernel?.latest));
+    check('su 失败：kernel.needsUpdate=false', doc?.kernel?.needsUpdate === false, String(doc?.kernel?.needsUpdate));
   } finally { await registry.close(); }
 });
 
@@ -301,7 +301,7 @@ await scenario('场景 7 DSH_UPDATE_CHECK=off', async () => {
       vendor: makeVendor(),
       registry: registry.url,
       state,
-      tsu: makeFakeTsu(),
+      su: makeFakeSu(),
       manifest: makeManifest(),
       extraEnv: { DSH_UPDATE_CHECK: 'off' },
     });

@@ -1,0 +1,115 @@
+name: Release
+
+# tag v* 触发：test → android（复用 build-apk）→ desktop（复用 desktop.yml）→ publish。
+# publish 下载全部 artifacts，生成 INSTALL.txt + SHA256SUMS.txt，创建/更新 GitHub Release 并上传
+# APK + 5 个桌面包 + INSTALL/SHA。GITHUB_TOKEN 需要 contents:write（下方 permissions 已给）。
+#
+# runtime.tar.zst 来源：由 scripts/pack-runtime.sh --zstd 单独构建并上传到对应 tag（release asset）。
+# android/desktop 都从「当前 tag」下载 runtime 资产（github.ref_name），发版前先上传 runtime.tar.zst。
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  android:
+    needs: test
+    uses: ./.github/workflows/build-apk.yml
+    with:
+      runtime_tag: ${{ github.ref_name }}
+    secrets: inherit
+
+  desktop:
+    needs: test
+    uses: ./.github/workflows/desktop.yml
+    with:
+      runtime_tag: ${{ github.ref_name }}
+      version: ${{ github.ref_name }}
+    secrets: inherit
+
+  publish:
+    needs: [android, desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts (APK + 5 desktop packages)
+        uses: actions/download-artifact@v4
+        with:
+          path: assets
+          pattern: '*'
+          merge-multiple: true
+
+      - name: Generate INSTALL.txt + SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          cd assets
+          echo "=== artifacts ==="
+          ls -la
+          # 必须凑齐 APK + 5 个桌面包
+          [ -f com.dshago.apk ] || { echo "缺 com.dshago.apk"; exit 1; }
+          for p in linux-x64 linux-arm64 darwin-x64 darwin-arm64 win-x64; do
+            [ -f "dsh-ago-$p.tar.gz" ] || { echo "缺 dsh-ago-$p.tar.gz"; exit 1; }
+          done
+
+          # SHA256SUMS.txt：APK + 5 桌面包
+          sha256sum com.dshago.apk dsh-ago-*.tar.gz > SHA256SUMS.txt
+
+          # INSTALL.txt：安装说明，嵌入各资产 sha256
+          apk_sha="$(awk '$2=="com.dshago.apk"{print $1}' SHA256SUMS.txt)"
+          {
+            echo "dsh-ago ${TAG} 安装说明（GitHub 完整资产）"
+            echo "=========================================="
+            echo
+            echo "A. Android APK（com.dshago.apk）"
+            echo "   1. 校验：sha256sum com.dshago.apk"
+            echo "      预期 ${apk_sha}"
+            echo "   2. 安装：adb install -r com.dshago.apk"
+            echo
+            echo "B. 桌面包（dsh-ago-<os>-<arch>.tar.gz，5 平台）"
+            echo "   linux-x64 / linux-arm64 / darwin-x64 / darwin-arm64 / win-x64"
+            echo "   1. 解包：tar -xzf dsh-ago-<os>-<arch>.tar.gz -C <目标目录>"
+            echo "   2. 校验：sha256sum dsh-ago-<os>-<arch>.tar.gz（见 SHA256SUMS.txt）"
+            echo "   3. 启动："
+            echo "      Linux/macOS：cd <解包目录> && ./start.sh --port 18081 --proxy-port 18080"
+            echo "      Windows：    start.cmd --port 18081 --proxy-port 18080"
+            echo "      桌面端深控（seccomp/cgroup/ptrace/FUSE）按 platform guard 静默降级，不影响启动。"
+            echo "   4. 各平台 sha256："
+            awk '{print "      " $1 "  " $2}' SHA256SUMS.txt
+            echo
+            echo "C. 校验全部：cd <下载目录> && sha256sum -c SHA256SUMS.txt"
+          } > INSTALL.txt
+
+          echo "=== SHA256SUMS.txt ==="
+          cat SHA256SUMS.txt
+          echo "=== INSTALL.txt ==="
+          cat INSTALL.txt
+
+      - name: Publish GitHub Release (APK + 5 packages + INSTALL/SHA)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          cd assets
+          FILES=(com.dshago.apk dsh-ago-linux-x64.tar.gz dsh-ago-linux-arm64.tar.gz \
+                 dsh-ago-darwin-x64.tar.gz dsh-ago-darwin-arm64.tar.gz dsh-ago-win-x64.tar.gz \
+                 INSTALL.txt SHA256SUMS.txt)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release 已存在，上传资产（--clobber）"
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            echo "创建 release 并上传资产"
+            gh release create "$TAG" "${FILES[@]}" --title "$TAG" --generate-notes
+          fi
+          echo "=== release 资产 ==="
+          gh release view "$TAG"

@@ -2,7 +2,8 @@
 
 > **2026-12-09 注**：本文写于首启流程刚落地时；其中「未验证」的项，现已被 `HANDOFF.md`、
 > `KERNEL-UPDATE.md`（§5）、`STARTUP-LEVERS.md`（§9.6）、`RUNTIME-UPDATE.md`（真机记录）的实测取代。
-> 当前实现已改为「私有 runtime 直接 exec node（App uid）」，本文提到的 /data/local/tmp 同步与 root 启动已停用。
+> 当前实现已改为 **Android 自包含（系统 sh + 可选 Magisk su）**：私有 runtime 直接 exec bionic node
+> （App uid），本文提到的 /data/local/tmp 同步、root 启动与容器终端兜底均已停用。
 
 本文档描述 `com.dshago` APK 从「首次点开图标」到「WebView 就绪」的完整流程、每一步的失败降级、
 无 root 场景用户需要做什么，以及真实体积代价与未验证项。
@@ -33,7 +34,6 @@ FirstRunInitializer.run
         ▼                                             │
    ③ 同步到共享位置：                                   │
       - /data/local/tmp/dsh-ago  （root，可 exec）      │
-      - /sdcard/dsh-ago          （容器可读；失败跳过）   │
         │                                             │
         ▼                                             │
    ④ 启动服务（RootNodeLauncher.launch）：                │
@@ -49,7 +49,7 @@ FirstRunInitializer.run
         │
         ├─ 2xx/3xx ──► startActivity(MainActivity) ──► WebView（ActivityView/系统 WebView）
         │
-        └─ 超时 ──► 显示兜底按钮：复制启动命令 / 打开容器终端 / 重试
+        └─ 超时 ──► 显示兜底按钮：悬浮终端 / 无障碍 / 电池优化 / 重试
 ```
 
 `InitActivity` 是**唯一 launcher**（`exported=true`，带 MAIN/LAUNCHER intent-filter）：纯进度页，
@@ -70,7 +70,6 @@ FirstRunInitializer.run
 | ② 解压 | assets 无 runtime.tar.gz 也无 runtime/（未打包 runtime） | 跳过解压，走「检测已就位 / 兜底」 | 否 |
 | ② 解压 | tar.gz 解压写盘失败（空间不足/权限） | 记录日志，继续尝试同步 | 否 |
 | ③ 同步 root | `cp -a` 失败（无 root / 空间不足） | 记录日志，跳过，等待用户侧就位 | 否 |
-| ③ 同步 sdcard | 无存储权限 / FAT 不支持 | 记录日志，跳过（sdcard 只是中转） | 否 |
 | ④ 启动 | 无 root（`su -c id` 失败） | 返回 false，UI 显示兜底按钮 | 否（进兜底） |
 | ④ 启动 | 有 root 但 node/start.js 未就位 | 返回 false，UI 显示兜底按钮 | 否（进兜底） |
 | ④ 启动 | `nohup node` 下发成功但 node 是 glibc 二进制、su 是 bionic | node 起不来，轮询 8080 超时 → 兜底 | 否（进兜底） |
@@ -83,24 +82,16 @@ FirstRunInitializer.run
 
 ---
 
-## 三、无 root 时用户需要做什么
+## 三、无 root 也能自包含运行
 
-无 root 设备上，APK 无法直接 exec glibc node（Android 原生 shell 是 bionic）。
-运行路径是「容器终端」（Cortex 等自带 glibc Linux 用户态的终端），APK 只做 WebView + 初始化：
+App 是 **Android 自包含（系统 sh + 可选 Magisk su）**，不再依赖 Cortex/容器终端的 glibc node：
 
-1. 打开 APK，InitActivity 初始化到「启动服务」一步会检测不到 root，进入兜底界面。
-2. 点 **「复制启动命令」**：把下面命令写入剪贴板：
-   ```bash
-   bash /sdcard/dsh-ago/container-bootstrap.sh
-   ```
-3. 点 **「打开容器终端」**（拉起 `org.cortex.terminal`；未安装则手动打开任意容器终端），粘贴执行。
-4. 容器内脚本会就位 runtime 并后台启动 `server/start.js`（监听 127.0.0.1:8080）。
-   容器与本机共享网络命名空间，APK 的 WebView 可直接访问 127.0.0.1:8080。
-5. 回到 APK 点 **「重试」**：轮询 8080 就绪后自动进入 WebView。
-
-> 剪贴板命令里的 `/sdcard/dsh-ago/container-bootstrap.sh` 由 `pack-runtime.sh` 打入
-> `assets/runtime/container-bootstrap.sh`，首次初始化时同步到 `/sdcard/dsh-ago/`。
-> 若无内置 runtime，此文件不会存在，需由用户自行准备（见 docs/CONTAINER.md）。
+- 内置 runtime 的 node 是 **bionic**（Termux node + `$ORIGIN` 重定位，`/system/bin/linker64`），
+  可直接从 `filesDir/runtime/bin/node` 以 App uid exec（targetSdk 28 豁免 exec-from-data 限制）。
+- 无 root 设备无需任何手动命令：`RootNodeLauncher.launch()` 用 ProcessBuilder 直接 exec，
+  轮询 `127.0.0.1:8080` 就绪后自动进入 WebView。
+- 有 root（Magisk/KernelSU `su`）时可选走 `su + nohup bin/node` 的 root 路径。
+- 详见 [SELF-CONTAINED.md](SELF-CONTAINED.md) 真机验证记录。
 
 ---
 
@@ -207,13 +198,10 @@ I dshago : [init] 就绪，进入 WebView
 本仓库在无 Gradle、无 androidx 的手工构建链（`scripts/manual-build.sh`）下产出 APK。
 以下是**已知未验证 / 待验证**项，以构建日志与实测为准：
 
-1. **「装完即用」的最后一公里（APK 自动把服务拉起来）在本机不可达**：实测 `su -c id`
-   从 App 进程返回失败（APK 无 root），且 runtime 里的 node 是 **glibc** 二进制，只能在
-   Cortex 等 glibc 容器里跑，Android 原生 shell 是 bionic 无法 exec。因此本机实测走到
-   「解压完成 → 兜底交互」即停；真正的自动启动需要 (a) Android 侧有 root（Magisk/KernelSU
-   的 `su`）**且** (b) 提供 bionic/静态 node，或 (c) 走容器路径由用户/容器拉起 node。
-2. **无 root 容器兜底路径未真机点按验证**：`org.cortex.terminal` 的 launcher Intent、
-   剪贴板命令是否能在目标云手机上真正拉起终端并跑通 `container-bootstrap.sh`，未实测。
+1. ~~「装完即用」的最后一公里在本机不可达~~ **已解决**：见 [SELF-CONTAINED.md](SELF-CONTAINED.md)，
+   bionic node 已从 `filesDir/runtime` 直接 exec，真·首启「解压 → 启动 → 8080 303 → WebView」全链路已实测通过。
+2. ~~无 root 容器兜底路径未真机点按验证~~ **已废弃**：容器终端（Cortex）路径已移除，
+   App 不再引导/引用 `container-bootstrap.sh` 与 `/sdcard/dsh-ago`。
 3. **WebView/ActivityView 就绪后的实际渲染**：本机 shell 阶段未含 Chromium APK，
    进入 MainActivity 后走系统 WebView 降级；Chromium 内嵌渲染未在真机确认。
 4. **Kotlin 未经 Gradle 编译**：仅经手工链 `kotlinc` 编译通过（本机 Gradle 被 Cortex 钩子
@@ -231,7 +219,7 @@ I dshago : [init] 就绪，进入 WebView
 - `app/src/main/AndroidManifest.xml` — InitActivity 为唯一 launcher，MainActivity 为内部入口
 - `scripts/pack-runtime.sh` — 把 runtime 打成单个 assets/runtime.tar.gz（默认；`--loose` 保留旧松散行为）
 - `scripts/manual-build.sh` — 手工构建 APK
-- `docs/CONTAINER.md`、`docs/PERMISSIONS.md` — 容器与权限背景
+- `docs/SELF-CONTAINED.md`、`docs/PERMISSIONS.md` — 自包含与权限背景（`docs/CONTAINER.md` 为已废弃容器路径留档）
 
 > 已删除（2026-12-09）：`OnboardingActivity.kt`、`LoginActivity.kt`、`assets/login/index.html`、
 > `res/layout/activity_onboarding.xml`、`res/values/colors.xml` 及其登录专属 strings。

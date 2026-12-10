@@ -14,12 +14,10 @@ import java.net.URL
  *   ① 解压内置 runtime（优先单文件 `assets/runtime.tar.zst`（原生 zstd 解码，见
  *      [ZstdNative]/[ZstdInputStreamNative]），其次 `assets/runtime.tar.gz`；回退旧的
  *      多文件 assets/runtime/，用 [AssetExtractor]）到 App 私有目录（幂等）
- *   ② 复制/同步到可执行共享位置 /data/local/tmp/dsh-ago（root 模式）
- *      以及 /sdcard/dsh-ago（容器可读，失败则跳过）
- *   ③ 有 root 时用 su 后台启动 node 服务（/data/local/tmp/dsh-ago/bin/node）
- *   ④ 无 root 时用 ProcessBuilder 直接从 filesDir/runtime/bin/node exec（app uid；
- *      targetSdk ≤ 28 豁免 exec-from-data 限制，bionic node 自包含，见 [RootNodeLauncher]）
- *   ⑤ 写 filesDir/.initialized 标记文件（含版本号，升级 APK 时重跑）
+ *   ② 启动服务（见 [RootNodeLauncher.launch]）：root 用 su 后台启动 node；无 root 用
+ *      ProcessBuilder 直接从 filesDir/runtime/bin/node exec（app uid；targetSdk ≤ 28
+ *      豁免 exec-from-data 限制，bionic node 自包含 —— Android 自包含（系统 sh + 可选 Magisk su））
+ *   ③ 写 filesDir/.initialized 标记文件（含版本号，升级 APK 时重跑）
  *
  * 全程通过 `(step, progress)` 回调进度给 UI；每步结果同时写 logcat（tag = dshago）。
  *
@@ -34,20 +32,8 @@ object FirstRunInitializer {
     /** filesDir 下的初始化标记文件名（内容 = versionName）。 */
     const val MARKER_NAME = ".initialized"
 
-    /** 可执行运行目录（root 模式，node 必须从这里 exec）。 */
-    const val ROOT_DIR = "/data/local/tmp/dsh-ago"
-
-    /** 容器可读的共享目录（无 root / 容器终端路径）。 */
-    const val SDCARD_DIR = "/sdcard/dsh-ago"
-
-    /** 容器终端包名（Cortex）。 */
-    const val CONTAINER_PKG = "org.cortex.terminal"
-
     /** 反向代理地址（server/start.js 的 8080）。 */
     const val PROXY_URL = "http://127.0.0.1:8080/"
-
-    /** 无 root 兜底：复制到剪贴板的启动命令。 */
-    const val BOOTSTRAP_CMD = "bash /sdcard/dsh-ago/container-bootstrap.sh"
 
     /** 等待服务就绪的上限。 */
     const val MAX_READY_MS = 60_000L
@@ -191,12 +177,9 @@ object FirstRunInitializer {
 
         // ② 同步到共享位置：**已停用**。
         // 2026-12-09 起 node 直接从 App 私有 runtime 以 App uid exec（见 RootNodeLauncher.startFrom），
-        // 私有目录本身就是可执行目录；再 `cp -a` 约 1.1GB 到 /data/local/tmp 实测 64.8s、
-        // 写 /sdcard 再一份，既慢又会和私有实例抢 7070（首启 e2e 实测）。
-        // 如确实需要容器可读的共享副本，改走 scripts/init-root.sh（显式操作）。
-        log("跳过 /data/local/tmp 与 /sdcard 同步（私有 runtime 直接执行）")
-        val stagedToRoot = false
-        val stagedToSdcard = false
+        // 私有目录本身就是可执行目录；再 `cp -a` 约 1.1GB 到 /data/local/tmp 实测 64.8s，
+        // 既慢又会和私有实例抢 7070（首启 e2e 实测）。
+        log("跳过 /data/local/tmp 同步（私有 runtime 直接执行）")
 
         // ③ 启动服务（root 用 su 后台启动；无 root 用 ProcessBuilder 从 filesDir exec）
         onProgress("正在启动服务…", 70)
@@ -210,7 +193,6 @@ object FirstRunInitializer {
         return when {
             started -> "started"
             embedded -> "embedded-staged"
-            stagedToRoot || stagedToSdcard -> "runtime-detected"
             else -> "no-runtime"
         }
     }
@@ -244,62 +226,6 @@ object FirstRunInitializer {
             log("解压完成 ${ms}ms（$format，$entries 条目）")
         }.onFailure {
             log("$format 解压失败（${SystemClock.elapsedRealtime() - t0}ms）：${it.message}")
-        }
-    }
-
-    /**
-     * runtime 顶层条目（与 scripts/pack-runtime.sh 的产物一致）。
-     * 不包含顶层 node_modules：server 依赖放在 server/node_modules，vendor 依赖放在
-     * vendor-current/node_modules，start.js 会自动按目录向上解析。
-     */
-    private val RUNTIME_ENTRIES = arrayOf("bin", "lib", "etc", "server", "vendor-current", "container-bootstrap.sh", "scripts")
-
-    /** 把 runtime 同步到 /data/local/tmp/dsh-ago（root 模式可执行目录）。 */
-    private fun syncToRoot(ctx: Context, embedded: Boolean): Boolean {
-        // 若 root 目录已就位（有 start.js），直接复用，避免重复搬运 1GB+。
-        if (RootBootstrap.suOut("test -f $ROOT_DIR/server/start.js && echo ok").isNotBlank()) {
-            log("$ROOT_DIR 已就位（server/start.js 存在），跳过 root 同步")
-            return true
-        }
-        val src = if (embedded) File(ctx.filesDir, "runtime").absolutePath else null
-        if (src == null) {
-            log("无内置 runtime，跳过 root 同步（等待用户侧就位）")
-            return false
-        }
-        return try {
-            RootBootstrap.su("mkdir -p $ROOT_DIR")
-            var ok = true
-            for (entry in RUNTIME_ENTRIES) {
-                // 逐条复制，任一条不存在不阻断整体（例如未带 node 时跳过 node）
-                ok = RootBootstrap.su("cp -a '$src/$entry' '$ROOT_DIR/' 2>/dev/null") && ok
-            }
-            RootBootstrap.su("chmod 755 $ROOT_DIR/bin/node $ROOT_DIR/node 2>/dev/null")
-            RootBootstrap.su("find $ROOT_DIR -name '*.node' -exec chmod 755 {} \\; 2>/dev/null")
-            log("root 同步：ok=$ok")
-            ok
-        } catch (t: Throwable) {
-            log("root 同步异常：${t.message}")
-            false
-        }
-    }
-
-    /** 把 runtime 同步到 /sdcard/dsh-ago（容器可读；/sdcard 是 FAT，不能 exec，只作中转）。 */
-    private fun syncToSdcard(ctx: Context, embedded: Boolean): Boolean {
-        val src = if (embedded) File(ctx.filesDir, "runtime").absolutePath else null
-        return try {
-            if (src == null) {
-                log("无内置 runtime，跳过 sdcard 同步")
-                return false
-            }
-            var ok = RootBootstrap.su("mkdir -p $SDCARD_DIR")
-            for (entry in RUNTIME_ENTRIES) {
-                ok = RootBootstrap.su("cp -a '$src/$entry' '$SDCARD_DIR/' 2>/dev/null") && ok
-            }
-            if (!ok) log("sdcard 同步失败（可能无存储权限或空间不足），跳过")
-            ok
-        } catch (t: Throwable) {
-            log("sdcard 同步异常：${t.message}")
-            false
         }
     }
 

@@ -209,6 +209,25 @@ done
 for required in "${CONTROL_REQUIRED_DIRS[@]}"; do
   [ -d "$CONTROL_SRC/$required" ] || { echo "错误：缺 $CONTROL_SRC/$required（控制膜必需目录）" >&2; exit 1; }
 done
+# 打包后校验清单：hook.mjs 及其 import 目标必须在最终 tar 内。
+#   v0.2.0 事故根因：复制循环漏掉 feedback-bus.mjs / closed-loop.mjs，而「一致性比对」
+#   只比 staging vs tar（两者都缺），没能拦截 → 设备 8080=000、ERR_MODULE_NOT_FOUND。
+#   这里用「硬编码关键路径」在打包后逐条比对 tar 列表，缺一即失败。
+VERIFY_TARBALL_ENTRIES=(
+  control/hook.mjs
+  control/feedback-bus.mjs
+  control/closed-loop.mjs
+  control/operator-runtime.mjs
+  control/aios-kernel.mjs
+  control/flock-shim.mjs control/flock-loader.mjs control/flock-hooks.mjs
+  control/pm-shim.mjs control/seccomp-shim.mjs
+  control/sandbox-exec.sh
+  control/hooks/memory.json control/hooks/retrieval.json control/hooks/system.json
+  control/hooks/thinking.json control/hooks/tools.json
+  control/operators/registry.json control/operators/handlers/index.mjs
+  control/policy.json control/policy-matrix.json control/file-policy.json control/net-policy.json
+  control/atoms.json
+)
 [ -f "$CGROUP_SRC" ] || { echo "错误：缺 $CGROUP_SRC（deep-research 档 cgroup attach 需要）" >&2; exit 1; }
 [ -f "$SECCOMP_ADDON_SRC" ] || {
   echo "错误：缺 $SECCOMP_ADDON_SRC（deep 档 seccomp denylist 需要；先跑 native/seccomp-shim/build-android-arm64.sh）" >&2
@@ -348,7 +367,7 @@ build_stage() {
   # 缺失时 start.js 落回默认档 thinking，首次写档位时自己创建。
   echo "==> 复制 control/（控制膜：hook.mjs / policy.json / policy-matrix.json / file-policy.json / net-policy.json / atoms.json / pm-shim.mjs / seccomp-shim.mjs / flock-shim.mjs / flock-loader.mjs / flock-hooks.mjs / operator-runtime.mjs / aios-kernel.mjs / hooks/*.json / operators/** / sandbox-exec.sh / README.md）"
   mkdir -p "$STAGE/control"
-  for entry in hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json pm-shim.mjs seccomp-shim.mjs flock-shim.mjs flock-loader.mjs flock-hooks.mjs operator-runtime.mjs aios-kernel.mjs sandbox-exec.sh README.md; do
+  for entry in hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json pm-shim.mjs seccomp-shim.mjs flock-shim.mjs flock-loader.mjs flock-hooks.mjs operator-runtime.mjs aios-kernel.mjs feedback-bus.mjs closed-loop.mjs sandbox-exec.sh README.md; do
     cp -a "$CONTROL_SRC/$entry" "$STAGE/control/$entry"
   done
   # 字段级钩子（control/hooks/*.json）与算子运行时（control/operators/**，含 registry.json + handlers/）
@@ -390,6 +409,30 @@ pack_tarball() {
     tar -czf "$out" -C "$STAGE" "${entries[@]}"
     echo "==> 打包：tar -czf（gzip 默认级别 6）"
   fi
+}
+
+# 打包后校验：逐条确认 hook.mjs 的 import 目标存在于 tar 列表，缺一即失败（exit 1）。
+verify_tarball() {
+  local t="$1"
+  local listing missing=0
+  listing="$(mktemp "${TMPDIR:-/tmp}/dsh-verify.XXXXXX")"
+  tar "${TAR_OPTS[@]}" -tf "$t" | sed 's|/$||' | sort > "$listing"
+  echo
+  echo "==> 打包后校验（hook.mjs import 目标，缺一即失败）："
+  for entry in "${VERIFY_TARBALL_ENTRIES[@]}"; do
+    if grep -Fxq "$entry" "$listing"; then
+      echo "    ✓ $entry"
+    else
+      echo "    ✗ 缺失：$entry" >&2
+      missing=1
+    fi
+  done
+  rm -f "$listing"
+  if [ "$missing" = 1 ]; then
+    echo "错误：tar 内缺少控制膜必需文件（见上）。打包失败，请检查复制循环与 $CONTROL_SRC。" >&2
+    exit 1
+  fi
+  echo "    校验通过：${#VERIFY_TARBALL_ENTRIES[@]} 个关键条目全部存在。"
 }
 
 # 统计 tar 内条目：文件/目录/软链
@@ -447,7 +490,7 @@ do_loose() {
   cp -a "$FUSE_BIN_SRC" "$LOOSE_DIR/$FUSE_BIN_DEST"
   chmod 755 "$LOOSE_DIR/$FUSE_BIN_DEST"
   cp -a "$FUSE_SCRIPT_SRC" "$LOOSE_DIR/scripts/deep-fuse.sh"
-  for entry in hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json pm-shim.mjs seccomp-shim.mjs flock-shim.mjs flock-loader.mjs flock-hooks.mjs operator-runtime.mjs aios-kernel.mjs sandbox-exec.sh README.md; do
+  for entry in hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json pm-shim.mjs seccomp-shim.mjs flock-shim.mjs flock-loader.mjs flock-hooks.mjs operator-runtime.mjs aios-kernel.mjs feedback-bus.mjs closed-loop.mjs sandbox-exec.sh README.md; do
     cp -aL "$CONTROL_SRC/$entry" "$LOOSE_DIR/control/$entry"
   done
   cp -aL "$CONTROL_SRC/hooks" "$LOOSE_DIR/control/hooks"
@@ -479,6 +522,7 @@ if [ "$CHECK_ONLY" = 1 ]; then
   echo
   echo "==> tar 内统计："
   tar_stats "$TMP_TAR"
+  verify_tarball "$TMP_TAR"
 
   echo
   echo "==> 与源目录一致性比对（tar 内条目 vs staging 条目）："
@@ -532,6 +576,7 @@ pack_tarball "$TARBALL"
 echo
 echo "==> tar 内统计："
 tar_stats "$TARBALL"
+verify_tarball "$TARBALL"
 
 FINAL_BYTES=$(stat -c %s "$TARBALL")
 echo

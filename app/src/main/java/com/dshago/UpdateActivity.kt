@@ -345,7 +345,7 @@ class UpdateActivity : Activity() {
     private fun doApply() {
         if (busy) return
         // 用户触发的「读写运行环境文件」操作：缺存储权限才申请一次（GRANTED 时静默 pm grant）。
-        // 覆盖旧版 /sdcard/dsh-ago 中转/兼容路径（新路径写 App 私有目录，不需要该权限）。
+        // 兼容旧版中转路径（新路径写 App 私有目录，不需要存储权限）。
         // 首次点击通常只完成「弹一次系统框」；授权后再点一次即可真正开始下载。
         if (!PermissionGate.require(this, PermissionGate.Need.STORAGE)) {
             resultView?.setTextColor(0xFFFFBB33.toInt())

@@ -85,7 +85,7 @@ let shuttingDown = false;
 // 三个更新组件的状态统一从这个文件出口（缺一不可）：
 //   dsh    —— current=<vendor>/package.json.version，latest=registry dist-tags.latest
 //   node   —— current=process.version，required=<vendor>/package.json.engines.node
-//   kernel —— installed=`tsu -c "dumpsys webviewupdate"`，latest=kernel/manifest.json.version
+//   kernel —— installed=`su -c "dumpsys webviewupdate"`，latest=kernel/manifest.json.version
 // 任何一项读不到都降级成 null/false，绝不让启动检查抛错或阻塞启动。
 function parseVersion(version) {
   const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(String(version));
@@ -238,7 +238,7 @@ async function checkKernelStatus() {
   const manifest = readJsonQuiet(kernelManifestFile());
   const latest = manifest && manifest.version ? String(manifest.version) : null;
   const wanted = manifest && manifest.package ? String(manifest.package) : null;
-  const dump = await execCapture('tsu', ['-c', 'dumpsys webviewupdate'], 5000);
+  const dump = await execCapture('su', ['-c', 'dumpsys webviewupdate'], 5000);
   let installed = null;
   if (dump) {
     const packages = parseWebViewPackages(dump);
@@ -1316,7 +1316,7 @@ function attachDeepCgroupViaSu(pid) {
 /**
  * deep 档的第一层（**不依赖 root**）：只对 dsh 子进程整棵树 prlimit（deep-cgroup.sh --rlimit-only）。
  * 降限（≤ 当前值）对同 uid 的自己/子进程合法，所以无 root 也生效；不建 cgroup、不碰 cgroupfs、
- * 不做特权探测（因此不会触发 tsu/sudo/su）。失败只记日志，绝不阻塞启动。
+ * 不做特权探测（因此不会触发 sudo/su）。失败只记日志，绝不阻塞启动。
  *
  * 两种执行方式（见 `planRlimitExecution()`）：容器/bash+prlimit 齐全 → 起脚本；Android 真机（无 bash、
  * 无 prlimit）→ spawn 时的 **sh 包装**（限制在 exec 前设好、整棵树继承）。两条路都在这里读
