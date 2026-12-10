@@ -72,3 +72,21 @@ DSHAGO_SECCOMP=off            关闭 seccomp denylist
 - `[deep] FUSE skipped: not integrated`（路径级由 ptrace 覆盖）；
 - **启动/重启 app uid su 次数 = 0**（`logcat` 中 uid=10102 的 su 请求 0 条）；
 - 审计：`.dsh/membrane-audit.jsonl` 14.9MB、`.dsh/ptrace-audit.jsonl` 2.9MB（采样 1/200）。
+
+### 7.1 root 授权后同一台云手机的 deep 档（2026-12-10，v0.1.2）
+
+前置：Magisk 已给 uid 10102 allow（root 三态 = GRANTED）；`POST /__dshago/mode {"tier":"deep-research"}` → 重启 node。
+
+- 启动 plan（root 授权后 cgroup 不再是 skip）：
+  `[start] 控制膜：tier=deep-research profile=deep-research generic=1/200 pm=on(读 31/写 8) root=GRANTED cgroup=on rlimit=on(sh 包装)(--nofile 8192 --nproc 4096) seccomp=on preload=skip(无产物) ptrace=on(ptrace-supervisor)`；
+- **无 bash 修复**：本机 Android 只有 `/system/bin/sh`（mksh），既无 bash 也无 prlimit，原来 cgroup 只能「跳过」；
+  现在 `attachDeepCgroupViaSu()` 用**一条 `su -c`** 跑 POSIX sh：建 pids/memory/cpu(cpuacct) 三个 v1 组 →
+  写 `pids.max=512`、`memory.limit_in_bytes=1G`、`cpu.cfs_quota_us=50000`（period 100000，即 50%）→
+  把 dsh pid 写进三个 `cgroup.procs`（此后 fork 的子进程继承）。日志：
+  `[start] cgroup：本机没有 bash，已用 su -c 把 pid=<dsh pid> 放入 dsh-cgroup（pids 512 / memory 1G / cpu 50%）`；
+- 内核真值：`su -c 'cat /proc/<dsh pid>/cgroup'` → memory / pids / cpu,cpuacct **三行都在 `/dsh-cgroup`**；
+- 同时复核反代：`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/` → `200`；
+- fail-open：`su -c` 非 0 或未打印 `ok`（例如某控制器未挂）只 `console.warn` 一行，**不阻塞启动**；
+  `node --check server/start.js` 通过（v0.1.2 提交前复核）；
+- 默认（未授权 root=UNKNOWN/DENIED）不变：整段 `su -c` 分支**不会走到**（不调 su、不弹框），
+  cgroup 安静跳过 `[deep] cgroup skipped: root not granted`，rlimit / seccomp / ptrace 照常生效（见 §7 上半）。

@@ -1065,6 +1065,30 @@ function runDeepCgroupStep(bashPath, script, args, label, onDone) {
 }
 
 /**
+ * Android 无 bash 时的 cgroup 兜底：只用 su -c 跑一段 POSIX sh（root=GRANTED 才进来）。
+ * 建 pids/memory/cpu 三个控制器组、设保守限值、把 dsh 子进程放进 cgroup（新子进程会继承）。
+ */
+function attachDeepCgroupViaSu(pid) {
+  const script = [
+    'set -e',
+    `G=${CGROUP_NAME}`,
+    'mkdir -p /sys/fs/cgroup/pids/$G /sys/fs/cgroup/memory/$G "/sys/fs/cgroup/cpu,cpuacct/$G"',
+    'echo 512 > /sys/fs/cgroup/pids/$G/pids.max 2>/dev/null || true',
+    'echo 1073741824 > /sys/fs/cgroup/memory/$G/memory.limit_in_bytes 2>/dev/null || true',
+    'echo 50000 > "/sys/fs/cgroup/cpu,cpuacct/$G/cpu.cfs_quota_us" 2>/dev/null || true',
+    'echo 100000 > "/sys/fs/cgroup/cpu,cpuacct/$G/cpu.cfs_period_us" 2>/dev/null || true',
+    'for d in pids memory cpu,cpuacct; do echo ' + String(pid) + ' > "/sys/fs/cgroup/$d/$G/cgroup.procs" 2>/dev/null || true; done',
+    'echo ok',
+  ].join('\n');
+  const result = spawnSync('su', ['-c', script], { timeout: 20000, encoding: 'utf8' });
+  if (result.status === 0 && String(result.stdout || '').includes('ok')) {
+    console.log(`[start] cgroup：本机没有 bash，已用 su -c 把 pid=${pid} 放入 ${CGROUP_NAME}（pids 512 / memory 1G / cpu 50%）`);
+  } else {
+    console.warn(`[start] cgroup：su -c 兜底失败（不阻塞）：${(result.stderr || result.stdout || result.error?.message || 'unknown').toString().trim().slice(0, 200)}`);
+  }
+}
+
+/**
  * deep 档的第一层（**不依赖 root**）：只对 dsh 子进程整棵树 prlimit（deep-cgroup.sh --rlimit-only）。
  * 降限（≤ 当前值）对同 uid 的自己/子进程合法，所以无 root 也生效；不建 cgroup、不碰 cgroupfs、
  * 不做特权探测（因此不会触发 tsu/sudo/su）。失败只记日志，绝不阻塞启动。
@@ -1135,7 +1159,8 @@ function attachDeepCgroup(pid) {
   // 而不是 spawn('bash') 拿到 EACCES 再报一句看不懂的话。
   const bash = DEEP_RLIMIT.bash ?? whichBinary(null, ['/bin/bash', '/usr/bin/bash', 'bash']);
   if (bash === null) {
-    console.warn('[start] cgroup：本机没有 bash（deep-cgroup.sh 是 bash 脚本），跳过（不阻塞）');
+    if (ROOT_GRANTED) { attachDeepCgroupViaSu(pid); return; }
+    console.warn('[start] cgroup：本机没有 bash（deep-cgroup.sh 是 bash 脚本），且无 root，跳过（不阻塞）');
     return;
   }
   const limits = splitArgs(process.env.DSHAGO_CGROUP_LIMITS ?? '--pids 512');
