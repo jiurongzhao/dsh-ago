@@ -45,7 +45,7 @@
 
 ## 5. 明确没做/不可用
 
-- **FUSE**：已接 `native/fuse-guard`（raw `/dev/fuse`，无 libfuse）+ `scripts/deep-fuse.sh`；编译/交叉编译/纯策略自检/打包/start.js 集成全部完成，但 `mount(2)` type=fuse 需 root + `CAP_SYS_ADMIN`，本容器 CapEff=0 → `EPERM`，`[deep] fuse=skip(...)`；真机 root 才点亮 `fuse=on`（详见 §7.3 / `control/fuse-report.md`）；
+- **FUSE**：已接 `native/fuse-guard`（raw `/dev/fuse`，无 libfuse）+ `scripts/deep-fuse.sh`；编译/交叉编译/纯策略自检/打包/start.js 集成全部完成，但 `mount(2)` type=fuse 需 root + `CAP_SYS_ADMIN`：**容器 CapEff=0 → `EPERM`，真机同样 `EPERM`（App 缺 `CAP_SYS_ADMIN`，与容器同）**，`[deep] fuse=skip(...)` 如实记录；只有 root + `CAP_SYS_ADMIN` 才点亮 `fuse=on`（详见 §7.3 / `control/fuse-report.md`）；
 - **Android LD_PRELOAD**：bionic 会静默丢弃，真机不可用；用 seccomp（syscall 号）+ptrace（路径）兜底；
 - **ptrace 快路径有回退**：默认 seccomp RET_TRACE（只对 openat/openat2/connect/execve/execveat 停一次），装不上/收不到 `PTRACE_EVENT_SECCOMP` 的老内核自动回退 PTRACE_SYSCALL（`DSHAGO_PTRACE_FASTPATH=0` 强制回退）；
 - **connect 默认只审计**（不拦），避免挡 dsh 自身出网；需要拦截显式设 `DSHAGO_PTRACE_CONNECT_MODE=enforce`（按 host:port 白名单）。
@@ -127,7 +127,28 @@ DSHAGO_SECCOMP=off            关闭 seccomp denylist
   网络未知 host 默认 audit 放行、子智能体默认不裁剪；危险命令仍拦 `mkfs/insmod/reboot/shutdown/dd if=/rm -rf /`。
   收紧开关见 `control/coverage-report.md` §7。
 - **ptrace 白名单**：`[deep] ptrace 白名单：read=20 write=6 exec=8 connect=audit(白名单 6 条含本地端口 6 条)`
-  （目录级粗白名单 + `/dev/null` 等 builtin + `/apex` 软链补丁；connect 默认 audit、`enforce` 才拦）。
+   （目录级粗白名单 + `/dev/null` 等 builtin + `/apex` 软链补丁；connect 默认 audit、`enforce` 才拦）。
+
+### 7.4 v0.1.4 四档验收（2026-12-10，设备 App 级启动）
+
+同一台 Magisk-GRANTED 云手机（见 §7.1），`POST /__dshago/mode {"tier":"<id>"}` → 重启 node，
+四档 `[start] 控制膜` plan 行与 **App 级启动耗时**（含 App 启动；instant 10.4 / thinking 13.3 /
+pro 13.3 / deep-research 11.8 ms）：
+
+| 档位 | `[start] 控制膜：` plan 行 | App 级启动 |
+|---|---|---|
+| instant | `tier=instant profile=instant generic=off pm=off root=GRANTED cgroup=off rlimit=off seccomp=off preload=off ptrace=off fuse=off` | 10.4 ms |
+| thinking（默认） | `tier=thinking profile=thinking generic=1/200 pm=off root=GRANTED cgroup=off rlimit=off seccomp=off preload=off ptrace=off fuse=off` | 13.3 ms |
+| pro | `tier=pro profile=pro generic=1/200 pm=on(读 31/写 8) root=GRANTED cgroup=off rlimit=off seccomp=off preload=off ptrace=off fuse=off` | 13.3 ms |
+| deep-research | `tier=deep-research profile=deep-research generic=1/200 pm=on(读 31/写 8) root=GRANTED cgroup=on rlimit=on(sh 包装)(--nofile 8192 --nproc 4096) seccomp=on preload=skip(无产物) ptrace=on(ptrace-supervisor) fuse=skip(...)` | 11.8 ms |
+
+- **deep 档四件套全 on**：`cgroup=on`（root=GRANTED，`su -c` 建组）、`rlimit=on(sh 包装)`、
+  `seccomp=on`（rules=21 / ERRNO:EACCES）、`ptrace=on`（**fastpath=seccomp**，RET_TRACE 快路径，见 §7.2）；
+  `fuse=skip`（真机缺 `CAP_SYS_ADMIN`，`mount(2)` EPERM，如实记录，见 §5）。
+- **thinking 档启动 0 su**：app uid 10102 无 su 请求、无弹窗（进程级收紧只在 deep 档走到 su 分支，
+  且仅 root=GRANTED 时；instant/thinking/pro 的 `cgroup=off` 根本不进 su 分支）。
+- App 级启动耗时与 boot 中位（§3 的 3.1–5.0s）是**两个不同口径**：本表是 App 级启动 ms，
+  §3/APP-CONTROL.md 是 node 子进程 boot 中位。
 
 ## 8. 方案引用与开销口径
 
@@ -149,3 +170,34 @@ DSH 的「seccomp 静态 denylist + ptrace 路径/connect + rlimit + cgroup + �
 **深控开销口径**：深控是**运行时策略层**（改工具调用参数/审计/子进程沙箱），
 **不增加模型 token、不改变模型/推理档位**——模型可见的 tool/call 事件 arguments 不变，
 仅执行结果在 deny/redact 命中时被替换；四档只影响「策略 + 进程级隔离」，与模型选择正交。
+
+## 9. token 平价结构论证与基准报告
+
+### 9.1 token 平价：深控不碰模型/prompt/effort
+
+四档（instant/thinking/pro/deep-research）只切换「控制栈」（规则集粗细 + 进程级
+PM/cgroup/rlimit/seccomp/ptrace），**不修改模型选择、不注入 prompt 文本、不强制 effort**。
+`server/start.js` 的 `MODE_TIERS`（`instant→low / thinking→high / pro→max / deep-research→max`）
+只是 `recommendedEffort` **推荐值**，由 `plugin/dshago-reasoning-modes` 在官方设置页展示/应用，
+属于「推理档位选择器」特性，不是控制膜的动作（见 `control/README.md` §5）。
+
+hook 只包**执行面**，不改模型请求（代码路径证据）：
+
+- `control/hook.mjs` 的 `WRAP_TABLE`（L137–L170）里，真正能**改值**的只有带
+  `denyReturn`/`redactArgIndexes` 的条目（L130–L134）：`executeToolBatch`（deny+redact）
+  与 `Session.append`（redact）。其余（`ReactLoopAgent.prepareRequest/buildRequest`、
+  `DeepSeekAdapter.stream/prepareCall`、`LlmAdapter.resolveModel`、`SubagentRuntime.prompt` 等）
+  **只审计、不改值**：命中 deny/redact 规则时回落为「放行 + unsupported 审计」，不重写模型请求体。
+- 刀 C 参数级策略与 per-session 沙箱改写**只在 `executeToolBatch` 生效**
+  （`hook.mjs` L986、L1017–L1018、L1240），不触碰 `prepareRequest`/`stream` 等模型请求路径。
+- 审计走 append-only JSONL（`control/audit.jsonl`、`.dsh/*-audit.jsonl`）落盘，**不塞进模型上下文**。
+
+结论：**token 不变**——深控不增 token；极端 deny/redact 场景只会移除/精简 tool call（token 只减不增）。
+
+### 9.2 基准报告（BLOCKED：设备未登录模型）
+
+四档 token/耗时/能力对照的**实测基准未测得**：`127.0.0.1:8080` 官方 Web GUI 处于
+「未登录 / 暂无可用模型」状态（首屏弹「登录 DeepSeek 账号，或添加 API Key」），无真实模型往返
+就无法产生四档 token/耗时、effort 表。现场证据、计划方法与**重跑前置条件**见
+`control/benchmark-report.md`（§4：① 登录官方账号/配 API Key ② 确认 `GET /__dshago/mode` 档位
+③ 重派任务，报告可覆盖）。重跑前 token 平价仅有上文 §9.1 的静态结论，无实测数据。
