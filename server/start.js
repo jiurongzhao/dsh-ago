@@ -886,14 +886,34 @@ function buildFusePolicy(bin) {
   };
 }
 
+// FUSE 以 root 挂载（实验开关）：control/fuse-su.enabled 存在且 root=GRANTED 时，
+// 探测与守护进程改走 `su -c`，解决 App uid 无 CAP_SYS_ADMIN 的问题。
+const FUSE_SU = (() => {
+  try {
+    const dir = CONTROL_DIR ?? path.join(RUNTIME_ROOT, 'control');
+    // 开关可放在 control/（当前引擎）或 DSH_HOME（跨升级持久）
+    return fs.existsSync(path.join(dir, 'fuse-su.enabled')) ||
+      fs.existsSync(path.join(process.env.DSH_HOME || path.join(RUNTIME_ROOT, '.dsh'), 'fuse-su.enabled'));
+  } catch { return false; }
+})();
+function shq(value) { return `'${String(value).replace(/'/g, `'\\''`)}'`; }
+function suWrappedCommand(bin, args, env) {
+  const envPart = Object.entries(env ?? {}).map(([k, v]) => `${k}=${shq(v)}`).join(' ');
+  const argv = [bin, ...args].map(shq).join(' ');
+  return `env ${envPart} ${argv}`;
+}
+
 /** 真实 mount 探测：fuse-guard --probe-mount（mount 成功即 unmount）；EPERM/EACCES 在这里暴露。 */
 function probeFuseMount(bin, policy) {
   try {
-    const result = spawnSync(bin, ['--probe-mount', '--mount', policy.mount, '--backing', policy.backing], {
-      timeout: 8000,
-      encoding: 'utf8',
-      env: { ...process.env, ...policy.env },
-    });
+    const probeArgs = ['--probe-mount', '--mount', policy.mount, '--backing', policy.backing];
+    const result = (FUSE_SU && ROOT_GRANTED)
+      ? spawnSync('/system/bin/su', ['-c', suWrappedCommand(bin, probeArgs, { ...process.env, ...policy.env })], {
+          timeout: 10000, encoding: 'utf8',
+        })
+      : spawnSync(bin, probeArgs, {
+          timeout: 8000, encoding: 'utf8', env: { ...process.env, ...policy.env },
+        });
     if (result.error) return { ok: false, reason: `起不来（${result.error.message}）` };
     const text = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
     if (/mounted=1/.test(text)) return { ok: true };
@@ -911,7 +931,7 @@ function resolveFuseSetup(plan) {
   if (!plan.fuse) return { on: false, reason: '本档未启用' };
   if (String(process.env.DSHAGO_FUSE ?? '').trim().toLowerCase() === 'off') return { on: false, reason: 'DSHAGO_FUSE=off' };
   if (!ROOT_GRANTED) return { on: false, reason: 'root 未授予（无 CAP_SYS_ADMIN 不能 mount）' };
-  if (!fuseDevUsable()) return { on: false, reason: '无 /dev/fuse 或不可读写' };
+  if (!FUSE_SU && !fuseDevUsable()) return { on: false, reason: '无 /dev/fuse 或不可读写' };
   const candidates = resolveFuseCandidates();
   if (candidates.length === 0) return { on: false, reason: '缺产物 native/fuse-guard/build/...' };
   const failures = [];
@@ -1558,12 +1578,20 @@ if (FUSE.on) {
   // FUSE 视图守护进程：root=GRANTED 由 resolveFuseSetup 保证；守护进程 mount 后前台循环，
   // DESTROY / SIGTERM 时自己 umount2(MNT_DETACH)。stdout/stderr 里 mounted=1 即挂载成功。
   const p = FUSE.policy;
-  fuseChild = spawn(p.bin, p.args, {
-    cwd: p.backing,
-    env: { ...process.env, ...p.env },
-    stdio: ['ignore', 'ignore', 'pipe'],
-    detached: false,
-  });
+  const useSu = FUSE_SU && ROOT_GRANTED;
+  fuseChild = useSu
+    ? spawn('/system/bin/su', ['-c', suWrappedCommand(p.bin, p.args, { ...process.env, ...p.env })], {
+        cwd: p.backing,
+        stdio: ['ignore', 'ignore', 'pipe'],
+        detached: false,
+      })
+    : spawn(p.bin, p.args, {
+        cwd: p.backing,
+        env: { ...process.env, ...p.env },
+        stdio: ['ignore', 'ignore', 'pipe'],
+        detached: false,
+      });
+  if (useSu) console.log('[deep] fuse=su 模式（root 挂载视图）');
   fuseChild.stderr.on('data', (chunk) => {
     const t = chunk.toString().trim();
     if (t) console.log(`[fuse] ${t}`);

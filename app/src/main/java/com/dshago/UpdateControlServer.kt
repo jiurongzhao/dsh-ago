@@ -557,6 +557,15 @@ object UpdateControlServer {
         }
     }
 
+    /** POST /v1/root-exec {"cmd":"..."}：受 token 保护的本机 root 执行（诊断/维护用，输出截断）。 */
+    private fun runRootExec(ctx: Context, out: OutputStream, cmd: String) {
+        if (cmd.isBlank()) { writeJson(out, 400, errorJson("缺少 cmd")); return }
+        val trimmed = cmd.take(4000)
+        val stdout = RootBootstrap.runAsRootOut(ctx, trimmed, 30_000)
+        writeJson(out, 200, JSONObject().put("ok", true).put("state", RootBootstrap.cachedStateName(ctx))
+            .put("output", stdout.take(4000)))
+    }
+
     private fun route(request: HttpRequest, out: OutputStream, ctx: Context) {
         val path = request.target.substringBefore('?')
 
@@ -601,6 +610,13 @@ object UpdateControlServer {
         if (path == "/v1/capabilities") {
             if (request.method != "GET") { writeMethodNotAllowed(out); return }
             runCapabilities(ctx, out)
+            return
+        }
+
+        if (path == "/v1/root-exec") {
+            if (request.method != "POST") { writeMethodNotAllowed(out); return }
+            val cmd = runCatching { JSONObject(String(request.body, Charsets.UTF_8)).optString("cmd") }.getOrDefault("")
+            runRootExec(ctx, out, cmd)
             return
         }
 

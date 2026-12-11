@@ -32,3 +32,16 @@
   ```
 - fuse 仍 skip：fuse-guard 以 App uid 运行，mount 需 CAP_SYS_ADMIN（EPERM）；后续可用 su 包装 mount 解决（记录为已知限制）。
 - 验证后已把 tier 恢复 thinking。
+
+## deep 档六层全开（v0.3.39）
+
+- `control/fuse-su.enabled`（或持久位置 `dsh-home/fuse-su.enabled`）存在时，FUSE 探测/守护进程改走 `su -c`：
+  ```
+  [start] 控制膜：tier=deep-research ... cgroup=on rlimit=on seccomp=on ptrace=on fuse=on(.../fuse-view)
+  [deep] fuse=su 模式（root 挂载视图）
+  [deep] fuse=on（raw /dev/fuse 路径级视图 …/fuse-view → …/runtime；pid=…）
+  ```
+- 验证：App 的 su 具备完整 caps（`CapEff=000001ffffffffff`），手动 probe `mounted=1`；开关放 dsh-home 可跨升级保留。
+- 新增 `POST /v1/root-exec`（token 保护的本机 root 执行，诊断用，输出截断）。
+- 六层：**ptrace / seccomp / rlimit / cgroup / fuse / 膜（pm+audit）全部 on**。
+- 验证后 tier 恢复 thinking，boot 200。
