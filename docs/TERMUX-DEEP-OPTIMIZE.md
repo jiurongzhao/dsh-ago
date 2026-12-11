@@ -171,3 +171,15 @@ PWD=/
 - guest 工作目录从 `/` 起；宿主 `files/`、`/sdcard`、`/storage` 已绑定；
 - Alpine 内暂无 node/python（可按需 `apk add`）；
 - 若 Linux 未就绪（首启解压中），自动回退 Android sh。
+
+## 12. P4.1 工作目录映射（v0.3.6，2026-12-11）
+
+- shim 读取当前 `pwd`，作为 `proot -w "$CW"`；
+- 同时绑定 `files/`（`/data/user/0/com.dshago/files`）与 `/data/data/com.dshago/files` 两个别名，以及 `/sdcard`、`/storage`；
+- 实测（App uid，cwd=files/linux）：
+  ```
+  Linux localhost 5.10.134-... aarch64 Linux
+  3.20.3
+  PWD=/data/data/com.dshago/files/linux
+  ```
+  → DSH bash 工具的工作目录在 guest 内正确保留。
