@@ -265,3 +265,17 @@ CHILD_READ n=7 [3.20.3
 注意：chroot 下 `/usr/bin/node` 目前报 not found（rootfs 内文件存在），需排查 chroot 后路径/权限。
 目标要求"超过 Cortex"：Cortex 本身是原生容器，rootfast 只能**持平原生**，无法有意义地"大幅超过"；
 对 proot/Termux 则是 24× 提升。
+
+## 14. rootfast 修复与验证（Round 12）
+
+- 之前 chroot 失败根因：误用了 Cortex 容器里的 `chroot`，且未设 guest PATH、未绑 /dev；
+- 正确方式：**`/system/bin/chroot`**（Android toybox）+ 显式 `PATH`；
+- 实测：
+  ```
+  v20.15.1          (node)
+  Python 3.12.13    (python3)
+  rootfast_find_ms=12
+  ```
+  对比：proot find 144ms、原生 3–6ms → **rootfast 比 proot 快 ~12×，接近原生**；
+- 遗留：`git` 报 `/dev/null` 不存在 → 需 `mount --bind /dev <rootfs>/dev`、proc/sysfs 绑定；由 root 助手在启动前完成。
+- 集成方案：检测 `su` 可用 → 以 root 执行 mount/chroot 启动脚本；否则回退 proot。
