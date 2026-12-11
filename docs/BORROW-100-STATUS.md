@@ -1,0 +1,20 @@
+# 借鉴清单状态（滚动更新）
+
+> 对应 `docs/BORROW-100.md`（112 条）。状态：✅ 已落地 / 🟡 部分 / ⛔ 评估后不做（附原因）/ ⬜ 未开始。
+
+| # | 项 | 状态 | 证据/说明 |
+|---|---|---|---|
+| 12 | 原子 symlink/事务升级 | ✅ | `runtime.next`→`runtime` 换入 + `runtime.prev`；坏包注入回滚实测（29.8s 恢复 200） |
+| 77 | 健康检查/自愈 | ✅ | 启动 20s 健康检查；看门狗 kill 后 5.6s 恢复 |
+| 7 | 并行解压 | ✅ | 3 写线程，解压 6.24s→1.72s |
+| 2 | 控制面版本化/capabilities | ✅ | `/v1/capabilities`（features/paths/endpoints） |
+| 86 | APK 自更新 | 🟡 | 检查/下载/安装器/残片守卫已实现；真实下载待发布修复残片资产 |
+| 1 | V8 启动快照 | ⛔ | 设备 node：CJS 快照可用；ESM 入口不支持且 esbuild 转 CJS 失败（TLA：`import.meta.main` / `await import`）→ 与 #3 组合路线也阻断 |
+| 3 | esbuild 单文件 | ⛔ | DSH 入口 ESM+top-level await，CJS 打包报错；ESM 单文件不减少解析成本 |
+| 6 | 文档导航 | ✅ | `docs/FEATURES.md` |
+| 8 | 用户数据分层 | ✅ | `files/dsh-home` 与引擎解耦（修复回滚丢会话） |
+| 27 | noatime | ✅ | rootfast 挂载 noatime |
+| 25 | overlayfs | ✅ | rootfast overlay rootfs |
+| 26 | tmpfs /tmp | ✅ | 512M |
+| 65 | prompt/上下文缓存 | ⬜ | 依赖 DSH 官方能力，待评估 |
+| 99/100 | beta 通道/原子发布 | ⬜ | 发布流程改造，收尾时做 |
