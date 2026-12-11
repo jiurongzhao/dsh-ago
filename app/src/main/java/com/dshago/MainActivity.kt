@@ -48,16 +48,8 @@ class MainActivity : Activity() {
         // 未预置时 ActivityView 可能停在 Cromite 首次运行页。
         // 兼容优先：Android 11（ColorOS 等）系统 WebView 可能过旧/渲染空白，因此有 Cromite
         // 内核时仍用 ActivityView；WebView 仅作为降级路径（带等待/错误提示）。
-        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q && EmbeddedChromium.isAvailable(this)) {
-            // Android 10：ActivityView 实测稳定（云手机）。
-            setupActivityView()
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // Android 11+：系统 WebView 可能白屏、ActivityView 可能停在 Cromite 首次运行页；
-            // 直接交给外部浏览器（Cromite/系统浏览器），App 内显示可返回的入口，避免白屏。
-            setupExternalBrowser()
-        } else {
-            setupWebView()
-        }
+        // 统一前端：只用外部浏览器承载 DSH Web（不再内嵌 ActivityView/WebView，也不再需要内核）。
+        setupExternalBrowser()
         Log.i(TAG, "[warm] MainActivity 容器已启动（${SystemClock.elapsedRealtime() - t0}ms）")
 
         // 后台服务（异步，不阻塞 UI）。RootNodeLauncher.ensure 只走 App-uid/无 su 路径；

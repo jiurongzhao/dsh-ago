@@ -32,7 +32,7 @@ window.__ModuleLoader__.load({
     /** Same-origin descriptor published by the DSH AGO App: { port, token }. */
     const BRIDGE_PATH = '/__dshago/bridge.json';
     /** Update targets requested from the control service. */
-    const TARGETS = ['runtime', 'kernel'];
+    const TARGETS = ['runtime'];
     const POLL_INTERVAL_MS = 1000;
     /** Give up on a runaway operation after this long. */
     const POLL_TIMEOUT_MS = 15 * 60 * 1000;
@@ -47,7 +47,7 @@ window.__ModuleLoader__.load({
     const LOCALE = {
       zh: {
         title: 'DSH AGO（Android）',
-        subtitle: '运行环境 {runtime} · 内核 {kernel}',
+        subtitle: '运行环境 {runtime}',
         unavailable: '控制服务未就绪',
         unavailableHint: '控制服务未就绪，请确认 DSH AGO 已启动。',
         loading: '正在读取版本…',
@@ -60,13 +60,13 @@ window.__ModuleLoader__.load({
         applyDone: '更新完成',
         refreshHint: '运行环境已更新，请刷新页面。',
         timeout: '更新超时，请稍后重试。',
-        tooltipCheck: '检查运行环境与内核是否有更新',
-        tooltipApply: '更新运行环境与内核',
+        tooltipCheck: '检查运行环境是否有更新',
+        tooltipApply: '更新运行环境',
         tooltipUnavailable: '控制服务未就绪，点击重试',
       },
       en: {
         title: 'DSH AGO (Android)',
-        subtitle: 'Runtime {runtime} · Kernel {kernel}',
+        subtitle: 'Runtime {runtime}',
         unavailable: 'Control service not ready',
         unavailableHint: 'The control service is not ready; make sure DSH AGO is running.',
         loading: 'Reading versions…',
@@ -79,8 +79,8 @@ window.__ModuleLoader__.load({
         applyDone: 'Update finished',
         refreshHint: 'Runtime updated. Refresh the page.',
         timeout: 'The update timed out; try again later.',
-        tooltipCheck: 'Check the runtime and kernel for updates',
-        tooltipApply: 'Update the runtime and kernel',
+        tooltipCheck: 'Check the runtime for updates',
+        tooltipApply: 'Update the runtime',
         tooltipUnavailable: 'Control service not ready; click to retry',
       },
     };
@@ -159,10 +159,9 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** True when either the runtime or the kernel reports an available update. */
+    /** True when the runtime reports an available update. */
     function updatesAvailable(snapshot) {
-      return snapshot !== null
-        && (snapshot.runtimeUpdateAvailable === true || snapshot.kernelUpdateAvailable === true);
+      return snapshot !== null && snapshot.runtimeUpdateAvailable === true;
     }
 
     /** Non-empty display text or `undefined`. */
@@ -406,7 +405,6 @@ window.__ModuleLoader__.load({
       else {
         subtitle = t('subtitle', {
           runtime: textOf(snapshot.runtime) ?? '—',
-          kernel: textOf(snapshot.kernel) ?? '—',
         });
       }
 
