@@ -407,6 +407,12 @@ build_stage() {
   # AST 逐语句插桩（实验性，未接主路径；ast-loader.mjs 的 import 目标）
   cp -a "$CONTROL_SRC/ast" "$STAGE/control/ast"
 
+  # 硬链接去重（#29）：重复内容只存一份，tar 以 link 条目打包，解压端用硬链接还原。
+  echo "==> 硬链接去重（vendor/server/plugin）"
+  for d in "$STAGE/vendor-current" "$STAGE/server" "$STAGE/plugin"; do
+    [ -d "$d" ] && python3 "$REPO/scripts/dedupe-hardlinks.py" "$d" || true
+  done
+
   # 修正权限：node 与 .node 原生模块在解压后要可执行
   if [ "$BIONIC_LAYOUT" = 1 ]; then
     chmod 755 "$STAGE/bin/node" 2>/dev/null || true

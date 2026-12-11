@@ -63,3 +63,14 @@ files/
 - 审计轮转真机：临时把上限设 1024B，启动后 `audit-test.jsonl`(3280B) → `.1`，新文件 270B ✅
 - 看门狗：`kill -9` node + dsh 子进程后，**5.6s** 内 8080 恢复 200 ✅
 - 控制面 v1：`GET /v1/capabilities` 返回 features（engine_upgrade/rootfast/membrane/apk_update/deep_tier 全 true）、版本、路径、端点清单 ✅
+
+## 硬链接去重（#29）与磁盘事故（2026-12-11）
+
+- 扫描 vendor 881MB/63k 文件：6,090 个"重复"文件、192MB——但多为 **pnpm 已建的硬链接**；
+  真正可去重仅 150 文件 / 7.1MB。
+- `scripts/dedupe-hardlinks.py` 按 (size, mode, sha256) 去重并接入 `pack-runtime.sh`；
+  tar 以 link 条目打包（154 条），APK 225.7MB → **222.8MB（−2.9MB）**。
+- 解压端：硬链接改为**写线程结束后统一创建**（避免与并行写竞态）；创建失败自动退回复制。
+- 期间发生 **ENOSPC**（/data 100%）：新 runtime 解压不完整 → 健康检查失败 → 自动回滚，服务未中断。
+  根因是构建产物堆积 54 个 apkbuild 目录（36GB）；已清理旧目录，保留 v331–v333，/data 回到 35G 空闲。
+- 清理后重装 v0.3.33：解压 1.6s、换入、健康检查通过、boot 4.4s、200，插件目录完整。

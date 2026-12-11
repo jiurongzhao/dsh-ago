@@ -109,11 +109,24 @@ object TarGzExtractor {
         val writers = queues.mapIndexed { i, q ->
             Thread({ writerLoop(q, pool) }, "dshago-tar-writer-$i").also { it.isDaemon = true; it.start() }
         }
+        val pendingLinks = java.util.Collections.synchronizedList(ArrayList<Pair<File, File>>())
         try {
-            dispatch(input, root, queues, pool, stats, onProgress)
+            dispatch(input, root, queues, pool, stats, pendingLinks, onProgress)
         } finally {
             queues.forEach { it.put(Cmd.Done) }
             writers.forEach { it.join() }
+        }
+        // 硬链接必须在目标文件写完后创建（并行写下目标可能还在队列里）。
+        pendingLinks.forEach { (src, dst) ->
+            try {
+                if (src.isFile) {
+                    if (dst.exists()) dst.delete()
+                    try { Files.createLink(dst.toPath(), src.toPath()) }
+                    catch (_: Throwable) { src.inputStream().use { i -> dst.outputStream().use { o -> i.copyTo(o, 64 * 1024) } } }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "[tar] 硬链接失败 ${dst.name}: ${t.message}")
+            }
         }
     }
 
@@ -124,6 +137,7 @@ object TarGzExtractor {
         queues: List<BlockingQueue<Cmd>>,
         pool: BlockingQueue<ByteArray>,
         stats: Stats,
+        pendingLinks: MutableList<Pair<File, File>>,
         onProgress: ((Int, Long) -> Unit)?,
     ) {
         var fileSeq = 0
@@ -179,18 +193,11 @@ object TarGzExtractor {
                     skipData(input, effSize, skipBuf)
                 }
                 '1' -> {
-                    // 硬链接：目标文件可能尚未落盘（并行写），改为直接复制，保证可见。
+                    // 硬链接：目标可能还在并行写队列里，收集起来等写线程结束后统一创建。
                     val src = resolveTarget(root, effLink)
                     val dst = resolveTarget(root, effName)
                     dst.parentFile?.mkdirs()
-                    try {
-                        if (src.isFile) {
-                            src.inputStream().use { i -> dst.outputStream().use { o -> i.copyTo(o, 64 * 1024) } }
-                            dst.setExecutable(src.canExecute(), false)
-                        }
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "[tar] 硬链接失败 ${dst.name}: ${t.message}")
-                    }
+                    pendingLinks.add(src to dst)
                     stats.files++
                 }
                 '0', '7', '\u0000' -> {
