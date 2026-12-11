@@ -46,7 +46,7 @@ window.__ModuleLoader__.load({
 
     const LOCALE = {
       zh: {
-        title: 'DSH AGO（Android）',
+        title: 'DSH AGO',
         subtitle: '运行环境 {runtime}',
         unavailable: '控制服务未就绪',
         unavailableHint: '控制服务未就绪，请确认 DSH AGO 已启动。',
@@ -65,7 +65,7 @@ window.__ModuleLoader__.load({
         tooltipUnavailable: '控制服务未就绪，点击重试',
       },
       en: {
-        title: 'DSH AGO (Android)',
+        title: 'DSH AGO',
         subtitle: 'Runtime {runtime}',
         unavailable: 'Control service not ready',
         unavailableHint: 'The control service is not ready; make sure DSH AGO is running.',
@@ -170,7 +170,7 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * The "DSH AGO (Android)" row inside the official updates group.
+     * The "DSH AGO" row inside the official updates group.
      * @param props.t - framework translate seat of `NS` (registration declares `locale`).
      */
     function AndroidUpdatesRow({ t }) {
