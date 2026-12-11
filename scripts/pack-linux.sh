@@ -13,7 +13,7 @@ SHMEM_DEB=$TERMUX/pool/main/liba/libandroid-shmem/libandroid-shmem_0.7_aarch64.d
 BB=$TPL/main/aarch64/busybox-static-1.36.1-r31.apk
 
 cd "$WORK"
-mkdir -p stage/lib stage/libexec/proot rootfs
+mkdir -p stage/lib stage/libexec/proot rootfs stage/run
 curl -fsSL -o alpine.tar.gz "$ALPINE"
 tar -xzf alpine.tar.gz -C rootfs
 mkdir -p proot-d talloc-d shmem-d bb-d
@@ -52,11 +52,13 @@ https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.20/community
 REPOS
 cat > stage/rootfs/etc/profile.d/dshago.sh <<'PROF'
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/workspace
+export LD_PRELOAD=/usr/lib/libjemalloc.so.2
 export PS1='\w # '
 PROF
-python3 "$REPO/scripts/alpine-install.py" stage/rootfs nodejs python3 git
+python3 "$REPO/scripts/alpine-install.py" stage/rootfs nodejs python3 git jemalloc
 rm -rf stage/rootfs/usr/share/doc stage/rootfs/usr/share/man stage/rootfs/var/cache/apk
 cp "$REPO/scripts/rootfast.sh" stage/rootfast.sh
-chmod 755 stage/proot stage/busybox-static stage/rootfast.sh stage/libexec/proot/loader stage/libexec/proot/loader32
+cp "$REPO/scripts/rootfast/rootfastd" stage/rootfastd
+chmod 755 stage/proot stage/busybox-static stage/rootfast.sh stage/rootfastd stage/libexec/proot/loader stage/libexec/proot/loader32
 tar -czf "$REPO/app/src/main/assets/linux-payload.tar.gz" -C stage proot busybox-static lib libexec rootfs
 ls -lh "$REPO/app/src/main/assets/linux-payload.tar.gz"
