@@ -12,5 +12,6 @@
 -->
 <paths>
     <cache-path name="kernel_cache" path="kernel/" />
+    <cache-path name="apk_update" path="apk-update/" />
     <files-path name="kernel_files" path="." />
 </paths>

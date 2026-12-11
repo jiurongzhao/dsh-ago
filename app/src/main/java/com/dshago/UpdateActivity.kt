@@ -45,6 +45,9 @@ class UpdateActivity : Activity() {
     private var resultView: TextView? = null
     private var progressView: ProgressBar? = null
     private var checkButton: Button? = null
+    private var apkCheckButton: Button? = null
+    private var apkInstallButton: Button? = null
+    @Volatile private var apkInfo: AppUpdater.Info? = null
     private var applyButton: Button? = null
 
     /** 最近一次 check() 拿到的远端清单；仅在「检查时的 URL == 当前输入的 URL」时才传给 apply()。 */
@@ -176,6 +179,23 @@ class UpdateActivity : Activity() {
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ))
 
+        // APK 自更新（借鉴 dsh-Go #86）：检查 GitHub Release → 下载 → 系统安装器。
+        val apkRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, 0)
+        }
+        val apkCheck = button("检查 APK 更新") { doApkCheck() }
+        val apkInstall = button("下载并安装 APK") { doApkInstall() }.apply { isEnabled = false }
+        apkCheckButton = apkCheck
+        apkInstallButton = apkInstall
+        apkRow.addView(apkCheck, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        apkRow.addView(apkInstall, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        content.addView(apkRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ))
+
         // 进度
         val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
@@ -225,6 +245,67 @@ class UpdateActivity : Activity() {
         setTextColor(color)
         this.gravity = gravity
         setPadding(0, dp(top), 0, 0)
+    }
+
+    private fun doApkCheck() {
+        setApkBusy("正在查询 GitHub Release…")
+        Thread {
+            val r = AppUpdater.check()
+            runOnUiThread {
+                if (r.isFailure) {
+                    setApkBusy(null)
+                    apkInstallButton?.isEnabled = false
+                    stageView?.text = "APK 检查失败：${r.exceptionOrNull()?.message}"
+                    Log.w(RuntimeUpdater.TAG, "[apk] check failed: ${r.exceptionOrNull()?.message}")
+                    return@runOnUiThread
+                }
+                val info = r.getOrThrow()
+                apkInfo = info
+                val installed = AppUpdater.installedVersion(this)
+                val newer = AppUpdater.isNewer(installed, info.version)
+                setApkBusy(null)
+                apkInstallButton?.isEnabled = newer && info.size >= AppUpdater.MIN_APK_BYTES
+                stageView?.text = "APK：已装 $installed，最新 ${info.version}，大小 ${info.size / 1024 / 1024}MB"
+                resultView?.text = if (!newer) "APK 已是最新（或本地版本更新）" else if (info.size < AppUpdater.MIN_APK_BYTES) "Release 资产疑似残片（${info.size}B），拒绝安装；请等发布修复" else "可安装新 APK"
+                Log.i(RuntimeUpdater.TAG, "[apk] check installed=$installed latest=${info.version} size=${info.size} newer=$newer")
+            }
+        }.start()
+    }
+
+    private fun doApkInstall() {
+        val info = apkInfo ?: return
+        setApkBusy("开始下载 APK…")
+        Thread {
+            try {
+                val apk = AppUpdater.download(this, info) { pct ->
+                    runOnUiThread { progressView?.progress = pct; stageView?.text = "下载 APK… $pct%" }
+                }
+                runOnUiThread {
+                    setApkBusy(null)
+                    stageView?.text = "已下载：${apk.name}（${apk.length()}B），打开系统安装器…"
+                    runCatching { startActivity(AppUpdater.install(this, apk)) }
+                        .onFailure { stageView?.text = "打开安装器失败：${it.message}" }
+                }
+            } catch (t: Throwable) {
+                runOnUiThread {
+                    setApkBusy(null)
+                    stageView?.text = "APK 下载/安装失败：${t.message}"
+                    Log.w(RuntimeUpdater.TAG, "[apk] install failed: ${t.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun setApkBusy(text: String?) {
+        apkCheckButton?.isEnabled = text == null
+        apkInstallButton?.isEnabled = text == null && apkInfo != null && AppUpdater.isNewer(
+            AppUpdater.installedVersion(this), apkInfo?.version ?: "0")
+        if (text != null) {
+            progressView?.isIndeterminate = true
+            stageView?.text = text
+        } else {
+            progressView?.isIndeterminate = false
+        }
     }
 
     private fun button(label: String, onClick: () -> Unit): Button = Button(this).apply {

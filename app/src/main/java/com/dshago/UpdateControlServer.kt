@@ -460,6 +460,23 @@ object UpdateControlServer {
         }
     }
 
+    /** GET /apk-check：检查 GitHub 最新 Release 的 APK（不下载）。 */
+    private fun runApkCheck(ctx: Context, out: OutputStream) {
+        val installed = AppUpdater.installedVersion(ctx)
+        val r = AppUpdater.check()
+        if (r.isSuccess) {
+            val info = r.getOrThrow()
+            writeJson(out, 200, JSONObject().put("ok", true)
+                .put("installed", installed)
+                .put("latest", info.version)
+                .put("url", info.url)
+                .put("size", info.size)
+                .put("notes", info.notes))
+        } else {
+            writeJson(out, 200, errorJson("检查失败: ${r.exceptionOrNull()?.message}").put("installed", installed))
+        }
+    }
+
     private fun route(request: HttpRequest, out: OutputStream, ctx: Context) {
         val path = request.target.substringBefore('?')
 
@@ -491,6 +508,12 @@ object UpdateControlServer {
 
         if (path == "/linux-probe") {
             runLinuxProbe(ctx, out)
+            return
+        }
+
+        if (path == "/apk-check") {
+            if (request.method != "GET") { writeMethodNotAllowed(out); return }
+            runApkCheck(ctx, out)
             return
         }
 
