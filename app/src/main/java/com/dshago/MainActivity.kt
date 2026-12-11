@@ -27,6 +27,7 @@ class MainActivity : Activity() {
 
     private var activityView: View? = null
     private var fallbackWebView: WebView? = null
+    private var externalOpened = false
 
     @SuppressLint("NewApi", "PrivateApi")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,8 +48,13 @@ class MainActivity : Activity() {
         // 未预置时 ActivityView 可能停在 Cromite 首次运行页。
         // 兼容优先：Android 11（ColorOS 等）系统 WebView 可能过旧/渲染空白，因此有 Cromite
         // 内核时仍用 ActivityView；WebView 仅作为降级路径（带等待/错误提示）。
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && EmbeddedChromium.isAvailable(this)) {
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q && EmbeddedChromium.isAvailable(this)) {
+            // Android 10：ActivityView 实测稳定（云手机）。
             setupActivityView()
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Android 11+：系统 WebView 可能白屏、ActivityView 可能停在 Cromite 首次运行页；
+            // 直接交给外部浏览器（Cromite/系统浏览器），App 内显示可返回的入口，避免白屏。
+            setupExternalBrowser()
         } else {
             setupWebView()
         }
@@ -129,6 +135,43 @@ class MainActivity : Activity() {
             releaseActivityView()
             activityView = null
             setupWebView()
+        }
+    }
+
+    /** Android 11+：用外部浏览器承载 DSH（App 内只做启动器），避免 WebView/ActivityView 白屏。 */
+    private fun setupExternalBrowser() {
+        val root = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+            setBackgroundColor(0xFF101010.toInt())
+            setPadding(48, 48, 48, 48)
+        }
+        val hint = android.widget.TextView(this).apply {
+            text = "DSH AGO\n\nAndroid 11+ 使用系统浏览器承载界面（当前设备 WebView 兼容性差）。\n点击下方按钮打开；返回 App 可再次打开。"
+            setTextColor(0xFFBBBBBB.toInt())
+            textSize = 16f
+            gravity = android.view.Gravity.CENTER
+        }
+        val button = android.widget.Button(this).apply {
+            text = "在浏览器中打开 DSH"
+            setOnClickListener { openInBrowser() }
+        }
+        root.addView(hint)
+        root.addView(button)
+        setContentView(root)
+        // 首次进入自动打开一次；用户返回后停在入口页，不重复弹。
+        if (!externalOpened) {
+            externalOpened = true
+            root.postDelayed({ openInBrowser() }, 300)
+        }
+    }
+
+    private fun openInBrowser() {
+        runCatching {
+            startActivity(
+                android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(URL))
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
         }
     }
 

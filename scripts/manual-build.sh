@@ -74,7 +74,7 @@ LD_LIBRARY_PATH="$AAPT2_LD" "$AAPT2" link \
   --min-sdk-version 28 \
   --target-sdk-version 28 \
   --version-code 1 \
-  --version-name 0.2.10
+  --version-name 0.2.11
 
 # 3. javac 编译 aapt2 生成的 R.java（R 含 R.string.* / R.xml.* 等资源 id）
 echo "==> [3/8] javac R.java"
