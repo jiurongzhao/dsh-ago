@@ -1,0 +1,98 @@
+# DSH AGO：Termux 深度优化版（正式方向）
+
+> 状态：路线图（2026-12-11）。目标：把 Termux 生态（prefix + proot + rootfs）内嵌进 App，
+> 并做深度优化；DSH 与 Linux 共用入口。无 root、仅 Android。
+
+## 1. 定位
+
+- **不是**"App 里带一个 Linux"，而是**一个深度优化的 Termux 发行版**：
+  - Termux prefix（bionic 工具链）内嵌，免 bootstrap；
+  - proot + rootfs 提供完整 Linux（apt/gcc/python/node）；
+  - DSH 的 bash/终端/工具链直接使用该环境；
+  - 默认前台服务保活，无需用户手动 wakelock。
+
+## 2. 借鉴（思路，不抄代码）
+
+| 项目 | 借鉴点 |
+|---|---|
+| Termux / proot-distro | prefix + proot + rootfs 的标准布局与 RUNPATH 机制 |
+| ZeroTermux | 内置容器管理、X11、文件管理、一键环境、中文 UI |
+| Tmoe | 国内镜像源、一键换源/装包、美化与配置 |
+| Termux-X11 | 后续 GUI Linux 显示方案 |
+| AidLux | 一体化体验、Android/Linux 文件互通 |
+| Andronix / UserLAnd | rootfs 分发/安装器流程 |
+
+许可证：Termux 及多数包为 GPL/BSD/Apache；分发需附 LICENSE/NOTICE 与源码获取方式。
+
+## 3. 架构
+
+```
+APK assets
+├─ termux-prefix.tar.zst   ← usr/{bin,lib,...}（bash、git、python、proot、libtalloc…）
+├─ linux-rootfs.tar.zst    ← Alpine（默认）/ Debian（可选）
+└─ runtime.tar.zst         ← DSH（bionic node）
+App（targetSdk 28）
+├─ 首启解压 prefix → files/termux/usr（带 RUNPATH，库同 prefix）
+├─ rootfs → files/linux/rootfs
+└─ 启动：PATH=prefix/bin，proot -0 -r rootfs -b /dev -b /proc -b /sdcard
+```
+
+## 4. 深度优化项
+
+1. 免 bootstrap：prefix 随 APK，离线可用；
+2. 预装常用包（git/python/node/clang），减少首次安装；
+3. 国内镜像源预配置（清华/中科大）；
+4. 前台服务 + wakelock 默认常驻；
+5. 启动优化：prefix 解压一次、shim、PATH 预热；
+6. 存储：内部存储 prefix/rootfs；/sdcard 绑定共享；
+7. 统一入口：DSH bash/terminal → Linux 环境（解决官方 terminal 的 Android 限制）；
+8. 包缓存与去重；按需 rootfs（内置/下载二选一）；
+9. 中文界面与文档；
+10. 后续：Termux-X11 图形桌面。
+
+## 5. 阶段
+
+### Phase 1：PoC（App uid 下 proot 可运行）
+- 把 proot + libtalloc + libandroid-shmem + Alpine rootfs 部署到 **App 私有目录**；
+- 以 **App uid** 执行（不是 adb shell）；
+- 验收：`uname -a`、`apk add nodejs`、`node -v` 成功。
+
+### Phase 2：基准
+- proot vs bionic：启动、HTTP、IO、编译；
+- 产出报告，确定 rootfs 选型（Alpine vs Debian）。
+
+### Phase 3：集成
+- prefix/rootfs 进 APK assets；
+- 首启解压 + 前台服务；
+- 设置页"Linux 环境"管理（状态/重装/换源）。
+
+### Phase 4：体验优化
+- 预装包、镜像源、中文、文件互通、X11。
+
+## 6. 指标
+
+| 项 | 目标 |
+|---|---|
+| APK 增量 | ≤ 120MB（prefix+Alpine） |
+| prefix 解压 | ≤ 5s |
+| proot 启动 sh | ≤ 300ms |
+| proot 内 node 启动 | ≤ 2× bionic |
+| 包安装（git） | ≤ 30s（国内源） |
+| 后台存活 | 锁屏 30 分钟仍可用 |
+
+## 7. 风险
+
+- Android 11 SELinux/ptrace 限制（需真机实测）；
+- App uid 执行/切换工具链的限制（云手机无 passwd 条目，需 App 内触发）；
+- 双 libc 环境隔离；
+- 体积与许可证合规。
+
+## 8. PoC 进展（2026-12-11）
+
+- [x] Alpine rootfs 下载（3.8MB 压缩）；
+- [x] Termux proot + libtalloc + libandroid-shmem 获取；
+- [x] 部署到 App 私有目录（chown 10104）；
+- [ ] **App uid 执行**：云手机 adb root 下 `su 10104`/`setpriv` 均受限（无 passwd 条目 / CAP_SETGID 不足），
+      需由 **App 进程内**启动（下一步：加临时调试入口或由 App 启动脚本触发）。
+
+> 结论：linker 问题已定位为"执行环境/uid"，不是 proot 本身；下一步必须在 App 进程内验证。
