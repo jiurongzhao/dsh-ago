@@ -56,6 +56,7 @@ export PS1='\w # '
 PROF
 python3 "$REPO/scripts/alpine-install.py" stage/rootfs nodejs python3 git
 rm -rf stage/rootfs/usr/share/doc stage/rootfs/usr/share/man stage/rootfs/var/cache/apk
-chmod 755 stage/proot stage/busybox-static stage/libexec/proot/loader stage/libexec/proot/loader32
+cp "$REPO/scripts/rootfast.sh" stage/rootfast.sh
+chmod 755 stage/proot stage/busybox-static stage/rootfast.sh stage/libexec/proot/loader stage/libexec/proot/loader32
 tar -czf "$REPO/app/src/main/assets/linux-payload.tar.gz" -C stage proot busybox-static lib libexec rootfs
 ls -lh "$REPO/app/src/main/assets/linux-payload.tar.gz"
