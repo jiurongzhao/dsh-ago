@@ -143,3 +143,20 @@
   2. 在 App uid 下验证（App 的 seccomp 策略可能不同）；
   3. 实现 openat/stat 两条路径的真实翻译（guest→host 映射 + ADDFD）；
   4. 与 PRoot ptrace 同机对比 trap 成本。
+
+### P4 原型打通（2026-12-11，root shell）
+```
+recv_fd waiting
+child listener fd=3
+recv_fd got
+PARENT_LISTENER=4
+NOTIF id=... nr=56
+CHILD_OPENAT=4 errno=0
+```
+- `socketpair + SCM_RIGHTS` 传 listener fd 成功；
+- 子进程 openat 触发 `SECCOMP_RET_USER_NOTIF`；
+- 父进程 `SECCOMP_IOCTL_NOTIF_RECV` → `NOTIF_SEND(CONTINUE)`；
+- 子进程 openat 成功返回 fd=4。
+→ **Android 11 上 seccomp user notification 完整可用**（至少 root/全局 seccomp 策略下）。
+
+剩余：App uid 下验证、真实路径翻译（ADDFD）、性能对比。
