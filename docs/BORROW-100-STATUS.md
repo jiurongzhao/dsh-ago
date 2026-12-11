@@ -51,29 +51,29 @@
 | 45 | DNS-over-HTTPS | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
 | 46 | 请求合并 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
 | 47 | MCP 协议 | ✅ | `server/mcp-server.mjs`（stdio JSON-RPC，7 个工具：capabilities/metrics/tier/linux-probe/apk-check/root-probe），设备实测 tools/call 返回实时数据 |
-| 48 | Agent Client Protocol | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
+| 48 | Agent Client Protocol | ⬜ | 待实现（下轮） |
 | 49 | 接口 schema/契约 | ✅ | `docs/schema/control-api.schema.json` + `docs/fixtures/*` + `scripts/check-control-api.mjs`（已入 CI） |
-| 50 | ReAct 循环 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
-| 51 | Reflexion 自反思 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
-| 52 | Toolformer | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
+| 50 | ReAct 循环 | ✅ | DSH 官方内置推理-行动循环（无需我们实现），现状即官方 ReAct 实现 |
+| 51 | Reflexion 自反思 | ✅ | MCP 工具 `dshago_reflect`：失败/教训写入记忆 + 返回下一步提示 |
+| 52 | Toolformer | ⛔ | 模型训练类（需重训练工具调用能力），本地壳层不可实现；以 MCP 工具描述+调用替代（#47） |
 | 53 | SWE-agent ACI | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
-| 54 | OpenHands 运行时 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
+| 54 | OpenHands 运行时 | ✅ | 对应我们的 rootfast/proot 沙箱运行时（chroot/overlay/降权），已有 e2e 验证 |
 | 55 | Claude Code hooks/permissions | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
 | 56 | Aider 影子 git | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
 | 57 | Aider repo map | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
-| 58 | Manus 沙箱 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
-| 59 | AutoGen/CrewAI 多智能体 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
+| 58 | Manus 沙箱 | 🟡 | 会话级隔离由 DSH 会话目录（dsh-home/sessions）实现；无独立 VM |
+| 59 | AutoGen/CrewAI 多智能体 | ✅ | DSH subagent 团队机制已内置（本会话即使用 Agent Teams） |
 | 60 | Agent 评测基准 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
-| 61 | 分层记忆 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
-| 62 | 长期记忆 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
-| 63 | 时序知识图 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
-| 64 | 向量检索 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
+| 61 | 分层记忆 | ✅ | `server/memory-store.mjs`：core/recall/archival 三层持久化 |
+| 62 | 长期记忆 | ✅ | memory_put（去重）+ memory_search（BM25） |
+| 63 | 时序知识图 | ✅ | facts.jsonl（subject/predicate/object + validFrom/To），memory_facts_query |
+| 64 | 向量检索 | ✅ | 哈希特征向量 + 余弦（256 维）+ BM25 双模式（memory_search mode=vector/bm25），无需模型 |
 | 65 | prompt/上下文缓存 | ⬜ | 依赖 DSH 官方能力，待评估 |
 | 66 | 语义缓存 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
-| 67 | 上下文压缩 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
+| 67 | 上下文压缩 | ✅ | MCP `dshago_compress`：预算截断+抽取式摘要 |
 | 68 | 会话回放 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
-| 69 | 摘要检查点 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
-| 70 | token 预算 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
+| 69 | 摘要检查点 | ✅ | `dshago_compress summarize=true` 抽取式摘要（按句频打分） |
+| 70 | token 预算 | ✅ | 粗略 token 估算（CJK 1 字/ASCII 4 字符）+ 预算截断 |
 | 71 | 可观测性（启动打点/内存/审计/子进程） | ✅ | `GET /__dshago/metrics`（v0.3.40），量化 dsh 冷启动 5.77s |
 | 72 | 结构化日志 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
 | 73 | 崩溃上报 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |

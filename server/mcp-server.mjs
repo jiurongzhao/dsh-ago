@@ -13,6 +13,7 @@ import { createInterface } from 'node:readline'
 import { readFileSync, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { MemoryStore } from './memory-store.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const RUNTIME = process.env.DSHAGO_RUNTIME || join(HERE, '..')
@@ -96,8 +97,147 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     run: () => callControl('POST', '/v1/root-probe'),
   },
+  {
+    name: 'memory_put',
+    description: '写入一条本地记忆（分层 core/recall/archival；自动去重）',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string' },
+        layer: { type: 'string', enum: ['core', 'recall', 'archival'] },
+        tags: { type: 'array', items: { type: 'string' } },
+        sessionId: { type: 'string' },
+        kind: { type: 'string' },
+      },
+      required: ['text'],
+      additionalProperties: false,
+    },
+    run: (args) => store().put(args.text, { layer: args.layer ?? 'recall', tags: args.tags ?? [], sessionId: args.sessionId ?? null, kind: args.kind ?? 'note' }),
+  },
+  {
+    name: 'memory_search',
+    description: 'BM25 检索本地记忆（#64 的轻量替代：词法检索，无向量模型）',
+    inputSchema: {
+      type: 'object',
+      properties: { query: { type: 'string' }, topK: { type: 'integer' }, layer: { type: 'string' }, mode: { type: 'string', enum: ['bm25', 'vector'] } },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    run: (args) => {
+      const s = store()
+      const mode = args.mode ?? 'bm25'
+      const results = mode === 'vector'
+        ? s.vectorSearch(args.query, { topK: args.topK ?? 5 })
+        : s.search(args.query, { topK: args.topK ?? 5, layer: args.layer ?? null })
+      return { ok: true, mode, results }
+    },
+  },
+  {
+    name: 'memory_facts_put',
+    description: '写入时序事实（subject/predicate/object + 生效时间）',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        subject: { type: 'string' }, predicate: { type: 'string' }, object: {},
+        validFrom: { type: 'integer' }, validTo: { type: 'integer' },
+      },
+      required: ['subject', 'predicate', 'object'],
+      additionalProperties: false,
+    },
+    run: (args) => ({ ok: true, fact: store().factPut(args) }),
+  },
+  {
+    name: 'memory_facts_query',
+    description: '按 subject/predicate/时间点查询时序事实',
+    inputSchema: {
+      type: 'object',
+      properties: { subject: { type: 'string' }, predicate: { type: 'string' }, at: { type: 'integer' } },
+      required: ['subject'],
+      additionalProperties: false,
+    },
+    run: (args) => ({ ok: true, facts: store().factQuery(args) }),
+  },
+  {
+    name: 'memory_stats',
+    description: '记忆层统计（事件/分层/事实数/目录）',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    run: () => ({ ok: true, ...store().stats() }),
+  },
+  {
+    name: 'dshago_reflect',
+    description: 'Reflexion 式复盘（#51）：把失败/教训写入记忆并返回下一步建议骨架',
+    inputSchema: {
+      type: 'object',
+      properties: { failure: { type: 'string' }, lesson: { type: 'string' }, nextStep: { type: 'string' } },
+      required: ['failure', 'lesson'],
+      additionalProperties: false,
+    },
+    run: (args) => {
+      const text = `失败：${args.failure}\n教训：${args.lesson}${args.nextStep ? `\n下一步：${args.nextStep}` : ''}`
+      const saved = store().put(text, { layer: 'recall', tags: ['reflection'], kind: 'reflection' })
+      return { ok: true, saved, nextPromptHint: `先确认「${args.lesson}」，再重试原任务。` }
+    },
+  },
+  {
+    name: 'dshago_compress',
+    description: '上下文压缩（#67）与 token 预算截断（#70）：截断到 maxTokens，可选抽取式摘要',
+    inputSchema: {
+      type: 'object',
+      properties: { text: { type: 'string' }, maxTokens: { type: 'integer' }, summarize: { type: 'boolean' } },
+      required: ['text'],
+      additionalProperties: false,
+    },
+    run: (args) => {
+      const truncated = truncateToBudget(args.text, args.maxTokens ?? 2000)
+      const text = args.summarize ? extractiveSummary(truncated.text, 5) : truncated.text
+      return { ok: true, text, truncated: truncated.truncated, tokens: estimateTokens(text) }
+    },
+  }
 ]
 const BY_NAME = new Map(TOOLS.map((t) => [t.name, t]))
+
+let memory = null
+function store() {
+  if (memory === null) memory = new MemoryStore(process.env.DSH_HOME || join(RUNTIME, '..', 'dsh-home'))
+  return memory
+}
+
+/** 粗略 token 估算：ASCII 4 字符≈1 token，CJK 1 字≈1 token。 */
+function estimateTokens(text) {
+  const s = String(text ?? '')
+  const cjk = (s.match(/[\u4e00-\u9fff]/g) ?? []).length
+  const rest = s.replace(/[\u4e00-\u9fff]/g, '')
+  return cjk + Math.ceil(rest.length / 4)
+}
+
+/** 截断到 token 预算（#67/#70），保留首尾。 */
+function truncateToBudget(text, maxTokens) {
+  const s = String(text ?? '')
+  if (maxTokens <= 0 || estimateTokens(s) <= maxTokens) return { text: s, truncated: false, tokens: estimateTokens(s) }
+  const budgetChars = Math.max(64, maxTokens * 2)
+  const head = s.slice(0, Math.floor(budgetChars * 0.7))
+  const tail = s.slice(-Math.floor(budgetChars * 0.25))
+  const out = `${head}\n\n...（已按预算截断）...\n\n${tail}`
+  return { text: out, truncated: true, tokens: estimateTokens(out) }
+}
+
+/** 抽取式摘要（#69 摘要检查点）：按句子打分取 topN，无模型。 */
+function extractiveSummary(text, maxSentences = 5) {
+  const s = String(text ?? '').replace(/\s+/g, ' ').trim()
+  if (!s) return ''
+  const sentences = s.split(/(?<=[.!?。！？;；])\s*/).filter((x) => x.length > 0)
+  if (sentences.length <= maxSentences) return s
+  const freq = new Map()
+  for (const w of s.toLowerCase().matchAll(/[a-z0-9\u4e00-\u9fff]{2,}/g)) freq.set(w[0], (freq.get(w[0]) ?? 0) + 1)
+  const scored = sentences.map((sent, index) => {
+    let score = 0
+    for (const w of sent.toLowerCase().matchAll(/[a-z0-9\u4e00-\u9fff]{2,}/g)) score += freq.get(w[0]) ?? 0
+    return { index, sent, score: score / Math.max(1, sent.length) }
+  })
+  scored.sort((a, z) => z.score - a.score)
+  const picked = scored.slice(0, maxSentences).sort((a, z) => a.index - z.index)
+  return picked.map((x) => x.sent.trim()).join(' ')
+}
 
 function reply(id, result) {
   process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`)
