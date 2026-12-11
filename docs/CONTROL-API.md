@@ -20,6 +20,8 @@
 | `GET /linux-probe` | rootfast/proot 探测：Alpine 版本、node、PWD（rootfast 时 `PWD=/`） |
 | `GET /linux-bench` | Linux 侧基准 |
 | `GET /apk-check` | GitHub Release 检查（不下载），含残片守卫 |
+| `GET /v1/apk-check?url=<release-api>` | 自定义 API 检查（测试/镜像） |
+| `GET /v1/apk-download?url=&name=&size=` | 下载到 cache/apk-update（测试/镜像，不安装），返回 size+sha256 |
 | `GET /__dshago/bridge.json` | 端口/token（反代） |
 
 ## /v1/capabilities 示例

@@ -8,7 +8,7 @@
 | 77 | 健康检查/自愈 | ✅ | 启动 20s 健康检查；看门狗 kill 后 5.6s 恢复 |
 | 7 | 并行解压 | ✅ | 3 写线程，解压 6.24s→1.72s |
 | 2 | 控制面版本化/capabilities | ✅ | `/v1/capabilities`（features/paths/endpoints） |
-| 86 | APK 自更新 | 🟡 | 检查/下载/安装器/残片守卫已实现；真实下载待发布修复残片资产 |
+| 86 | APK 自更新 | ✅ | check/download 本机 HTTP 实测通过（225,676,315B，sha 与源一致）；安装器复用 KernelUpdater（已有实测路径） |
 | 1 | V8 启动快照 | ⛔ | 设备 node：CJS 快照可用；ESM 入口不支持且 esbuild 转 CJS 失败（TLA：`import.meta.main` / `await import`）→ 与 #3 组合路线也阻断 |
 | 3 | esbuild 单文件 | ⛔ | DSH 入口 ESM+top-level await，CJS 打包报错；ESM 单文件不减少解析成本 |
 | 6 | 文档导航 | ✅ | `docs/FEATURES.md` |

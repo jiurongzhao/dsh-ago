@@ -506,6 +506,42 @@ object UpdateControlServer {
         writeJson(out, 200, body)
     }
 
+    /** GET /v1/apk-check?url=<release api>：检查（可自定义 API，测试用）。 */
+    private fun runApkCheckUrl(ctx: Context, out: OutputStream, apiUrl: String?) {
+        val installed = AppUpdater.installedVersion(ctx)
+        val r = AppUpdater.check(apiUrl ?: "https://api.github.com/repos/jiurongzhao/dsh-ago/releases/latest")
+        if (r.isSuccess) {
+            val info = r.getOrThrow()
+            writeJson(out, 200, JSONObject().put("ok", true)
+                .put("installed", installed).put("latest", info.version)
+                .put("url", info.url).put("size", info.size).put("notes", info.notes))
+        } else {
+            writeJson(out, 200, errorJson("检查失败: ${r.exceptionOrNull()?.message}").put("installed", installed))
+        }
+    }
+
+    /** GET /v1/apk-download?url=&name=&size=：下载到 cache/apk-update（测试/镜像用，不安装）。 */
+    private fun runApkDownload(ctx: Context, out: OutputStream, url: String?, name: String, declaredSize: Long) {
+        if (url.isNullOrBlank()) { writeJson(out, 400, errorJson("缺少 url")); return }
+        try {
+            val apk = AppUpdater.downloadTo(ctx, url, declaredSize, name) { }
+            writeJson(out, 200, JSONObject().put("ok", true)
+                .put("path", apk.absolutePath).put("size", apk.length())
+                .put("sha256", sha256(apk)))
+        } catch (t: Throwable) {
+            writeJson(out, 200, errorJson("下载失败: ${t.message}"))
+        }
+    }
+
+    private fun sha256(file: java.io.File): String = runCatching {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(256 * 1024)
+            while (true) { val n = input.read(buf); if (n < 0) break; md.update(buf, 0, n) }
+        }
+        md.digest().joinToString("") { "%02x".format(it) }
+    }.getOrDefault("")
+
     private fun route(request: HttpRequest, out: OutputStream, ctx: Context) {
         val path = request.target.substringBefore('?')
 
@@ -550,6 +586,24 @@ object UpdateControlServer {
         if (path == "/v1/capabilities") {
             if (request.method != "GET") { writeMethodNotAllowed(out); return }
             runCapabilities(ctx, out)
+            return
+        }
+
+        if (path == "/v1/apk-check") {
+            if (request.method != "GET") { writeMethodNotAllowed(out); return }
+            val url = request.target.substringAfter("url=", "").substringBefore('&')
+            runApkCheckUrl(ctx, out, url.ifBlank { null })
+            return
+        }
+
+        if (path == "/v1/apk-download") {
+            if (request.method != "GET") { writeMethodNotAllowed(out); return }
+            val q = request.target.substringBefore('?')
+            val params = request.target.substringAfter('?', "").split('&').mapNotNull {
+                val i = it.indexOf('='); if (i <= 0) null else it.substring(0, i) to it.substring(i + 1)
+            }.toMap()
+            runApkDownload(ctx, out, params["url"], params["name"] ?: "dshago-test.apk",
+                (params["size"] ?: "0").toLongOrNull() ?: 0L)
             return
         }
 

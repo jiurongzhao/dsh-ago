@@ -46,9 +46,9 @@ object AppUpdater {
         ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "0"
     }.getOrDefault("0")
 
-    /** 检查最新 Release；网络/解析失败返回 error 字符串。 */
-    fun check(): Result<Info> = runCatching {
-        val conn = (URL(API).openConnection() as HttpURLConnection).apply {
+    /** 检查最新 Release；可传自定义 API URL（测试/镜像用）。 */
+    fun check(apiUrl: String = API): Result<Info> = runCatching {
+        val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
             connectTimeout = 10_000
             readTimeout = 15_000
             setRequestProperty("User-Agent", USER_AGENT)
@@ -82,20 +82,24 @@ object AppUpdater {
     }
 
     /** 下载到 cache/apk-update/；返回本地 APK 文件。 */
-    fun download(ctx: Context, info: Info, onProgress: (Int) -> Unit = {}): File {
+    fun download(ctx: Context, info: Info, onProgress: (Int) -> Unit = {}): File =
+        downloadTo(ctx, info.url, info.size, "dshago-${info.version}.apk", onProgress)
+
+    /** 通用 URL 下载（测试/镜像用）：落到 cache/apk-update/<fileName>。 */
+    fun downloadTo(ctx: Context, url: String, size: Long, fileName: String, onProgress: (Int) -> Unit = {}): File {
         val dir = File(ctx.cacheDir, "apk-update").apply { mkdirs() }
-        val out = File(dir, "dshago-${info.version}.apk")
-        if (out.isFile && out.length() == info.size && info.size > 0) return out
+        val out = File(dir, fileName)
+        if (out.isFile && out.length() == size && size > 0) return out
         val tmp = File(dir, "${out.name}.part")
-        val conn = (URL(info.url).openConnection() as HttpURLConnection).apply {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
-            readTimeout = 60_000
+            readTimeout = 120_000
             setRequestProperty("User-Agent", USER_AGENT)
             instanceFollowRedirects = true
         }
         try {
             if (conn.responseCode != 200) throw java.io.IOException("下载 HTTP ${conn.responseCode}")
-            val total = conn.contentLengthLong.takeIf { it > 0 } ?: info.size
+            val total = conn.contentLengthLong.takeIf { it > 0 } ?: size
             var done = 0L
             conn.inputStream.use { input ->
                 FileOutputStream(tmp).use { output ->
