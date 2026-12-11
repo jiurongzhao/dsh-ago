@@ -418,6 +418,24 @@ object UpdateControlServer {
         }
     }
 
+    /** 临时：以 App uid 执行 files/linux/<name>（seccomp user-notif 能力测试）。 */
+    private fun runBinary(ctx: Context, out: OutputStream, name: String) {
+        try {
+            val f = java.io.File(ctx.filesDir, "linux/$name")
+            if (!f.isFile) { writeJson(out, 500, errorJson("missing $name")); return }
+            val pb = ProcessBuilder(f.absolutePath)
+            pb.directory(java.io.File(ctx.filesDir, "linux"))
+            pb.redirectErrorStream(true)
+            val proc = pb.start()
+            val text = proc.inputStream.bufferedReader().readText()
+            val done = proc.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)
+            if (!done) proc.destroyForcibly()
+            writeJson(out, 200, JSONObject().put("ok", done).put("output", text.take(4000)))
+        } catch (t: Throwable) {
+            writeJson(out, 500, errorJson("binary 失败: ${t.message}"))
+        }
+    }
+
     private fun route(request: HttpRequest, out: OutputStream, ctx: Context) {
         val path = request.target.substringBefore('?')
 
@@ -429,6 +447,11 @@ object UpdateControlServer {
 
         if (!isAuthorized(request)) {
             writeJson(out, 401, errorJson("unauthorized"))
+            return
+        }
+
+        if (path == "/linux-notchk") {
+            runBinary(ctx, out, "notif3")
             return
         }
 

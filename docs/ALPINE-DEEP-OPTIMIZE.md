@@ -160,3 +160,18 @@ CHILD_OPENAT=4 errno=0
 → **Android 11 上 seccomp user notification 完整可用**（至少 root/全局 seccomp 策略下）。
 
 剩余：App uid 下验证、真实路径翻译（ADDFD）、性能对比。
+
+### P4 App uid 验证通过（2026-12-11）
+通过 App 内临时接口（App 进程 uid 10104）执行同一静态测试程序：
+```
+recv_fd waiting
+child listener fd=3
+recv_fd got
+PARENT_LISTENER=4
+NOTIF id=... nr=56
+CHILD_OPENAT=4 errno=0
+DONE
+```
+→ **Android App（非 root shell）环境下 seccomp user notification 完整可用**：
+NEW_LISTENER、SCM_RIGHTS 传 fd、NOTIF_RECV/NOTIF_SEND(CONTINUE) 全部成功。
+这是替代 ptrace 的可行性关键验证。
