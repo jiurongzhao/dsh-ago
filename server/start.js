@@ -979,6 +979,8 @@ function buildDshEnv(plan) {
   const bashShimDir = ensureBashShim();
   if (bashShimDir !== null) {
     env.PATH = `${bashShimDir}${path.delimiter}${env.PATH ?? ''}`;
+    const shimShell = path.join(bashShimDir, 'bash');
+    if (fs.existsSync(shimShell)) env.SHELL = shimShell;
   }
 
   // flock 重定向**最早**装（所有档位）：必须在任何业务模块 import flock 之前把
@@ -2017,9 +2019,10 @@ function serveTier(req, res, url) {
       removed: remove,
       ...tierSummary(file, { default: current.doc.default ?? null, sessions }),
     });
-  }).catch(() => {
-    if (!res.headersSent) sendModeJson(res, 400, { ok: false, error: 'invalid body' });
+  }).catch((error) => {
+    if (!res.headersSent) sendModeJson(res, error && error.tooLarge ? 413 : 400, { ok: false, error: error && error.tooLarge ? 'body too large' : 'invalid body' });
     else if (!res.destroyed) res.destroy();
+    if (error && error.tooLarge) req.destroy();
   });
 }
 
@@ -2058,8 +2061,10 @@ function readRequestBody(req, limit) {
     req.on('data', (chunk) => {
       size += chunk.length;
       if (size > limit) {
-        reject(new Error('body too large'));
-        req.destroy();
+        const error = new Error('body too large');
+        error.tooLarge = true;
+        reject(error);
+        req.resume(); // 丢弃剩余数据，让调用方回 413 后再由调用方关闭
         return;
       }
       chunks.push(chunk);
@@ -2108,9 +2113,10 @@ function serveMode(req, res) {
     console.log(`[mode] 推理模型档位 → ${saved.tier}（推荐 ${saved.recommendedEffort}，${modeProfileFile()}）`
       + `${saved.tier === MEMBRANE_TIER ? '' : `；当前实例 tier=${MEMBRANE_TIER}，进程级收紧自下次启动生效`}`);
     sendModeJson(res, 200, { ok: true, ...saved });
-  }).catch(() => {
-    if (!res.headersSent) sendModeJson(res, 400, { ok: false, error: 'invalid body' });
+  }).catch((error) => {
+    if (!res.headersSent) sendModeJson(res, error && error.tooLarge ? 413 : 400, { ok: false, error: error && error.tooLarge ? 'body too large' : 'invalid body' });
     else if (!res.destroyed) res.destroy();
+    if (error && error.tooLarge) req.destroy();
   });
 }
 
@@ -2246,9 +2252,10 @@ function serveOperator(req, res, url) {
       console.error(`[operator] ${opId} 调用失败：`, error.message);
       sendModeJson(res, 500, { ok: false, error: `operator call failed: ${error.message}` });
     });
-  }).catch(() => {
-    if (!res.headersSent) sendModeJson(res, 400, { ok: false, error: 'invalid body' });
+  }).catch((error) => {
+    if (!res.headersSent) sendModeJson(res, error && error.tooLarge ? 413 : 400, { ok: false, error: error && error.tooLarge ? 'body too large' : 'invalid body' });
     else if (!res.destroyed) res.destroy();
+    if (error && error.tooLarge) req.destroy();
   });
 }
 
