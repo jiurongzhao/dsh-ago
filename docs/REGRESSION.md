@@ -20,3 +20,15 @@
 1. 修复 GitHub v0.3.22 残片 APK（5.7MB）→ 用 `scripts/publish-github.sh` 发 v0.3.34；
 2. 发布后校验 APK size=222,755,867、sha256 一致；
 3. 用 `/v1/apk-check` 在设备上验证“可更新”状态。
+
+## deep 档 + root 授予验证（v0.3.36）
+
+- 新增 `GET/POST /v1/root-probe`（用户触发一次 su，更新 RootBootstrap 状态；不主动探测）；
+- 实测：`{"granted":true,"state":"GRANTED","output":"uid=0(root)..."}`；
+- 切 deep-research 重启后：
+  ```
+  tier=deep-research pm=on root=GRANTED cgroup=on rlimit=on(sh 包装) seccomp=on ptrace=on fuse=skip
+  cgroup：su -c 把 pid 放入 dsh-cgroup（pids 512 / memory 1G / cpu 50%）
+  ```
+- fuse 仍 skip：fuse-guard 以 App uid 运行，mount 需 CAP_SYS_ADMIN（EPERM）；后续可用 su 包装 mount 解决（记录为已知限制）。
+- 验证后已把 tier 恢复 thinking。

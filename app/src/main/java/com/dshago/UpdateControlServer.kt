@@ -542,6 +542,21 @@ object UpdateControlServer {
         md.digest().joinToString("") { "%02x".format(it) }
     }.getOrDefault("")
 
+    /** GET/POST /v1/root-probe：用户触发的 root 探测（会触发一次 su；成功后深控可用 root 能力）。 */
+    private fun runRootProbe(ctx: Context, out: OutputStream) {
+        try {
+            val stdout = RootBootstrap.runAsRootOut(ctx, "id", 15_000)
+            val granted = stdout.contains("uid=0")
+            writeJson(out, 200, JSONObject()
+                .put("ok", true)
+                .put("granted", granted)
+                .put("state", RootBootstrap.cachedStateName(ctx))
+                .put("output", stdout.trim().take(200)))
+        } catch (t: Throwable) {
+            writeJson(out, 200, errorJson("root 探测失败: ${t.message}"))
+        }
+    }
+
     private fun route(request: HttpRequest, out: OutputStream, ctx: Context) {
         val path = request.target.substringBefore('?')
 
@@ -586,6 +601,12 @@ object UpdateControlServer {
         if (path == "/v1/capabilities") {
             if (request.method != "GET") { writeMethodNotAllowed(out); return }
             runCapabilities(ctx, out)
+            return
+        }
+
+        if (path == "/v1/root-probe") {
+            if (request.method != "GET" && request.method != "POST") { writeMethodNotAllowed(out); return }
+            runRootProbe(ctx, out)
             return
         }
 
