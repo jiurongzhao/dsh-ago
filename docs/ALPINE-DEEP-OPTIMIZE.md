@@ -320,3 +320,11 @@ find_ms=0
 - DNS：启动自动写 /etc/resolv.conf（223.5.5.5 / 119.29.29.29），apk/git 可用；
 - 环境：TMPDIR=/tmp、LANG=C.UTF-8、NODE_COMPILE_CACHE=/var/cache/node、npm cache；
 - 验证：apk update ✅（14 packages）、gcc 13.2.1 编译 hello 0.03s（tmpfs）、node 原生 39ms/次、短命令 1.3ms。
+
+## 18. 冷启动测量与优化（v0.3.22）
+
+- 实测（同机）：首启解压 6.2s（zstd，20932 条目/705MB）+ node/dsh 启动 7.0s ≈ 13.2s；
+  已初始化冷启动 ≈ 5.7-6.7s；BootReceiver 已在开机预热（真实开机后 ≈ 0）。
+- 优化①：初始化标记改为「assets 长度」而非 versionName → 版本升级但资产未变时**跳过 6.2s 解压**（实测 14.5s → 5.7s）。
+- 尝试②：NODE_COMPILE_CACHE（V8 code cache 思路）——Env 已注入 dsh 子进程，但 vendor 以 ESM 为主，缓存仅 12KB，**无可测收益**。
+- 结论：剩余冷启动瓶颈是 node 加载 100MB JS（6714 文件）~3.5-7s；下一步只有 V8 snapshot 或 esbuild 单文件打包能显著改变。

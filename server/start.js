@@ -1534,7 +1534,13 @@ dshChild = spawn(
   RLIMIT_WRAP === null ? DSH_INNER_ARGS : ['-c', RLIMIT_WRAP.shText, DSH_INNER_BIN, ...DSH_INNER_ARGS],
   {
     cwd: DSH_VENDOR,
-    env: { ...MEMBRANE_ENV, ...(PTRACE.on ? PTRACE.policy.env : {}), ...(FUSE.on ? FUSE.policy.env : {}) },
+    env: {
+      ...MEMBRANE_ENV,
+      ...(PTRACE.on ? PTRACE.policy.env : {}),
+      ...(FUSE.on ? FUSE.policy.env : {}),
+      // V8 编译缓存：首次冷启动填充，后续启动跳过 JS 解析/编译（V8 code cache 思路）
+      NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE || path.join(DSH_HOME_DIR, 'cache', 'node-compile-cache'),
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   },
 );

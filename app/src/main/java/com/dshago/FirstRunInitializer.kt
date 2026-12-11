@@ -55,7 +55,38 @@ object FirstRunInitializer {
     /** 是否已初始化（标记文件存在且版本一致）。 */
     fun isInitialized(ctx: Context): Boolean {
         val marker = File(ctx.filesDir, MARKER_NAME)
-        return marker.exists() && marker.readText().trim() == currentVersion(ctx)
+        if (!marker.exists()) return false
+        val text = runCatching { marker.readText().trim() }.getOrNull() ?: return false
+        // 新格式：JSON，按 assets 长度判断是否真的需要重新解压（版本升级但资产未变则跳过）。
+        if (text.startsWith("{")) {
+            return runCatching {
+                val obj = org.json.JSONObject(text)
+                obj.optLong("runtimeLen", -1) == runtimeAssetLen(ctx) &&
+                    obj.optLong("linuxLen", -1) == linuxAssetLen(ctx)
+            }.getOrDefault(false)
+        }
+        return text == currentVersion(ctx)
+    }
+
+    /** runtime 资产长度（无资产返回 -1）。 */
+    private fun runtimeAssetLen(ctx: Context): Long {
+        val name = when {
+            hasTarZst(ctx) -> "runtime.tar.zst"
+            hasTarGz(ctx) -> "runtime.tar.gz"
+            else -> return -1
+        }
+        return runCatching {
+            ctx.assets.openFd(name).use { it.length }
+        }.getOrElse {
+            runCatching { ctx.assets.open(name).use { it.available().toLong() } }.getOrDefault(-1L)
+        }
+    }
+
+    /** linux payload 资产长度。 */
+    private fun linuxAssetLen(ctx: Context): Long = runCatching {
+        ctx.assets.openFd("linux-payload.tar.gz").use { it.length }
+    }.getOrElse {
+        runCatching { ctx.assets.open("linux-payload.tar.gz").use { it.available().toLong() } }.getOrDefault(-1L)
     }
 
     /**
@@ -239,8 +270,12 @@ object FirstRunInitializer {
     /** 写初始化标记（内容 = versionName）。 */
     private fun writeMarker(ctx: Context) {
         runCatching {
-            File(ctx.filesDir, MARKER_NAME).writeText(currentVersion(ctx))
-            log("已写标记 $MARKER_NAME=${currentVersion(ctx)}")
+            val obj = org.json.JSONObject()
+                .put("version", currentVersion(ctx))
+                .put("runtimeLen", runtimeAssetLen(ctx))
+                .put("linuxLen", linuxAssetLen(ctx))
+            File(ctx.filesDir, MARKER_NAME).writeText(obj.toString())
+            log("已写标记 $MARKER_NAME=${obj}")
         }.onFailure {
             log("写标记失败：${it.message}")
         }
