@@ -340,6 +340,17 @@ build_stage() {
       -delete 2>/dev/null || true
   done
 
+  # 进一步瘦身（运行时用不到）：重复 deepseek-ai 树、TS 源/声明、文档、非 Android 原生二进制。
+  echo "==> 裁剪 vendor 重复树/TS 源/文档/非 Android 原生"
+  rm -rf "$STAGE/vendor-current/deepseek-ai"
+  for root in "$STAGE/vendor-current" "$STAGE/server/node_modules"; do
+    [ -d "$root" ] || continue
+    find "$root" -type f \( -name '*.d.ts' -o -name '*.ts' -o -name '*.map' \) -delete 2>/dev/null || true
+    find "$root" -type f \( -name 'README*' -o -name 'CHANGELOG*' \) -delete 2>/dev/null || true
+    find "$root" -type d \( -name docs -o -name examples -o -name example \) -prune -exec rm -rf {} + 2>/dev/null || true
+    find "$root" -type f -name '*.node' ! -path '*android*' -delete 2>/dev/null || true
+  done
+
   # 官方设置页插件随 runtime 交付（plugin/ 下所有 @dshago 插件）。
   #   plugin/                       → start.js 遍历它作为多个 --patch 叠加（cordis.patch.yml 就在包目录里）
   #   node_modules/@dshago/<name>   → patch 行写的是包名；runtime 以 DSH_HOME=<root>/.dsh 启动，
