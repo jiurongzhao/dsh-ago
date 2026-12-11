@@ -250,3 +250,18 @@ CHILD_READ n=7 [3.20.3
 真实路径翻译再加 readv/open/ADDFD 后是 PRoot 的 1.8×。
 即：在 Android 11/该内核上，**per-syscall seccomp user-notif 无法优于 PRoot**，
 除非能批量处理/避免每次 ioctl（内核不提供批量接口）。
+
+## 13. rootfast PoC（2026-12-11，云手机 root）
+
+`chroot <rootfs> /bin/sh -c '/bin/busybox find / -type f'` 实测：
+
+| 方式 | find 耗时 |
+|---|---|
+| proot（Termux 版） | 144 ms |
+| **chroot（rootfast）** | **6 ms** |
+| 原生直接 find 同 rootfs | 3 ms |
+
+→ rootfast ≈ 原生（6 vs 3ms），比 proot 快 **~24×**；与 Cortex（原生 namespace 容器）同属"零翻译"级别。
+注意：chroot 下 `/usr/bin/node` 目前报 not found（rootfs 内文件存在），需排查 chroot 后路径/权限。
+目标要求"超过 Cortex"：Cortex 本身是原生容器，rootfast 只能**持平原生**，无法有意义地"大幅超过"；
+对 proot/Termux 则是 24× 提升。
