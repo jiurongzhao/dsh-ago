@@ -119,3 +119,31 @@ proot error: execve("/bin/busybox"): No such file or directory
 4. 或采用 Termux 的 **`--link2symlink`/`-0`** 参数组合与 `proot-distro` 的完整启动参数。
 
 > 结论：proot 本身体验已跑通到 exec 阶段，剩余是 rootfs/loader 翻译问题；继续按 2→3→1 顺序排查。
+
+## 10. P1 通过（2026-12-11，重大进展）
+
+### 根因与修复
+1. **Termux proot 需要独立 loader**：`$PREFIX/libexec/proot/loader`；不在 PATH 找，默认路径为 Termux 前缀。
+   - 修复：把 `loader`/`loader32` 随包，启动时设 `PROOT_LOADER=<dir>/libexec/proot/loader`；
+2. **rootfs 内 busybox 绝对符号链接**（`/bin/uname -> /bin/busybox`）在 proot 下解析异常；
+   - 修复：打包时改为**相对链接**（`uname -> busybox`）；
+3. guest `PATH` 默认空：启动脚本设 `PATH=/bin:/usr/bin`；
+4. `TMPDIR/PROOT_TMP_DIR` 指向 App cache，避免 f2fs 探测权限告警。
+
+### 实测
+- 以 **App uid** 启动 Termux proot + Alpine 3.20.3 成功：
+  ```
+  Linux localhost 5.10.134-... aarch64 Linux
+  3.20.3
+  ```
+- 端到端耗时（HTTP 探测：proot 启动 + busybox sh + uname + cat）：**~111ms**（5 次稳定）。
+
+### 剩余
+- `id` 等 `/usr/bin` 下的绝对符号链接也要相对化（打包脚本统一处理）；
+- 下一步 P2 基准：proot 内 node 启动/HTTP/IO/编译 vs bionic；
+- 然后 P3 集成：assets 放 proot+loader+libs+rootfs，App 首启解压、前台服务、设置页管理。
+
+### 产品化要点
+- App 自己解压文件 → SELinux 上下文自动为 app_data_file，无需 root/chcon；
+- 启动环境：`LD_LIBRARY_PATH`、`PROOT_LOADER`、`TMPDIR`、`PATH`；
+- 两个包管理：Termux prefix（bionic）与 Alpine（musl）分开。
