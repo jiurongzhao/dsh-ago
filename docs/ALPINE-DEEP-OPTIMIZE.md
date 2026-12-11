@@ -175,3 +175,16 @@ DONE
 → **Android App（非 root shell）环境下 seccomp user notification 完整可用**：
 NEW_LISTENER、SCM_RIGHTS 传 fd、NOTIF_RECV/NOTIF_SEND(CONTINUE) 全部成功。
 这是替代 ptrace 的可行性关键验证。
+
+## 10. 阶段结论（8 轮目标截止）
+
+- P0 完成：基线数据与静态 PRoot 构建链路（talloc 源码编译、静态 proot）；
+- P1 失败：seccomp 过滤裁剪 find 153ms（基线 144ms）；
+- P2 失败：canonicalize 缓存 find 164ms；
+- P3 前提被数据否定：syscall 热路径无 talloc 分配；
+- P4 **机制验证成功（root shell 与 App uid 双环境）**：
+  NEW_LISTENER + SCM_RIGHTS + NOTIF_RECV/SEND(CONTINUE) + openat 放行全部通过；
+- 未完成：真实路径翻译（ADDFD）、性能对比、v0.3.8 发布。
+
+结论：P4 是唯一被实测证明可行的方向，但完整 translator 是下一阶段工程（数周级）。
+本目标按验收线（find ≤120ms + 发布）**未达成**，阻塞于实现规模而非可行性。
