@@ -12,6 +12,9 @@
 | 1 | V8 启动快照 | ⛔ | 设备 node：CJS 快照可用；ESM 入口不支持且 esbuild 转 CJS 失败（TLA：`import.meta.main` / `await import`）→ 与 #3 组合路线也阻断 |
 | 3 | esbuild 单文件 | ⛔ | DSH 入口 ESM+top-level await，CJS 打包报错；ESM 单文件不减少解析成本 |
 | 6 | 文档导航 | ✅ | `docs/FEATURES.md` |
+| 93 | CI 护栏 | ✅ | `scripts/ci-check.sh`（语法/单测/payload/版本一致性），本地 CI OK |
+| 100 | 原子发布+回滚 | ✅ | `scripts/publish-github.sh`（残片守卫、删旧版、回读校验）；`docs/RELEASE.md` |
+| 49 | 接口 schema/契约 | 🟡 | `docs/CONTROL-API.md`（端点/错误码约定）；机器可校验 schema 未做 |
 | 8 | 用户数据分层 | ✅ | `files/dsh-home` 与引擎解耦（修复回滚丢会话） |
 | 27 | noatime | ✅ | rootfast 挂载 noatime |
 | 25 | overlayfs | ✅ | rootfast overlay rootfs |
