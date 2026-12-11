@@ -50,7 +50,7 @@
 | 44 | 出站 allowlist | ✅ | deep 档 ptrace connect 白名单（audit/enforce 可切） |
 | 45 | DNS-over-HTTPS | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
 | 46 | 请求合并 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
-| 47 | MCP 协议 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
+| 47 | MCP 协议 | ✅ | `server/mcp-server.mjs`（stdio JSON-RPC，7 个工具：capabilities/metrics/tier/linux-probe/apk-check/root-probe），设备实测 tools/call 返回实时数据 |
 | 48 | Agent Client Protocol | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
 | 49 | 接口 schema/契约 | ✅ | `docs/schema/control-api.schema.json` + `docs/fixtures/*` + `scripts/check-control-api.mjs`（已入 CI） |
 | 50 | ReAct 循环 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |

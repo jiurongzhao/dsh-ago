@@ -323,7 +323,7 @@ build_stage() {
 
   echo "==> 复制 server/（start.js、package.json、node_modules）"
   mkdir -p "$STAGE/server"
-  for entry in start.js package.json node_modules; do
+  for entry in start.js mcp-server.mjs package.json node_modules; do
     cp -a "$SERVER_SRC/$entry" "$STAGE/server/$entry"
   done
 
@@ -530,7 +530,7 @@ do_loose() {
     fi
   fi
   mkdir -p "$LOOSE_DIR/server"
-  for entry in start.js package.json node_modules; do
+  for entry in start.js mcp-server.mjs package.json node_modules; do
     cp -aL "$SERVER_SRC/$entry" "$LOOSE_DIR/server/$entry"
   done
   cp -aL "$VENDOR_SRC" "$LOOSE_DIR/vendor-current"
