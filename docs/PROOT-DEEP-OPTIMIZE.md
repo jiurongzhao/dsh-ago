@@ -160,3 +160,30 @@ App(uid 10104)
 - App 首启解压（app 自己解压 → 正确 SELinux 上下文）；
 - 启动环境：`LD_LIBRARY_PATH`、`PROOT_LOADER`、`TMPDIR/PROOT_TMP_DIR`、`PATH`；
 - 前台服务保活 + 设置页 Linux 环境管理（状态/重装/换源）。
+
+## 10. P3 集成完成（2026-12-11）
+
+### 实现
+- 新增 `scripts/pack-linux.sh`：可复现地下载 Alpine 3.20.3 + Termux proot/libtalloc/shmem + busybox-static，
+  生成 `app/src/main/assets/linux-payload.tar.gz`（**4.6MB**）；
+  - rootfs 内所有绝对符号链接**统一改写为相对链接**；
+- 新增 `app/src/main/java/com/dshago/LinuxEnvironment.kt`：
+  - 首启在后台解压 `linux-payload.tar.gz` → `files/linux/`；
+  - `.ready` 版本标记，资产升级会重新解压；
+  - App 自己解压 → SELinux 上下文天然正确（无需 root/chcon）；
+- 调试接口改为优先使用 `files/linux`（保留 linux-poc 回退）；
+- 环境变量：`PROOT_LOADER`、`LD_LIBRARY_PATH=<dir>/lib:<dir>`、`TMPDIR/PROOT_TMP_DIR`。
+
+### 实测（云手机，App uid 10104，无 root）
+```
+Linux localhost 5.10.134-... aarch64 Linux
+3.20.3
+uid=10104 gid=10104 groups=3003,9997,20104,50104
+```
+- APK：190,561,307 → **191,220,763 B**（+4.6MB payload）；
+- 解压后：`files/linux/{proot,busybox-static,lib/,libexec/proot/,rootfs/}`。
+
+### 已具备
+- proot + Alpine 完整 Linux 环境随 APK 分发；
+- 前台服务 `DshServerService` 已存在（dataSync 类型），保活 node；
+- 剩余：设置页"Linux 环境"管理 UI（状态/重装/换源）、把 Linux 环境接入 DSH 终端/工具链。

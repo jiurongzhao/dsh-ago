@@ -327,6 +327,103 @@ object UpdateControlServer {
     }
 
     // ================================================================ 路由
+    /** 临时调试：在 App uid 下用 proot 跑 Alpine，验证完整 Linux PoC。 */
+    private fun runLinuxProbe(ctx: Context, out: OutputStream) {
+        try {
+            val dir = LinuxEnvironment.readyRoot(ctx) ?: java.io.File(ctx.filesDir, "linux-poc")
+            val proot = java.io.File(dir, "proot")
+            val rootfs = java.io.File(dir, "rootfs")
+            if (!proot.exists() || !rootfs.exists()) {
+                writeJson(out, 500, errorJson("linux-poc 未部署（缺 proot/rootfs）"))
+                return
+            }
+            val pb = ProcessBuilder(
+                proot.absolutePath, "-r", rootfs.absolutePath, "-w", "/",
+                "/bin/busybox", "sh", "-c", "export PATH=/bin:/usr/bin; uname -a; cat /etc/alpine-release; id"
+            )
+            pb.directory(dir)
+            pb.environment()["LD_LIBRARY_PATH"] = java.io.File(dir, "lib").absolutePath + ":" + dir.absolutePath
+            val tmp = java.io.File(ctx.cacheDir, "proot-tmp").apply { mkdirs() }
+            pb.environment()["TMPDIR"] = tmp.absolutePath
+            pb.environment()["PROOT_TMP_DIR"] = tmp.absolutePath
+            pb.environment()["PROOT_LOADER"] = java.io.File(dir, "libexec/proot/loader").absolutePath
+            pb.redirectErrorStream(true)
+            val proc = pb.start()
+            val text = proc.inputStream.bufferedReader().readText()
+            val done = proc.waitFor(20, java.util.concurrent.TimeUnit.SECONDS)
+            if (!done) proc.destroyForcibly()
+            writeJson(out, 200, JSONObject()
+                .put("ok", done)
+                .put("code", if (done) proc.exitValue() else -1)
+                .put("output", text.take(4000)))
+        } catch (t: Throwable) {
+            writeJson(out, 500, errorJson("probe 失败: ${t.message}"))
+        }
+    }
+
+    /** P2.1 基准：拆分 proot 启动/执行开销（App uid）。 */
+    private fun runLinuxBench(ctx: Context, out: OutputStream) {
+        try {
+            val dir = LinuxEnvironment.readyRoot(ctx) ?: java.io.File(ctx.filesDir, "linux-poc")
+            val proot = java.io.File(dir, "proot")
+            val rootfs = java.io.File(dir, "rootfs")
+            val loader = java.io.File(dir, "libexec/proot/loader")
+            val hello = java.io.File(rootfs, "bin/hello-static")
+            val bbs = java.io.File(rootfs, "busybox-static")
+            if (!proot.exists() || !rootfs.exists() || !loader.exists()) {
+                writeJson(out, 500, errorJson("linux-poc 未部署完整"))
+                return
+            }
+            val tmp = java.io.File(ctx.cacheDir, "proot-tmp").apply { mkdirs() }
+            fun env(): MutableMap<String, String> = HashMap<String, String>().apply {
+                put("LD_LIBRARY_PATH", java.io.File(dir, "lib").absolutePath + ":" + dir.absolutePath)
+                put("PROOT_LOADER", loader.absolutePath)
+                put("TMPDIR", tmp.absolutePath)
+                put("PROOT_TMP_DIR", tmp.absolutePath)
+            }
+            fun timeRun(cmd: List<String>, cwd: java.io.File, envs: Map<String, String>): Long {
+                val t0 = System.nanoTime()
+                val pb = ProcessBuilder(cmd).directory(cwd)
+                pb.environment().putAll(envs)
+                val proc = pb.start()
+                proc.inputStream.readBytes()
+                proc.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)
+                return (System.nanoTime() - t0) / 1_000_000
+            }
+            val prootTrue = (1..10).map {
+                timeRun(listOf(proot.absolutePath, "-r", rootfs.absolutePath, "-w", "/", "/bin/busybox", "true"), dir, env())
+            }.sorted()
+            val directTrue = (1..10).map {
+                timeRun(listOf(hello.absolutePath), dir, emptyMap())
+            }.sorted()
+            val nativeFind = (1..5).map {
+                timeRun(listOf(bbs.absolutePath, "find", rootfs.absolutePath, "-type", "f"), dir, emptyMap())
+            }.sorted()
+            val prootFind = (1..5).map {
+                timeRun(listOf(proot.absolutePath, "-r", rootfs.absolutePath, "-w", "/", "/busybox-static", "find", "/", "-type", "f"), dir, env())
+            }.sorted()
+            val envNoSec = env().apply { put("PROOT_NO_SECCOMP", "1") }
+            val prootFindNoSec = (1..5).map {
+                timeRun(listOf(proot.absolutePath, "-r", rootfs.absolutePath, "-w", "/", "/busybox-static", "find", "/", "-type", "f"), dir, envNoSec)
+            }.sorted()
+            val prootCat = (1..10).map {
+                timeRun(listOf(proot.absolutePath, "-r", rootfs.absolutePath, "-w", "/", "/bin/busybox", "uname"), dir, env())
+            }.sorted()
+            fun stats(xs: List<Long>) = JSONObject()
+                .put("min", xs.first()).put("median", xs[xs.size / 2]).put("max", xs.last())
+            writeJson(out, 200, JSONObject()
+                .put("ok", true)
+                .put("proot_true_ms", stats(prootTrue))
+                .put("direct_true_ms", stats(directTrue))
+                .put("proot_uname_ms", stats(prootCat))
+                .put("native_find_ms", stats(nativeFind))
+                .put("proot_find_ms", stats(prootFind))
+                .put("proot_find_noseccomp_ms", stats(prootFindNoSec)))
+        } catch (t: Throwable) {
+            writeJson(out, 500, errorJson("bench 失败: ${t.message}"))
+        }
+    }
+
     private fun route(request: HttpRequest, out: OutputStream, ctx: Context) {
         val path = request.target.substringBefore('?')
 
@@ -338,6 +435,16 @@ object UpdateControlServer {
 
         if (!isAuthorized(request)) {
             writeJson(out, 401, errorJson("unauthorized"))
+            return
+        }
+
+        if (path == "/linux-bench") {
+            runLinuxBench(ctx, out)
+            return
+        }
+
+        if (path == "/linux-probe") {
+            runLinuxProbe(ctx, out)
             return
         }
 
