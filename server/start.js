@@ -953,7 +953,25 @@ function ensureBashShim() {
   if (process.platform !== 'android') return null;
   const binDir = path.dirname(process.execPath);
   const shim = path.join(binDir, 'bash');
-  const content = '#!/system/bin/sh\nexec /system/bin/sh "$@"\n';
+  const content = [
+    '#!/system/bin/sh',
+    '# DSH AGO：bash 工具默认进入内嵌 Linux（proot + Alpine）；未就绪则回退 Android sh。',
+    'SELF="$0"',
+    'case "$SELF" in */*) ;; *) SELF="$(command -v "$SELF" 2>/dev/null || echo "$SELF")";; esac',
+    'LM="$(cd "$(dirname "$SELF")/../.." 2>/dev/null && pwd)/linux"',
+    'if [ -x "$LM/proot" ] && [ -f "$LM/.ready" ]; then',
+    '  export LD_LIBRARY_PATH="$LM/lib:$LM"',
+    '  export PROOT_LOADER="$LM/libexec/proot/loader"',
+    '  export TMPDIR="${TMPDIR:-$LM/tmp}"',
+    '  export PROOT_TMP_DIR="$TMPDIR"',
+    '  mkdir -p "$PROOT_TMP_DIR" 2>/dev/null && chmod 700 "$PROOT_TMP_DIR" 2>/dev/null',
+    '  export PATH=/bin:/usr/bin',
+    '  FILES="$(dirname "$LM")"',
+    '  exec "$LM/proot" -r "$LM/rootfs" -w / -b /dev -b /proc -b /sys -b /sdcard -b /storage -b "$FILES" /bin/busybox sh "$@"',
+    'fi',
+    'exec /system/bin/sh "$@"',
+    '',
+  ].join('\n');
   try {
     let current = null;
     try { current = fs.readFileSync(shim, 'utf8'); } catch { /* 不存在：下面写新的 */ }

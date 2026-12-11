@@ -147,3 +147,27 @@ proot error: execve("/bin/busybox"): No such file or directory
 - App 自己解压文件 → SELinux 上下文自动为 app_data_file，无需 root/chcon；
 - 启动环境：`LD_LIBRARY_PATH`、`PROOT_LOADER`、`TMPDIR`、`PATH`；
 - 两个包管理：Termux prefix（bionic）与 Alpine（musl）分开。
+
+## 11. P4：DSH bash 工具落入 proot Linux（2026-12-11）
+
+### 实现
+- `server/start.js` 的 `bash` shim（`runtime/bin/bash`）改为：
+  - 解析自身路径（兼容 argv0 无目录）；
+  - 检测 `files/linux/{proot,.ready}`；
+  - 设置 `LD_LIBRARY_PATH`、`PROOT_LOADER`、`TMPDIR/PROOT_TMP_DIR`、`PATH=/bin:/usr/bin`；
+  - `proot -r rootfs -w / -b /dev -b /proc -b /sys -b /sdcard -b /storage -b <files> /bin/busybox sh "$@"`；
+  - 未就绪时回退 `/system/bin/sh`。
+
+### 验证（云手机 App uid）
+`/linux-probe` 直接执行 shim：
+```
+Linux localhost 5.10.134-... aarch64 Linux
+3.20.3
+PWD=/
+```
+→ **DSH 的 bash 工具现在进入 Alpine**，而非 Android sh。
+
+### 已知限制
+- guest 工作目录从 `/` 起；宿主 `files/`、`/sdcard`、`/storage` 已绑定；
+- Alpine 内暂无 node/python（可按需 `apk add`）；
+- 若 Linux 未就绪（首启解压中），自动回退 Android sh。
