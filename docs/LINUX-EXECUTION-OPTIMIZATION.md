@@ -134,3 +134,24 @@ Linux 工具/用户 shell ── PRoot + Alpine rootfs（默认）
 3. 基准报告（数据表 + 结论）；
 4. 是否集成的 go/no-go 决策。
 
+
+## 11. P0 执行结果（2026-12-11）
+
+### 已完成
+- 下载 Alpine 3.20.3 arm64 minirootfs（3.8MB 压缩 / 9.1MB 解压，Tsinghua 镜像，1.6s）；
+- 下载 Termux `proot` 5.1.107 arm64（bionic，NDK r30）；
+- 补齐 Termux 依赖：`libtalloc 2.5.0`、`libandroid-shmem 0.7`。
+
+### 阻塞
+- 在云手机 `adb shell` 环境直接执行 Termux proot：
+  - `CANNOT LINK EXECUTABLE "./proot": library "libtalloc.so.2" not found`
+  - 即使 `LD_LIBRARY_PATH` 指向同目录、chmod 755、lib SONAME 正确，bionic linker 仍不加载；
+  - 判断为 **Android linker namespace / 执行路径限制**（Termux 二进制依赖 Termux app 的 linker 命名空间）；
+- 因此 proot PoC 未能启动 Alpine。
+
+### 下一步
+1. **静态 proot**：用 musl/glibc 静态编译 proot（含 talloc 静态库），静态 ELF 不依赖 bionic linker，可绕过该限制；
+2. 或使用 **Termux app 内环境**做性能基准（仅验证，不作为产品方案）；
+3. 或改用 **proot-rs** 的静态构建（若提供 Android/arm64 静态产物）。
+
+> 基准（P2）在 proot 可运行后再执行；当前无数据。
