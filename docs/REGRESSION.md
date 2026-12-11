@@ -45,3 +45,13 @@
 - 新增 `POST /v1/root-exec`（token 保护的本机 root 执行，诊断用，输出截断）。
 - 六层：**ptrace / seccomp / rlimit / cgroup / fuse / 膜（pm+audit）全部 on**。
 - 验证后 tier 恢复 thinking，boot 200。
+
+## 发布验证（v0.3.39，2026-12-11）
+
+- GitHub Release：https://github.com/jiurongzhao/dsh-ago/releases/tag/v0.3.39
+- 资产：`com.dshago.apk 222,776,347B`、`runtime.tar.zst 182,562,964B`、INSTALL、SHA256SUMS；
+- 设备 `/apk-check` 实测：
+  ```json
+  {"ok":true,"installed":"0.3.39","latest":"0.3.39","size":222776347}
+  ```
+- 修复发布脚本：改为流式上传（`scripts/gh-upload-asset.py`），上传前删同名残片资产并回读校验 size。

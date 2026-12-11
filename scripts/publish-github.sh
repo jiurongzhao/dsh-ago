@@ -73,8 +73,8 @@ echo "release id=$RID"
 # 清旧 Release（只保留当前）
 api delete-other-releases "$VER"
 
-# 删除同名但大小不符的残片资产
-python3 - "$RID" "$APK_SIZE" <<'PY'
+# 同名资产由 gh-upload-asset.py 在每次上传前删除（含残片）
+: <<'SKIP'
 import json,os,sys,urllib.request
 tok=os.environ["GH_TOKEN"]; base=f"https://api.github.com/repos/jiurongzhao/dsh-ago"
 rid=sys.argv[1]; want=int(sys.argv[2])
@@ -83,40 +83,12 @@ for a in rel["assets"]:
     if a["name"]=="com.dshago.apk" and a["size"]!=want:
         urllib.request.urlopen(urllib.request.Request(f"{base}/releases/assets/{a['id']}",method="DELETE",headers={"Authorization":"Bearer "+tok}))
         print("deleted stale apk", a["size"])
-PY
+SKIP
 
-# 上传（大文件用 http.client，避免 urllib 内存问题）
-python3 - "$RID" "$APK" <<'PY'
-import http.client, json, os, sys
-tok=os.environ["GH_TOKEN"]; path=sys.argv[2]; rid=sys.argv[1]
-name=os.path.basename(path); size=os.path.getsize(path)
-# 先删同名
-conn=http.client.HTTPSConnection("api.github.com",timeout=60)
-conn.request("GET",f"/repos/jiurongzhao/dsh-ago/releases/{rid}",headers={"Authorization":"Bearer "+tok})
-rel=json.loads(conn.getresponse().read())
-for a in rel["assets"]:
-    if a["name"]==name:
-        conn.request("DELETE",f"/repos/jiurongzhao/dsh-ago/releases/assets/{a['id']}",headers={"Authorization":"Bearer "+tok}); conn.getresponse().read()
-conn.request("POST",f"/uploads.github.com/repos/jiurongzhao/dsh-ago/releases/{rid}/assets?name={name}",body=open(path,"rb"),headers={"Authorization":"Bearer "+tok,"Content-Type":"application/octet-stream","Content-Length":str(size)})
-resp=conn.getresponse(); body=resp.read()
-if resp.status not in (200,201): print("upload failed", resp.status, body[:200]); sys.exit(1)
-print("uploaded", name, size)
-PY
-for f in "${EXTRA[@]:-}"; do [ -z "${f:-}" ] && continue; python3 - "$RID" "$f" <<'PY'
-import http.client, json, os, sys
-tok=os.environ["GH_TOKEN"]; path=sys.argv[2]; rid=sys.argv[1]
-name=os.path.basename(path); size=os.path.getsize(path)
-conn=http.client.HTTPSConnection("api.github.com",timeout=60)
-conn.request("GET",f"/repos/jiurongzhao/dsh-ago/releases/{rid}",headers={"Authorization":"Bearer "+tok})
-rel=json.loads(conn.getresponse().read())
-for a in rel["assets"]:
-    if a["name"]==name:
-        conn.request("DELETE",f"/repos/jiurongzhao/dsh-ago/releases/assets/{a['id']}",headers={"Authorization":"Bearer "+tok}); conn.getresponse().read()
-conn.request("POST",f"/uploads.github.com/repos/jiurongzhao/dsh-ago/releases/{rid}/assets?name={name}",body=open(path,"rb"),headers={"Authorization":"Bearer "+tok,"Content-Type":"application/octet-stream","Content-Length":str(size)})
-resp=conn.getresponse(); body=resp.read()
-if resp.status not in (200,201): print("upload failed", resp.status, body[:200]); sys.exit(1)
-print("uploaded", name, size)
-PY
+# 上传（流式，先删同名，回读校验）
+python3 "$ROOT/scripts/gh-upload-asset.py" "$RID" "$APK" || exit 1
+for f in "${EXTRA[@]:-}"; do
+  [ -z "${f:-}" ] || python3 "$ROOT/scripts/gh-upload-asset.py" "$RID" "$f" || exit 1
 done
 
 # 校验资产大小
