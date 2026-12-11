@@ -109,3 +109,30 @@ App(uid 10104)
 - P3 集成 APK（proot+loader+libs+rootfs，前台服务）。
 
 > 若 O1/O8 收益不足，接受 Termux 级性能，不再深入内核级改造。
+
+## 8. P2.1 基准结果（2026-12-11，App uid，云手机）
+
+方法：App 内 `/linux-bench` 接口，ProcessBuilder 计时，取 5–10 次中位数。
+
+| 项 | 中位数 |
+|---|---|
+| 直接运行静态 hello（基线进程启动） | 101 ms |
+| proot + busybox true | 107 ms |
+| proot + busybox uname | 107 ms |
+| 原生静态 busybox `find rootfs -type f` | 103 ms |
+| proot 内 `find / -type f` | 121 ms |
+
+### 解读
+- **纯启动开销很小**：proot 比直接执行只多 ~6ms（约 6%），因为 Android 进程创建本身 ~100ms；
+- **syscall 密集负载有明显翻译成本**：同一棵树 find，扣除 ~101ms 进程启动后，
+  - 原生实际工作 ≈ 2ms；
+  - proot 实际工作 ≈ 20ms；
+  - 即路径翻译使 syscall 密集小任务慢约 **10×**（绝对时间 +18ms）。
+- 结论：**优化应聚焦 syscall/路径翻译（O1/O2/O4），而不是启动**；
+  产品上应尽量**复用长驻 shell/daemon**，避免每次命令 100ms 进程启动。
+
+### 下一步
+- O1 seccomp 预过滤：目标 trap 次数 -50%；
+- O2 路径缓存调优；
+- O3 静态热工具 + 相对链接（已部分做）；
+- 重跑本基准对比。
