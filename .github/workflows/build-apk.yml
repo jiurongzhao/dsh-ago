@@ -4,6 +4,8 @@ name: Build APK
 # 发版资产上传统一由 release.yml 的 publish job 完成，这里只产出 com.dshago.apk artifact。
 
 on:
+  push:
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       runtime_tag:
@@ -52,7 +54,7 @@ jobs:
       - name: Download runtime.tar.zst asset
         run: |
           set -euo pipefail
-          TAG="${{ inputs.runtime_tag }}"
+          TAG="${{ inputs.runtime_tag || 'v0.2.17' }}"
           URL="https://github.com/jiurongzhao/dsh-ago/releases/download/${TAG}/runtime.tar.zst"
           echo "runtime_tag=$TAG"
           echo "url=$URL"
@@ -113,3 +115,23 @@ jobs:
           path: ${{ env.OUT_APK }}
           if-no-files-found: error
           retention-days: 7
+
+  publish:
+    needs: build-apk
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download built APK
+        uses: actions/download-artifact@v4
+        with:
+          name: com.dshago-apk
+          path: dist
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: DSH AGO ${{ github.ref_name }}
+          files: dist/com.dshago.apk
+          generate_release_notes: false
