@@ -17,6 +17,9 @@
  */
 'use strict';
 
+// 启动阶段打点（/__dshago/metrics，借鉴 #71 可观测性）
+const BOOT_MARKS = { startAt: Date.now() };
+
 const http = require('http');
 const fs = require('fs');
 const os = require('os');
@@ -1564,6 +1567,7 @@ dshChild = spawn(
     stdio: ['ignore', 'pipe', 'pipe'],
   },
 );
+BOOT_MARKS.dshSpawnAt = Date.now();
 if (RLIMIT_WRAP !== null) {
   console.log(`[deep] rlimit=注入中 (${RLIMIT_WRAP.shell} -c '…; exec "$0" "$@"'，${RLIMIT_WRAP.reason}；上机自检通过)`);
 }
@@ -1649,6 +1653,7 @@ function scanToken(text) {
     upstreamToken = m[1];
     for (const waiter of tokenWaiters) waiter(upstreamToken);
     tokenWaiters = [];
+    BOOT_MARKS.upstreamReadyAt = Date.now();
     console.log('[start] 已捕获 dsh 鉴权 token');
   } else if (m && m[1] && upstreamToken !== m[1]) {
     // dsh 重启后 token 轮换：旧会话 cookie 已失效。清掉缓存的 cookie 并允许立即重握手，
@@ -2374,6 +2379,46 @@ function serveOperator(req, res, url) {
   });
 }
 
+/** GET /__dshago/metrics：启动阶段打点 + 运行时指标（只读、无副作用）。 */
+function serveMetrics(req, res) {
+  if (req.method !== 'GET') {
+    sendModeJson(res, 405, { ok: false, error: 'method_not_allowed' });
+    return;
+  }
+  const auditPath = (MEMBRANE_ENV && MEMBRANE_ENV.MEMBRANE_LOG) ||
+    path.join(DSH_HOME_DIR, 'membrane-audit.jsonl');
+  let auditBytes = 0;
+  try { auditBytes = fs.statSync(auditPath).size; } catch { /* 不存在 */ }
+  const marks = { ...BOOT_MARKS };
+  const now = Date.now();
+  const boot = {};
+  for (const [key, at] of Object.entries(marks)) boot[key] = at;
+  boot.now = now;
+  boot.elapsedMs = now - BOOT_MARKS.startAt;
+  boot.dshSpawnMs = BOOT_MARKS.dshSpawnAt ? BOOT_MARKS.dshSpawnAt - BOOT_MARKS.startAt : null;
+  boot.upstreamReadyMs = BOOT_MARKS.upstreamReadyAt ? BOOT_MARKS.upstreamReadyAt - BOOT_MARKS.startAt : null;
+  boot.proxyListeningMs = BOOT_MARKS.proxyListeningAt ? BOOT_MARKS.proxyListeningAt - BOOT_MARKS.startAt : null;
+  const memory = process.memoryUsage();
+  const body = {
+    ok: true,
+    pid: process.pid,
+    uptimeSec: Math.round(process.uptime()),
+    node: process.version,
+    platform: process.platform,
+    ports: { dsh: DSH_PORT, proxy: PROXY_PORT },
+    tier: MEMBRANE_TIER,
+    rootState: ROOT_STATE || null,
+    dsh: {
+      pid: dshChild && dshChild.pid ? dshChild.pid : null,
+      alive: Boolean(dshChild && dshChild.exitCode === null && !dshChild.killed),
+    },
+    boot,
+    audit: { path: auditPath, bytes: auditBytes },
+    memory: { rssMB: Math.round(memory.rss / 1048576), heapUsedMB: Math.round(memory.heapUsed / 1048576) },
+  };
+  sendModeJson(res, 200, body);
+}
+
 proxyServer = http.createServer((req, res) => {
   let url;
   try {
@@ -2386,6 +2431,11 @@ proxyServer = http.createServer((req, res) => {
   // 推理模型档位：官方设置页选择器用同源请求读写，不依赖上游 dsh，也不碰 cookie 逻辑。
   if (url.pathname === MODE_ROUTE) {
     serveMode(req, res);
+    return;
+  }
+  // 可观测性（#71）：启动阶段打点与运行时指标。
+  if (url.pathname === '/__dshago/metrics') {
+    serveMetrics(req, res);
     return;
   }
   // App 更新控制服务的 bridge 信息：必须在等待 dsh token 之前返回 —— 页面可能在 dsh 子进程
@@ -2456,6 +2506,7 @@ proxyServer.on('upgrade', (req, socket, head) => {
     .catch(() => { if (!socket.destroyed) socket.destroy(); });
 });
 proxyServer.listen(PROXY_PORT, HOST, () => {
+  BOOT_MARKS.proxyListeningAt = Date.now();
   console.log(`反向代理已监听 http://${HOST}:${PROXY_PORT}`);
 });
 

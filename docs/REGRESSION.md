@@ -55,3 +55,14 @@
   {"ok":true,"installed":"0.3.39","latest":"0.3.39","size":222776347}
   ```
 - 修复发布脚本：改为流式上传（`scripts/gh-upload-asset.py`），上传前删同名残片资产并回读校验 size。
+
+## 可观测性指标（#71，v0.3.40）
+
+`GET http://127.0.0.1:8080/__dshago/metrics` 返回：
+```json
+{"ok":true,"pid":394,"uptimeSec":7,"node":"v26.14.0","ports":{"dsh":7070,"proxy":8080},
+ "tier":"thinking","rootState":"GRANTED","dsh":{"pid":447,"alive":true},
+ "boot":{"dshSpawnMs":293,"proxyListeningMs":302,"upstreamReadyMs":5769,"elapsedMs":6445},
+ "audit":{"bytes":4062438},"memory":{"rssMB":65,"heapUsedMB":9}}
+```
+- 量化：start.js 自身启动 293ms、dsh 子进程冷启动到可服务 **5.77s**（与 #1 快照阻断结论一致）、内存 RSS 65MB。
