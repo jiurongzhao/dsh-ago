@@ -96,3 +96,26 @@ App（targetSdk 28）
       需由 **App 进程内**启动（下一步：加临时调试入口或由 App 启动脚本触发）。
 
 > 结论：linker 问题已定位为"执行环境/uid"，不是 proot 本身；下一步必须在 App 进程内验证。
+
+## 9. PoC 更新（2026-12-11 晚）
+
+### 已突破
+- 通过 App 内临时调试接口（`/linux-probe`，App uid 执行），Termux proot **成功启动**：
+  - 不再有 `libtalloc.so.2 not found`（linker 问题确认是"adb shell 环境"导致）；
+  - proot 以 App uid 运行、读取 App 私有目录正常。
+
+### 当前阻塞
+```
+proot error: execve("/bin/busybox"): No such file or directory
+  * the program is an ELF but its interpreter (eg. ld-linux.so) was not found
+```
+- rootfs 内 `/bin/busybox`、`/lib/ld-musl-aarch64.so.1` 均存在、权限 777；
+- 已尝试 `chcon u:object_r:app_data_file:s0`、`TMPDIR/PROOT_TMP_DIR`、`-w /`、改用 `/bin/busybox sh`，仍 ENOENT。
+
+### 下一步假设
+1. proot 对 **guest musl loader 的翻译**在 App uid/SELinux 下被拦（需 `strace`/logcat 确认）；
+2. rootfs 位于 `/data/data` 符号链接路径，proot 真实路径解析异常（试 `/data/user/0` 绝对路径/搬移）；
+3. 改用 **静态 busybox/静态 rootfs** 验证是否 loader 问题；
+4. 或采用 Termux 的 **`--link2symlink`/`-0`** 参数组合与 `proot-distro` 的完整启动参数。
+
+> 结论：proot 本身体验已跑通到 exec 阶段，剩余是 rootfs/loader 翻译问题；继续按 2→3→1 顺序排查。
