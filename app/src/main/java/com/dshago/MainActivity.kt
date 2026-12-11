@@ -45,9 +45,9 @@ class MainActivity : Activity() {
         // 原 `ChromiumProvisioner.prepareSync()`（写内核 FRE prefs，需 su）已从启动流程移除。
         // 内核预置改为「用户/agent 明确触发 root 后」补做（见 InitActivity 的重试 root 成功分支）；
         // 未预置时 ActivityView 可能停在 Cromite 首次运行页。
-        // 性能优先：ActivityView 仅在 Android 10（云手机实测稳定）启用；Android 11+ 直接用
-        // 系统 WebView，避免 Cromite 冷启动 + ActivityView 初始化失败后二次降级的额外耗时。
-        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q && EmbeddedChromium.isAvailable(this)) {
+        // 兼容优先：Android 11（ColorOS 等）系统 WebView 可能过旧/渲染空白，因此有 Cromite
+        // 内核时仍用 ActivityView；WebView 仅作为降级路径（带等待/错误提示）。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && EmbeddedChromium.isAvailable(this)) {
             setupActivityView()
         } else {
             setupWebView()
@@ -86,7 +86,17 @@ class MainActivity : Activity() {
             val cls = Class.forName("android.app.ActivityView")
             val view = cls.getConstructor(android.content.Context::class.java)
                 .newInstance(this) as View
-            setContentView(view)
+            val root = android.widget.FrameLayout(this)
+            val hint = android.widget.TextView(this).apply {
+                text = "正在启动 DSH…\n首次启动需要解压 runtime，请稍候"
+                setTextColor(0xFFBBBBBB.toInt())
+                textSize = 16f
+                gravity = android.view.Gravity.CENTER
+                setBackgroundColor(0xFF101010.toInt())
+            }
+            root.addView(view, android.widget.FrameLayout.LayoutParams(-1, -1))
+            root.addView(hint, android.widget.FrameLayout.LayoutParams(-1, -1))
+            setContentView(root)
             activityView = view
 
             // VirtualDisplay 就绪后再拉起 Chromium，否则 displayId 无效
@@ -99,11 +109,13 @@ class MainActivity : Activity() {
 
                 if (EmbeddedChromium.isAvailable(this)) {
                     EmbeddedChromium.launch(this, displayId, URL)
+                    waitForProxyThenHide(hint)
                 } else {
                     // Chromium 尚未装好：稍后重试一次，仍失败则降级
                     view.postDelayed({
                         if (EmbeddedChromium.isAvailable(this)) {
                             EmbeddedChromium.launch(this, displayId, URL)
+                            waitForProxyThenHide(hint)
                         } else {
                             releaseActivityView()
                             activityView = null
@@ -120,6 +132,30 @@ class MainActivity : Activity() {
         }
     }
 
+    /** ActivityView 没有页面加载回调：轮询 8080 就绪后隐藏等待层（超时提示重试）。 */
+    private fun waitForProxyThenHide(hint: android.widget.TextView) {
+        Thread {
+            val deadline = SystemClock.elapsedRealtime() + 90_000L
+            var ready = false
+            while (SystemClock.elapsedRealtime() < deadline) {
+                ready = runCatching {
+                    val c = java.net.URL(URL).openConnection() as java.net.HttpURLConnection
+                    c.connectTimeout = 1500; c.readTimeout = 1500
+                    val code = c.responseCode; c.disconnect(); code in 200..499
+                }.getOrDefault(false)
+                if (ready) break
+                try { Thread.sleep(500) } catch (_: InterruptedException) { break }
+            }
+            runOnUiThread {
+                if (ready) hint.visibility = android.view.View.GONE
+                else {
+                    hint.text = "启动超时：请检查网络/登录，点此重试"
+                    hint.setOnClickListener { hint.visibility = android.view.View.GONE }
+                }
+            }
+        }.start()
+    }
+
     private fun releaseActivityView() {
         val v = activityView ?: return
         runCatching {
@@ -132,6 +168,7 @@ class MainActivity : Activity() {
     private fun setupWebView() {
         val t0 = SystemClock.elapsedRealtime()
         val web = WebView(this)
+        lateinit var hint: android.widget.TextView
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
         web.settings.allowFileAccess = false
@@ -147,12 +184,24 @@ class MainActivity : Activity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 Log.i(TAG, "[warm] WebView onPageFinished（${SystemClock.elapsedRealtime() - t0}ms）")
+                if (url != null && url.startsWith("about:")) {
+                    hint.text = "页面加载失败：点此重试"
+                    hint.visibility = android.view.View.VISIBLE
+                }
+            }
+
+            override fun onReceivedError(view: WebView?, request: android.webkit.WebResourceRequest?, error: android.webkit.WebResourceError?) {
+                Log.w(TAG, "[warm] WebView onReceivedError ${error?.errorCode}")
+                runOnUiThread {
+                    hint.text = "加载失败（${error?.errorCode}）：点此重试"
+                    hint.visibility = android.view.View.VISIBLE
+                }
             }
         }
         // 冷启动时 node 还没就绪：先显示等待层，轮询 8080 通后再 loadUrl，
         // 避免 Android 11+（默认 WebView）出现长时间白屏。
         val root = android.widget.FrameLayout(this)
-        val hint = android.widget.TextView(this).apply {
+        hint = android.widget.TextView(this).apply {
             text = "正在启动 DSH…\n首次启动需要解压 runtime，请稍候"
             setTextColor(0xFFBBBBBB.toInt())
             textSize = 16f
