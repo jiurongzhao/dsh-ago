@@ -60,7 +60,6 @@
 | `operators/capability-ops.test.mjs` | 能力算子自测（**102 PASS / 0 FAIL**） |
 | `operator-runtime.test.mjs` | 调度器测试（43 passed）；`aios-kernel.test.mjs` 内核测试（33 passed） |
 | `closed-loop.test.mjs` | 闭环调度器测试（38 passed）；`feedback-bus.test.mjs` 反馈总线测试（84 passed） |
-| `desktop-report.md` | 桌面三平台发行包报告（`scripts/pack-desktop.sh`；目前仅 linux-arm64，macOS/Windows 未构建） |
 | `ast-report.md` | AST 逐语句插桩 PoC 报告（变换方案 / 运行时钩子 / 采样 / 微基准 / 限制） |
 | `cognitive-scheduler-report.md` | 认知调度器报告（状态机 / 目标栈 / 工作记忆 / 注意力 / 预算 / 策略 / 理论引用） |
 | `operator-trace.jsonl` | 调用树审计（运行时重写；`MEMBRANE_*` 可改路径） |
@@ -75,7 +74,7 @@
 > 算子 IR schema / 调度语义 / 预算见 `operator-report.md`；AIOS 内核接口见 `aios-report.md`；
 > 反馈总线（grain/信用/采样/元反馈）见 `feedback-atomic-report.md`；闭环调度器见
 > `closed-loop-report.md`；能力算子（19 个，OperatorResult）见 `capability-ops-report.md`；
-> 桌面发行包见 `desktop-report.md`；AST 逐语句插桩（实验性）见 `ast-report.md`；
+> AST 逐语句插桩（实验性）见 `ast-report.md`；
 > 认知调度器（实验性）见 `cognitive-scheduler-report.md`。
 
 ## 2. 审计文件（全部 append-only）

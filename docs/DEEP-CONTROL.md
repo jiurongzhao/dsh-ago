@@ -351,70 +351,8 @@ URL 离线确定，不触网）。详见 `control/aios-report.md`。
 `scripts/pack-runtime.sh` 必需清单补齐 `feedback-bus.mjs` / `closed-loop.mjs` 与 8 个能力算子 handler，
 `--check` 退出码 0（tar 内 vs staging 条目 **0 缺失 / 0 多余**）。
 
-### 11.7 桌面三平台包（`scripts/pack-desktop.sh`）
+### 11.7 平台范围（2026-12-11 起）
 
-- 新增桌面三平台（linux/darwin/win）发行脚本，用 nodejs.org 官方 glibc/mac/win node（非 bionic node），
-  桌面端深控（seccomp/cgroup/ptrace/FUSE）按 platform guard 静默降级。
-- **如实记录**：5 个目标 tar.gz 均已交叉打包（`dist/desktop/0.2.3-alpha.4/`），
-  **仅 `linux-arm64` 本机运行时验证**（同构、原生闭包完整）：
-  `dsh-ago-linux-arm64.tar.gz` = **344,275,387 B（≈329 MB）**，sha256
-  `8de180a988388473ea0fafaf30c8c77e4da9352a153d9c44feff2f7a537bb720`；
-  其余 4 个（linux-x64 / darwin-x64 / darwin-arm64 / win-x64）为**交叉产出、未在对应平台本机验证**
-  （原生可选依赖仍是本机 linux-arm64 构建）。详见 `control/desktop-report.md`。
+- **仅保留 Android**；桌面（Linux/macOS/Windows）、鸿蒙、iOS 全部放弃，相关脚本/产物已删除。
+- Android 上终端面板受上游 `subprocess-local` 限制（terminal inspection unsupported），保持官方原样、不做补丁。
 
-## 12. v0.2.2：AST 逐语句插桩 + 认知调度器（2026-12-10，实验性、未接主路径）
-
-> **状态**：本节两个组件（`control/ast/**` + `control/ast-loader.mjs`、`control/cognitive-scheduler.mjs`）
-> 都是**实验性 PoC**，已打进 runtime（`scripts/pack-runtime.sh` 清单 + 打包后 import 校验），
-> 但**未接入主路径**：`server/start.js` 默认不加载 `ast-loader`、不实例化 `CognitiveScheduler`。
-> 只在显式 `DSHAGO_AST=on` + `NODE_OPTIONS=--import ast-loader.mjs` 或应用层显式 `createCognitiveScheduler()`
-> 时才生效。测试通过、语义等价性已验证，但**未装真机**，反馈写入与真实业务流的联动留待后续接线。
-
-### 12.1 AST 逐语句插桩（`control/ast/**` + `control/ast-loader.mjs`）
-
-- **机制**：`control/ast/instrument.mjs` 用 **acorn 8.19 + acorn-walk**（vendor 已含）解析 ESM，
-  在每条「可插桩」叶子语句前后插入 `__opstmt(before/after)`，函数体包 `try/catch` 捕获异常 →
-  `__opstmt(error)`；只做语句级兄弟插入 + 单语句体包花括号，不改表达式/作用域/控制流。
-- **装载**：`control/ast-loader.mjs` 用 `node:module` 的 `registerHooks()` **load 钩子**
-  （非 `register()`：本机 Node 26.14 的异步 loader 在 bootstrap 阶段即抛错，见 `control/ast-report.md` §5），
-  仅 `DSHAGO_AST=on` 且命中白名单才变换，任何失败透传原文（fail-open）。
-- **运行时**：`control/ast/runtime.mjs` 的 `__opstmt` 写 `FeedbackBus` `grain:"statement"`，
-  `path=file:line:col`、`parentId=atom/op`，采样 **1/1000 可配**（`DSHAGO_AST_RATE`）。
-- **开销**：默认采样下单条语句钩子 ≈ **146 ns**；端到端 `add()` 0.7 ns → 138 ns/次（语义不变）。
-- **测试**：`node control/ast-instrument.test.mjs` → **27 passed / 0 failed**（纯变换 / 端到端语义不变 /
-  fail-open / 采样四组）。详见 `control/ast-report.md`。
-
-### 12.2 认知调度器（`control/cognitive-scheduler.mjs`）
-
-- **状态机**：`observe→attend→select→execute→verify→(fail→reflect→update | success→update)`，update 回 observe。
-- **认知组件**：`GoalStack`（压栈/完成/回退，SOAR goal stack）、`WorkingMemory`（容量 + 激活扩散淘汰，
-  ACT-R）、`Attention`（`salience×relevance` focus 集合）、`Budget`（tokens/ms/calls/iterations 四维）。
-- **策略**：UCB（`bus.choose`）/ 规则（`ruleSelect` + `avoid`）/ LLM 注入（`llmSelect`）+ 可注入函数。
-- **反馈接入**：`bus.submit` 算子/verify/reflect 结果（iteration 父节点形成信用树）、`bus.choose` 选算子、
-  `bus.reallocateBudget` 预算再分配、`bus.failureAttribution` 驱动 reflect；replan 可委托 `closedLoop.run`。
-- **只读依赖**：`control/feedback-bus.mjs`、`control/closed-loop.mjs`（`normalizeOpNode`）；可选注入
-  `aios-kernel.mjs`（`sys.op.call` / `sys.loop.run`）作 executor。
-- **测试**：`node control/cognitive-scheduler.test.mjs` → **54 passed / 0 failed**（目标栈/工作记忆/注意力/
-  预算/策略/失败→reflect→replan→成功/循环检测/反馈联动/取消）。详见 `control/cognitive-scheduler-report.md`。
-
-### 12.3 理论引用
-
-| 来源 | 映射 |
-|---|---|
-| **SOAR** | 目标栈（goal/subgoal 压栈·完成·回退）、算子优先级、僵局（失败）驱动的子目标分解与回退 |
-| **ACT-R** | 工作记忆容量与激活扩散淘汰、注意力 focus 集合、产生式选择（规则策略） |
-| **CoALA** | 模块化认知架构：记忆/动作空间/决策循环/反思 |
-| **AIOS** | 智能体 OS 的调度器 + 资源预算 + `sys.op.call` / `sys.loop.run` |
-| **Reflexion** | 失败归因驱动的自反记忆与重规划（reflect→replan） |
-| **UCB1 / 多臂老虎机** | 探索-利用平衡的算子选择（经 feedback-bus 信用统计） |
-| **acorn / ESTree** | AST 解析与源码变换（逐语句插桩的语法基础，非 babel/esbuild 全量 codegen） |
-
-### 12.4 打包与交付
-
-- `scripts/pack-runtime.sh` 必需清单加入 `ast-loader.mjs` / `cognitive-scheduler.mjs` / `ast/**`；
-  runtime 根 `node_modules/` 补 `acorn`/`acorn-walk`（vendor 已含，复制一份供 `control/ast/instrument.mjs`
-  向上解析）；`--check` 退出码 0（0 缺失），打包后 import 校验 4 个关键模块（ast-loader / cognitive-scheduler /
-  ast/runtime / ast/instrument）全部可 import。
-- 测试口径：`ci.yml` 跑 5 个核心测试（operator/aios/closed-loop/feedback/capability）+ `node --check`
-  （`find control -name '*.mjs'` 覆盖 ast/cognitive 语法）；ast(27)/cognitive(54) 两组测试依赖
-  acorn/acorn-walk（在 gitignore 的 `node_modules`/vendor 里），**本地跑全绿**、不进 CI 用例。
