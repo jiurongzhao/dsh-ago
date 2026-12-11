@@ -59,6 +59,7 @@ python3 "$REPO/scripts/alpine-install.py" stage/rootfs nodejs python3 git jemall
 rm -rf stage/rootfs/usr/share/doc stage/rootfs/usr/share/man stage/rootfs/var/cache/apk
 cp "$REPO/scripts/rootfast.sh" stage/rootfast.sh
 cp "$REPO/scripts/rootfast/rootfastd" stage/rootfastd
-chmod 755 stage/proot stage/busybox-static stage/rootfast.sh stage/rootfastd stage/libexec/proot/loader stage/libexec/proot/loader32
-tar -czf "$REPO/app/src/main/assets/linux-payload.tar.gz" -C stage proot busybox-static lib libexec rootfs
+cp "$REPO/scripts/rootfast/tune.sh" stage/tune.sh
+chmod 755 stage/proot stage/busybox-static stage/rootfast.sh stage/rootfastd stage/tune.sh stage/libexec/proot/loader stage/libexec/proot/loader32
+tar -czf "$REPO/app/src/main/assets/linux-payload.tar.gz" -C stage proot busybox-static lib libexec rootfs rootfast.sh rootfastd tune.sh run
 ls -lh "$REPO/app/src/main/assets/linux-payload.tar.gz"

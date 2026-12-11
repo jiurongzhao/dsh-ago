@@ -297,3 +297,15 @@ find_ms=0
 ```
 → **rootfast 下 node/python/git 全部原生可用**，find 已达原生毫秒级（proot 144ms）。
 集成：bash shim 检测到 root（su 可用）→ rootfast.sh；否则 proot。下一步写入运行时并由 App 启动流程触发。
+
+## 16. rootfast 底层调优（v0.3.15，2026-12-11）
+
+- tune.sh（root，尽力而为）：
+  - tmpfs /tmp（512M）✅
+  - read_ahead_kb 128→512（NVMe）✅
+  - vm.vfs_cache_pressure 100→50 ✅
+  - cgroup v1 memory/cpu/pids 挂载进程 ✅（blkio.weight 写入被拒，SELinux）
+- 设备探测：无 zram 模块（modprobe 失败），swap 为 10GB NVMe 分区、swappiness=0 → **压缩交换不可用**；
+- CPU governor 已是 performance（VM 16 核）→ 调频无空间；
+- 短命令基准：tuned 25ms/20（≈1.25ms，与 1.15ms 同量级，噪声内）；
+- 结论：缓存/IO 参数已调；压缩交换受内核限制；short-command 已接近进程创建下限。

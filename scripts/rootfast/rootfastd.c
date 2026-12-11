@@ -80,13 +80,38 @@ static int run_session(const char *rootfs, int uid, const char *cmd, char **outp
     }
 }
 
+
+static void tune_env(const char *rootfs, int uid){
+    char exe[4096]; ssize_t n=readlink("/proc/self/exe",exe,sizeof exe-1);
+    if(n<=0) return; exe[n]=0; char *sl=strrchr(exe,'/'); if(!sl) return; *sl=0;
+    char script[4096]; snprintf(script,sizeof script,"%s/tune.sh",exe);
+    if(access(script,X_OK)!=0) return;
+    char self[32]; snprintf(self,sizeof self,"%d",getpid());
+    pid_t p=fork();
+    if(p==0){ execl("/system/bin/sh","sh",script,rootfs,self,"10104",(char*)NULL); _exit(0); }
+    waitpid(p,NULL,0);
+}
+static void cgroup_attach(int pid){
+    const char *groups[]={"memory","cpu","blkio","pids",NULL};
+    for(int i=0;groups[i];i++){
+        char path[256]; snprintf(path,sizeof path,"/sys/fs/cgroup/%s/dshago/tasks",groups[i]);
+        int fd=open(path,O_WRONLY|O_CLOEXEC);
+        if(fd<0) continue;
+        char b[32]; int n=snprintf(b,sizeof b,"%d",pid);
+        if(write(fd,b,n)<0) {}
+        close(fd);
+    }
+}
+
 static int daemon_main(const char *rootfs, const char *sock, int uid){
     char p[4096];
     snprintf(p,sizeof p,"%s/proc",rootfs); mount("proc",p,"proc",0,NULL);
     snprintf(p,sizeof p,"%s/sys",rootfs);  mount("sysfs",p,"sysfs",0,NULL);
     snprintf(p,sizeof p,"%s/dev",rootfs);  mount("/dev",p,"",MS_BIND,NULL);
     signal(SIGPIPE,SIG_IGN);
+    tune_env(rootfs,uid);
     if(start_shell(rootfs,uid)<0){ perror("shell"); return 1; }
+    cgroup_attach(getpid()); cgroup_attach(sh_pid);
     int s=socket(AF_UNIX,SOCK_STREAM,0); if(s<0){perror("socket");return 1;}
     struct sockaddr_un a={0}; a.sun_family=AF_UNIX; strncpy(a.sun_path,sock,sizeof(a.sun_path)-1);
     unlink(sock);
