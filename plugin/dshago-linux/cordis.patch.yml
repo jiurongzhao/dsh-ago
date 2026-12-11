@@ -1,0 +1,3 @@
+- insert:
+    - id: dshago-linux
+      name: '@dshago/dshago-linux'

@@ -187,3 +187,12 @@ uid=10104 gid=10104 groups=3003,9997,20104,50104
 - proot + Alpine 完整 Linux 环境随 APK 分发；
 - 前台服务 `DshServerService` 已存在（dataSync 类型），保活 node；
 - 剩余：设置页"Linux 环境"管理 UI（状态/重装/换源）、把 Linux 环境接入 DSH 终端/工具链。
+
+## 11. P3.1 设置页管理（2026-12-11）
+
+- `server/start.js` 新增同源路由 `GET/POST /__dshago/linux`：
+  - GET：返回 `{ready,version,proot,rootfs,dir}`；
+  - POST：删除 `.ready` 标记（下次启动 App 重新解压）；
+- 新增插件 `plugin/dshago-linux`：官方设置页「Linux 环境」行，显示状态 + 重置按钮；
+- 验证：`curl /__dshago/linux` → `{"ok":true,"ready":true,"version":"2","proot":true,"rootfs":true}`；
+- APK v0.3.4：191,224,859 B。

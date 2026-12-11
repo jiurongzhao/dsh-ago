@@ -1815,6 +1815,7 @@ proxy.on('error', (error, req, res) => {
 // 注意：token 只在响应体里给页面，绝不打印到日志。
 const BRIDGE_FILE_NAME = 'dshago-bridge.json';
 const BRIDGE_ROUTE = '/__dshago/bridge.json';
+const LINUX_ROUTE = '/__dshago/linux';
 
 /** 读 App 写的 bridge 文件并校验；合法返回 {port, token}，否则 null。 */
 function readBridgeFile() {
@@ -2070,6 +2071,34 @@ function readRequestBody(req, limit) {
 }
 
 /** GET/HEAD 读档位，POST 存档位；其它方法 405。 */
+/** 内嵌 Linux 环境（files/linux）：状态查询 / 重置标记（下次 App 启动重解压）。 */
+function linuxEnvDir() {
+  return path.resolve(__dirname, '..', '..', 'linux');
+}
+function serveLinux(req, res) {
+  const dir = linuxEnvDir();
+  const marker = path.join(dir, '.ready');
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    let ready = false; let version = null;
+    try { version = fs.readFileSync(marker, 'utf8').trim(); ready = true; } catch {}
+    sendModeJson(res, 200, {
+      ok: true,
+      ready,
+      version,
+      proot: fs.existsSync(path.join(dir, 'proot')),
+      rootfs: fs.existsSync(path.join(dir, 'rootfs')),
+      dir,
+    });
+    return;
+  }
+  if (req.method === 'POST') {
+    try { fs.rmSync(marker, { force: true }); } catch {}
+    sendModeJson(res, 200, { ok: true, reset: true, note: '下次启动 App 重新解压' });
+    return;
+  }
+  sendModeJson(res, 405, { ok: false, error: 'method not allowed' });
+}
+
 function serveMode(req, res) {
   if (req.method === 'GET' || req.method === 'HEAD') {
     sendModeJson(res, 200, { ok: true, ...readModeProfile() });
@@ -2284,6 +2313,10 @@ proxyServer = http.createServer((req, res) => {
   }
   if (url.pathname === OPERATOR_ROUTE) {
     serveOperator(req, res, url);
+    return;
+  }
+  if (url.pathname === LINUX_ROUTE) {
+    serveLinux(req, res);
     return;
   }
   // cleanUrl：不含 token 的原始路径，供内部重试使用。

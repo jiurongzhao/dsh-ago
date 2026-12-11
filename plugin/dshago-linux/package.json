@@ -1,0 +1,13 @@
+{
+  "name": "@dshago/dshago-linux",
+  "version": "1.0.0",
+  "private": true,
+  "description": "「Linux 环境」设置行：显示内嵌 proot+Alpine 状态，支持重置（下次启动重解压）。",
+  "type": "module",
+  "exports": { ".": "./index.js", "./client": "./client.js", "./locale/*.json": "./locale/*.json" },
+  "files": ["index.js", "client.js", "cordis.patch.yml", "locale/*.json"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web", "immediately": true, "inject": ["@deepseek-ai/dsh-client-ui-settings-general"] }
+  }
+}
