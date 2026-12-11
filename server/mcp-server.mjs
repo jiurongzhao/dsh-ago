@@ -14,6 +14,8 @@ import { readFileSync, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { MemoryStore } from './memory-store.mjs'
+import { WorkspaceSnapshots } from './workspace-snapshots.mjs'
+import { buildRepoMap, renderText } from './repo-map.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const RUNTIME = process.env.DSHAGO_RUNTIME || join(HERE, '..')
@@ -192,11 +194,117 @@ const TOOLS = [
       const text = args.summarize ? extractiveSummary(truncated.text, 5) : truncated.text
       return { ok: true, text, truncated: truncated.truncated, tokens: estimateTokens(text) }
     },
+  },
+  {
+    name: 'snapshot_create',
+    description: '为工作区目录创建快照（#56 影子 git 替代）：复制到 dsh-home/snapshots 并记录 manifest',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string' }, label: { type: 'string' } },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    run: (args) => snapStore().create(args.path, { label: args.label ?? 'manual' }),
+  },
+  {
+    name: 'snapshot_list',
+    description: '列出工作区快照',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    run: () => ({ ok: true, snapshots: snapStore().list() }),
+  },
+  {
+    name: 'snapshot_diff',
+    description: '比较快照与当前目录（added/removed/changed）',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string' }, path: { type: 'string' } },
+      required: ['id', 'path'],
+      additionalProperties: false,
+    },
+    run: (args) => snapStore().diff(args.id, args.path),
+  },
+  {
+    name: 'snapshot_restore',
+    description: '把快照恢复回目标目录',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string' }, path: { type: 'string' }, overwrite: { type: 'boolean' } },
+      required: ['id', 'path'],
+      additionalProperties: false,
+    },
+    run: (args) => snapStore().restore(args.id, args.path, { overwrite: args.overwrite !== false }),
+  },
+  {
+    name: 'repo_map',
+    description: '仓库地图（#57）：文件/导入/导出/函数符号，支持 text/json',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string' }, format: { type: 'string', enum: ['json', 'text'] }, maxFiles: { type: 'integer' } },
+      additionalProperties: false,
+    },
+    run: (args) => {
+      const map = buildRepoMap(args.path ?? join(RUNTIME, 'server'), { maxFiles: args.maxFiles ?? 800 })
+      return (args.format ?? 'json') === 'text' ? { ok: true, text: renderText(map) } : { ok: true, ...map }
+    },
+  },
+  {
+    name: 'dshago_root_exec',
+    description: '受保护的本机 root 执行（#55 权限门：必须 confirm=true；仅 token 持有者可调）',
+    inputSchema: {
+      type: 'object',
+      properties: { cmd: { type: 'string' }, confirm: { type: 'boolean' } },
+      required: ['cmd'],
+      additionalProperties: false,
+    },
+    run: (args) => {
+      if (args.confirm !== true) {
+        return errorEnvelope('approval_required', 'root 执行需要显式确认', '调用时传 confirm=true；审阅 cmd 后再确认')
+      }
+      if (typeof args.cmd !== 'string' || args.cmd.length > 4000) {
+        return errorEnvelope('invalid_argument', 'cmd 为空或过长（>4000）')
+      }
+      return callControl('POST', '/v1/root-exec', { cmd: args.cmd })
+    },
+  },
+  {
+    name: 'dshago_eval',
+    description: '本地评测（#60）：控制面/记忆/仓库地图的冒烟评测，返回 pass/fail 与耗时',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    run: async () => {
+      const checks = []
+      const time = async (name, fn) => {
+        const t0 = Date.now()
+        try {
+          const value = await fn()
+          const ok = value && (value.ok === undefined ? true : value.ok === true)
+          checks.push({ name, ok, ms: Date.now() - t0, ...(ok ? {} : { detail: value }) })
+        } catch (error) {
+          checks.push({ name, ok: false, ms: Date.now() - t0, error: String(error && error.message ? error.message : error) })
+        }
+      }
+      await time('capabilities', () => callControl('GET', '/v1/capabilities'))
+      await time('metrics', () => callProxy('GET', '/__dshago/metrics'))
+      await time('memory', () => ({ ok: true, stats: store().stats() }))
+      await time('repo_map', () => ({ ok: buildRepoMap(join(RUNTIME, 'server'), { maxFiles: 200 }).files > 0 }))
+      const passed = checks.filter((c) => c.ok).length
+      return { ok: passed === checks.length, passed, total: checks.length, checks }
+    },
   }
 ]
 const BY_NAME = new Map(TOOLS.map((t) => [t.name, t]))
 
 let memory = null
+let snapshots = null
+function snapStore() {
+  if (snapshots === null) snapshots = new WorkspaceSnapshots(process.env.DSH_HOME || join(RUNTIME, '..', 'dsh-home'))
+  return snapshots
+}
+
+/** 结构化错误信封（#53 SWE-agent ACI 思想：code/message/hint）。 */
+function errorEnvelope(code, message, hint) {
+  return { ok: false, error: { code, message, ...(hint ? { hint } : {}) } }
+}
+
 function store() {
   if (memory === null) memory = new MemoryStore(process.env.DSH_HOME || join(RUNTIME, '..', 'dsh-home'))
   return memory
@@ -271,10 +379,8 @@ async function handle(msg) {
       const out = await tool.run(params?.arguments ?? {})
       return reply(id, { content: [{ type: 'text', text: JSON.stringify(out) }], isError: false })
     } catch (error) {
-      return reply(id, {
-        content: [{ type: 'text', text: `error: ${error && error.message ? error.message : String(error)}` }],
-        isError: true,
-      })
+      const env = errorEnvelope('tool_failed', error && error.message ? error.message : String(error), '检查参数/环境后重试；可用 dshago_metrics 查看运行状态')
+      return reply(id, { content: [{ type: 'text', text: JSON.stringify(env) }], isError: true })
     }
   }
   if (method === 'resources/list') return reply(id, { resources: [] })
