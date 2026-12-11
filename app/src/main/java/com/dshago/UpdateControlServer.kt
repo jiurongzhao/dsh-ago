@@ -566,6 +566,17 @@ object UpdateControlServer {
             .put("output", stdout.take(4000)))
     }
 
+    /** POST /v1/token/rotate：轮换控制面 token（旧 token 立即失效，bridge 文件原子重写）。 */
+    private fun runTokenRotate(ctx: Context, out: OutputStream) {
+        synchronized(startLock) {
+            if (serverSocket == null) { writeJson(out, 503, errorJson("控制服务未启动")); return }
+            token = newToken()
+            runCatching { writeBridge(ctx.applicationContext ?: ctx) }
+            log("控制面 token 已轮换（bridge 已重写）")
+            writeJson(out, 200, JSONObject().put("ok", true).put("rotated", true).put("port", port))
+        }
+    }
+
     private fun route(request: HttpRequest, out: OutputStream, ctx: Context) {
         val path = request.target.substringBefore('?')
 
@@ -610,6 +621,12 @@ object UpdateControlServer {
         if (path == "/v1/capabilities") {
             if (request.method != "GET") { writeMethodNotAllowed(out); return }
             runCapabilities(ctx, out)
+            return
+        }
+
+        if (path == "/v1/token/rotate") {
+            if (request.method != "POST") { writeMethodNotAllowed(out); return }
+            runTokenRotate(ctx, out)
             return
         }
 
