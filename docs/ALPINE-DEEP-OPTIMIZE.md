@@ -219,3 +219,20 @@ CHILD_READ n=7 [3.20.3
 - ❌ 设备端基准挂起；未与 PRoot 同机对比；
 - ❌ 未集成 APK，v0.3.8 未发布；
 - 结论：P4 可行但完整实现是数周级工程，超出 10 轮目标窗口。
+
+## 11. P4 同机对比（300 次 openat，App uid，设备）
+
+| 方式 | 耗时 | 每次 |
+|---|---|---|
+| 原生直接 openat | 0.54 ms | 1.8 µs |
+| PRoot（Termux proot） | 3.86 ms | 12.9 µs |
+| seccomp user-notif translator（单线程同步） | 6.80 ms | 22.7 µs |
+
+→ 当前原型比 PRoot 慢约 **1.8×**。瓶颈：每次 syscall 一次 NOTIF_RECV + 一次 NOTIF_SEND + process_vm_readv，
+单线程同步开销大于 PRoot 的 ptrace enter/exit。
+
+优化方向：
+1. 路径/结果缓存（重复路径跳过 process_vm_readv 与 host open）；
+2. 多 worker 并发处理通知；
+3. 减少 ADDFD 使用（对 stat 类直接写回结构体）；
+4. 与 PRoot 混合：只接管热点 syscall，其余放行。

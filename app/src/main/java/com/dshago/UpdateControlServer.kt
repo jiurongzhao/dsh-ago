@@ -436,6 +436,30 @@ object UpdateControlServer {
         }
     }
 
+    /** 临时：用 PRoot 跑 rootfs/nat（300 openat）做同机基准。 */
+    private fun runProotBench(ctx: Context, out: OutputStream) {
+        try {
+            val dir = LinuxEnvironment.readyRoot(ctx) ?: java.io.File(ctx.filesDir, "linux-poc")
+            val proot = java.io.File(dir, "proot")
+            val rootfs = java.io.File(dir, "rootfs")
+            val tmp = java.io.File(ctx.cacheDir, "proot-tmp").apply { mkdirs() }
+            val pb = ProcessBuilder(proot.absolutePath, "-r", rootfs.absolutePath, "-w", "/", "/nat")
+            pb.directory(dir)
+            pb.environment()["LD_LIBRARY_PATH"] = java.io.File(dir, "lib").absolutePath + ":" + dir.absolutePath
+            pb.environment()["PROOT_LOADER"] = java.io.File(dir, "libexec/proot/loader").absolutePath
+            pb.environment()["TMPDIR"] = tmp.absolutePath
+            pb.environment()["PROOT_TMP_DIR"] = tmp.absolutePath
+            pb.redirectErrorStream(true)
+            val proc = pb.start()
+            val text = proc.inputStream.bufferedReader().readText()
+            val done = proc.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)
+            if (!done) proc.destroyForcibly()
+            writeJson(out, 200, JSONObject().put("ok", done).put("output", text.take(4000)))
+        } catch (t: Throwable) {
+            writeJson(out, 500, errorJson("prootbench 失败: ${t.message}"))
+        }
+    }
+
     private fun route(request: HttpRequest, out: OutputStream, ctx: Context) {
         val path = request.target.substringBefore('?')
 
@@ -447,6 +471,11 @@ object UpdateControlServer {
 
         if (!isAuthorized(request)) {
             writeJson(out, 401, errorJson("unauthorized"))
+            return
+        }
+
+        if (path == "/linux-prootbench") {
+            runProotBench(ctx, out)
             return
         }
 
