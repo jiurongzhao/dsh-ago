@@ -57,3 +57,9 @@ files/
 - root 与无 root 两条启动路径都设置 `DSH_HOME=filesDir/dsh-home`；
 - 实测：v0.3.29 boot 5.8s、200，进程环境 `DSH_HOME=/data/user/0/com.dshago/files/dsh-home`；
 - 修复了此前事务升级中把 `.dsh` 随引擎目录搬移、回滚时可能丢会话的缺陷。
+
+## 回归验证（2026-12-11，v0.3.30）
+
+- 审计轮转真机：临时把上限设 1024B，启动后 `audit-test.jsonl`(3280B) → `.1`，新文件 270B ✅
+- 看门狗：`kill -9` node + dsh 子进程后，**5.6s** 内 8080 恢复 200 ✅
+- 控制面 v1：`GET /v1/capabilities` 返回 features（engine_upgrade/rootfast/membrane/apk_update/deep_tier 全 true）、版本、路径、端点清单 ✅

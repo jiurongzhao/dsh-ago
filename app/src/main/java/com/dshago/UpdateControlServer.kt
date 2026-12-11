@@ -477,6 +477,35 @@ object UpdateControlServer {
         }
     }
 
+    /** GET /v1/capabilities：控制面版本 + 能力清单 + 环境探测（只读、无副作用）。 */
+    private fun runCapabilities(ctx: Context, out: OutputStream) {
+        val runtime = java.io.File(ctx.filesDir, "runtime")
+        val linux = java.io.File(ctx.filesDir, "linux")
+        val dshHome = EngineLayout.dshHome(ctx)
+        val features = JSONObject()
+            .put("engine_upgrade", java.io.File(runtime, "server/start.js").isFile)
+            .put("engine_transactional", true)
+            .put("rootfast", java.io.File(linux, "rootfastd").isFile)
+            .put("membrane", java.io.File(runtime, "control/hook.mjs").isFile)
+            .put("apk_update", true)
+            .put("deep_tier", java.io.File(runtime, "control/policy.json").isFile)
+        val body = JSONObject()
+            .put("ok", true)
+            .put("schema", 1)
+            .put("control_version", 1)
+            .put("app_version", AppUpdater.installedVersion(ctx))
+            .put("sync_epoch", System.currentTimeMillis())
+            .put("features", features)
+            .put("paths", JSONObject()
+                .put("runtime", runtime.absolutePath)
+                .put("dsh_home", dshHome.absolutePath)
+                .put("linux", linux.absolutePath))
+            .put("endpoints", org.json.JSONArray(listOf(
+                "/status", "/check", "/tier", "/v1/capabilities", "/linux-probe",
+                "/linux-bench", "/apk-check", "/bridge.json")))
+        writeJson(out, 200, body)
+    }
+
     private fun route(request: HttpRequest, out: OutputStream, ctx: Context) {
         val path = request.target.substringBefore('?')
 
@@ -514,6 +543,13 @@ object UpdateControlServer {
         if (path == "/apk-check") {
             if (request.method != "GET") { writeMethodNotAllowed(out); return }
             runApkCheck(ctx, out)
+            return
+        }
+
+        // 控制面版本化（借鉴 #2）：v1 能力协商；旧路径保持兼容。
+        if (path == "/v1/capabilities") {
+            if (request.method != "GET") { writeMethodNotAllowed(out); return }
+            runCapabilities(ctx, out)
             return
         }
 
