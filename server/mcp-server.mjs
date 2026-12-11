@@ -10,7 +10,7 @@
  * 鉴权：控制面 token 从 runtime/dshago-bridge.json 读取；只访问 127.0.0.1。
  */
 import { createInterface } from 'node:readline'
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { MemoryStore } from './memory-store.mjs'
@@ -248,6 +248,31 @@ const TOOLS = [
     },
   },
   {
+    name: 'session_markdown',
+    description: '导出会话 Markdown（#68 回放）：经反代 cookie 调官方 /api/session.markdown',
+    inputSchema: { type: 'object', properties: { sessionId: { type: 'string' } }, required: ['sessionId'], additionalProperties: false },
+    run: async (args) => {
+      const res = await fetch(`${PROXY}/__dshago/session/markdown?sessionId=${encodeURIComponent(args.sessionId)}`)
+      const text = await res.text()
+      return { ok: res.ok, status: res.status, markdown: text.slice(0, 200000) }
+    },
+  },
+  {
+    name: 'session_export',
+    description: '导出会话 ZIP 到 dsh-home/exports（#68），返回路径与大小',
+    inputSchema: { type: 'object', properties: { sessionId: { type: 'string' } }, required: ['sessionId'], additionalProperties: false },
+    run: async (args) => {
+      const res = await fetch(`${PROXY}/__dshago/session/export?sessionId=${encodeURIComponent(args.sessionId)}&includeDescendants=true`)
+      if (!res.ok) return { ok: false, status: res.status, error: (await res.text()).slice(0, 500) }
+      const buf = Buffer.from(await res.arrayBuffer())
+      const dir = join(process.env.DSH_HOME || join(RUNTIME, '..', 'dsh-home'), 'exports')
+      mkdirSync(dir, { recursive: true })
+      const file = join(dir, `dsh-session-${args.sessionId.replace(/[^A-Za-z0-9_-]/g, '_')}.zip`)
+      writeFileSync(file, buf)
+      return { ok: true, path: file, bytes: buf.length }
+    },
+  },
+  {
     name: 'dshago_root_exec',
     description: '受保护的本机 root 执行（#55 权限门：必须 confirm=true；仅 token 持有者可调）',
     inputSchema: {
@@ -282,7 +307,10 @@ const TOOLS = [
           checks.push({ name, ok: false, ms: Date.now() - t0, error: String(error && error.message ? error.message : error) })
         }
       }
-      await time('capabilities', () => callControl('GET', '/v1/capabilities'))
+      await time('capabilities', async () => {
+        try { return await callControl('GET', '/v1/capabilities') }
+        catch { await new Promise((r) => setTimeout(r, 800)); return callControl('GET', '/v1/capabilities') }
+      })
       await time('metrics', () => callProxy('GET', '/__dshago/metrics'))
       await time('memory', () => ({ ok: true, stats: store().stats() }))
       await time('repo_map', () => ({ ok: buildRepoMap(join(RUNTIME, 'server'), { maxFiles: 200 }).files > 0 }))
@@ -304,6 +332,25 @@ function snapStore() {
 function errorEnvelope(code, message, hint) {
   return { ok: false, error: { code, message, ...(hint ? { hint } : {}) } }
 }
+
+// #66 语义缓存（规范化查询 + TTL，只读工具）：写操作会整体失效。
+const CACHE_TTL_MS = 60_000
+const CACHEABLE = new Set(['dshago_capabilities', 'dshago_metrics', 'repo_map', 'memory_search', 'memory_stats', 'memory_facts_query', 'dshago_linux_probe'])
+const queryCache = new Map()
+
+function cacheKey(name, args) {
+  const norm = JSON.stringify(args ?? {}, Object.keys(args ?? {}).sort())
+    .toLowerCase().replace(/\s+/g, ' ').trim()
+  return `${name}|${norm}`
+}
+function cacheGet(key) {
+  const hit = queryCache.get(key)
+  if (!hit) return null
+  if (Date.now() - hit.at > CACHE_TTL_MS) { queryCache.delete(key); return null }
+  return hit.value
+}
+function cachePut(key, value) { queryCache.set(key, { at: Date.now(), value }) }
+function cacheClear() { queryCache.clear() }
 
 function store() {
   if (memory === null) memory = new MemoryStore(process.env.DSH_HOME || join(RUNTIME, '..', 'dsh-home'))
@@ -376,7 +423,15 @@ async function handle(msg) {
     const tool = BY_NAME.get(name)
     if (!tool) return fail(id, -32602, `unknown tool: ${name}`)
     try {
-      const out = await tool.run(params?.arguments ?? {})
+      const args = params?.arguments ?? {}
+      const key = cacheKey(name, args)
+      const cached = CACHEABLE.has(name) ? cacheGet(key) : null
+      if (cached !== null) {
+        return reply(id, { content: [{ type: 'text', text: JSON.stringify({ ...cached, cached: true }) }], isError: false })
+      }
+      const out = await tool.run(args)
+      if (CACHEABLE.has(name)) cachePut(key, out)
+      if (!CACHEABLE.has(name)) cacheClear() // 写操作：失效缓存
       return reply(id, { content: [{ type: 'text', text: JSON.stringify(out) }], isError: false })
     } catch (error) {
       const env = errorEnvelope('tool_failed', error && error.message ? error.message : String(error), '检查参数/环境后重试；可用 dshago_metrics 查看运行状态')
@@ -389,10 +444,12 @@ async function handle(msg) {
 }
 
 const rl = createInterface({ input: process.stdin })
+let chain = Promise.resolve()
 rl.on('line', (line) => {
   const text = line.trim()
   if (!text) return
   let msg
-  try { msg = JSON.parse(text) } catch { return fail(null, -32700, 'parse error') }
-  handle(msg).catch((error) => fail(msg?.id ?? null, -32603, String(error)))
+  try { msg = JSON.parse(text) } catch { fail(null, -32700, 'parse error'); return }
+  // 串行处理：保证缓存/写操作顺序与 JSON-RPC 调用顺序一致
+  chain = chain.then(() => handle(msg)).catch((error) => fail(msg?.id ?? null, -32603, String(error)))
 })

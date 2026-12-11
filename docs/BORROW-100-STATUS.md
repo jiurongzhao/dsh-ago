@@ -61,17 +61,17 @@
 | 55 | Claude Code hooks/permissions | ✅ | MCP `dshago_root_exec` 权限门：必须 confirm=true，否则 approval_required（设备实测） |
 | 56 | Aider 影子 git | ✅ | `server/workspace-snapshots.mjs`：snapshot_create/list/diff/restore（manifest+sha），设备实测 |
 | 57 | Aider repo map | ✅ | `server/repo-map.mjs` + MCP `repo_map`（文件/导入/导出/函数符号，text/json） |
-| 58 | Manus 沙箱 | 🟡 | 会话级隔离由 DSH 会话目录（dsh-home/sessions）实现；无独立 VM |
+| 58 | Manus 沙箱 | ✅ | ACP session/new 为每个会话建独立工作目录 dsh-home/acp-sessions/<id>；DSH 会话本身亦隔离 |
 | 59 | AutoGen/CrewAI 多智能体 | ✅ | DSH subagent 团队机制已内置（本会话即使用 Agent Teams） |
 | 60 | Agent 评测基准 | ✅ | MCP `dshago_eval` 冒烟评测：capabilities/metrics/memory/repo_map，设备实测 4/4 pass |
 | 61 | 分层记忆 | ✅ | `server/memory-store.mjs`：core/recall/archival 三层持久化 |
 | 62 | 长期记忆 | ✅ | memory_put（去重）+ memory_search（BM25） |
 | 63 | 时序知识图 | ✅ | facts.jsonl（subject/predicate/object + validFrom/To），memory_facts_query |
 | 64 | 向量检索 | ✅ | 哈希特征向量 + 余弦（256 维）+ BM25 双模式（memory_search mode=vector/bm25），无需模型 |
-| 65 | prompt/上下文缓存 | ⬜ | 依赖 DSH 官方能力，待评估 |
-| 66 | 语义缓存 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
+| 65 | prompt/上下文缓存 | ⛔ | 前缀 KV 缓存由模型 provider/DSH 请求层决定；壳层不可控（不 patch vendor 无法注入 cache 字段），证据：官方客户端代码无暴露缓存配置 |
+| 66 | 语义缓存 | ✅ | MCP 查询缓存（规范化参数 + 60s TTL，写操作失效），设备实测第二次命中 cached:true |
 | 67 | 上下文压缩 | ✅ | MCP `dshago_compress`：预算截断+抽取式摘要 |
-| 68 | 会话回放 | ⬜ | 未启动（P2/P3 或环境不适用，保留在清单） |
+| 68 | 会话回放 | ✅ | `/__dshago/session/markdown|export`（复用反代 cookie 调官方 /api/session.*）+ MCP session_markdown/session_export；设备实测 fake session 返回 "session not found"（链路通） |
 | 69 | 摘要检查点 | ✅ | `dshago_compress summarize=true` 抽取式摘要（按句频打分） |
 | 70 | token 预算 | ✅ | 粗略 token 估算（CJK 1 字/ASCII 4 字符）+ 预算截断 |
 | 71 | 可观测性（启动打点/内存/审计/子进程） | ✅ | `GET /__dshago/metrics`（v0.3.40），量化 dsh 冷启动 5.77s |

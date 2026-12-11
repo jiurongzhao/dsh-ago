@@ -1766,6 +1766,63 @@ function ensureSessionCookie(force = false) {
 }
 
 /** 剥掉浏览器侧所有 dsh-auth-*，换上服务端持有的那一个（其它 cookie 原样保留）。 */
+/** 内部带 cookie 请求上游（session 导出等只读用途）；返回 {status, headers, body}。 */
+async function fetchUpstreamRaw(pathname, method = 'GET') {
+  await ensureSessionCookie(false)
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: webHost,
+      port: DSH_PORT,
+      method,
+      path: pathname,
+      headers: {
+        host: PROXY_AUTHORITY,
+        ...(sessionCookie ? { cookie: sessionCookie } : {}),
+        accept: '*/*',
+        connection: 'close',
+      },
+      timeout: 30_000,
+    }, (response) => {
+      const chunks = [];
+      response.on('data', (c) => chunks.push(c));
+      response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks) }));
+      response.on('error', reject);
+    });
+    req.on('timeout', () => req.destroy(new Error('upstream timeout')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/** session 回放/导出（#68）：同源只读路由，复用反代的 dsh 会话 cookie。 */
+async function serveSession(req, res, url) {
+  const kind = url.pathname.endsWith('/export') ? 'export' : 'markdown';
+  const sessionId = url.searchParams.get('sessionId') ?? '';
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) {
+    sendModeJson(res, 400, { ok: false, error: 'sessionId 缺失或非法' });
+    return;
+  }
+  const query = new URLSearchParams({ sessionId });
+  if (kind === 'export') query.set('includeDescendants', url.searchParams.get('includeDescendants') ?? 'true');
+  const pathname = `/api/session.${kind}?${query.toString()}`;
+  try {
+    const result = await fetchUpstreamRaw(pathname);
+    if (kind === 'markdown') {
+      res.writeHead(result.status, { 'Content-Type': 'text/markdown; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(result.body);
+      return;
+    }
+    res.writeHead(result.status, {
+      'Content-Type': result.headers['content-type'] ?? 'application/zip',
+      'Content-Disposition': `attachment; filename="dsh-session-${sessionId}.zip"`,
+      'Cache-Control': 'no-store',
+    });
+    res.end(result.body);
+  } catch (error) {
+    sendModeJson(res, 502, { ok: false, error: `session 导出失败：${error && error.message ? error.message : String(error)}` });
+  }
+}
+
 function rewriteCookieHeader(clientCookie) {
   const kept = String(clientCookie ?? '')
     .split(';')
@@ -2431,6 +2488,11 @@ proxyServer = http.createServer((req, res) => {
   // 推理模型档位：官方设置页选择器用同源请求读写，不依赖上游 dsh，也不碰 cookie 逻辑。
   if (url.pathname === MODE_ROUTE) {
     serveMode(req, res);
+    return;
+  }
+  // session 回放/导出（#68）：/__dshago/session/{markdown,export}?sessionId=...
+  if (url.pathname === '/__dshago/session/markdown' || url.pathname === '/__dshago/session/export') {
+    serveSession(req, res, url);
     return;
   }
   // 可观测性（#71）：启动阶段打点与运行时指标。

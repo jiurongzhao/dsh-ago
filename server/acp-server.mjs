@@ -12,7 +12,7 @@ import { createInterface } from 'node:readline'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -119,7 +119,10 @@ async function handle(msg) {
   if (method === 'authenticate') return result(id, {})
   if (method === 'session/new') {
     const sessionId = randomUUID()
-    sessions.set(sessionId, { cwd: params?.cwd ?? RUNTIME, child: null, cancelled: false })
+    // #58 会话隔离：每个 ACP session 独立工作目录（dsh-home/acp-sessions/<id>）
+    const workspace = join(DSH_HOME, 'acp-sessions', sessionId)
+    try { mkdirSync(workspace, { recursive: true }) } catch { /* 建不出来用 runtime */ }
+    sessions.set(sessionId, { cwd: existsSync(workspace) ? workspace : (params?.cwd ?? RUNTIME), child: null, cancelled: false })
     return result(id, { sessionId })
   }
   if (method === 'session/prompt') return runPrompt(id, params)
