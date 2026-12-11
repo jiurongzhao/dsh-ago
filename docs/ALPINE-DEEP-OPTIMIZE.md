@@ -1,0 +1,85 @@
+# Alpine/PRoot 源码级深度优化（设计稿）
+
+> 目标：在无 root Android 11 上把 proot+Alpine 从"Termux 级"推向接近原生的 70–80%。
+> 方法：读 PRoot 源码找热点 → 借鉴 gVisor/Sentry、seccomp user notification、Dune、
+> proot-rs、fakechroot → 逐项打补丁并用基准验证。
+
+## 1. 源码地图（PRoot 5.1.107）
+
+| 文件 | 关键函数 | 热点 |
+|---|---|---|
+| `src/tracee/tracee.c` | `notify`, `handle_sysenter/exit` | 每 syscall 两次 ptrace 往返 |
+| `src/syscall/syscall.c` | `handle_syscall`, `translate` | 分发表/参数翻译 |
+| `src/path/canon.c` | `canonicalize`, `substitute_binding` | 字符串拼接、realpath |
+| `src/path/binding.c` | `get_binding`, `insort_binding` | 线性扫描 bind |
+| `src/syscall/seccomp.c` | `enable_seccomp`, filter | 决定 trap 集合 |
+| `src/execve/enter.c` | `handle_execve`, loader | guest ld.so 处理 |
+| `src/cli/loader/loader.c` | `main` | TRACEE 注入 |
+| `talloc` | 全部 | 小对象分配 |
+
+## 2. 内核约束（Android 11 / 5.10）
+
+- 无 `CAP_SYS_ADMIN`：mount namespace / FUSE / overlay 不可用；
+- Landlock 需 5.13+，不可用；
+- seccomp 可用（app 进程）；ptrace 对子进程可用（Termux 已证明）；
+- `SECCOMP_RET_USER_NOTIF`（5.0+）理论可用，需实测 Android seccomp 策略是否放行
+  `SECCOMP_FILTER_FLAG_NEW_LISTENER`。
+
+## 3. 可打的源码补丁
+
+### P1 seccomp 过滤集（syscall/seccomp.c）
+- 允许列表只 trap：`open/openat/openat2/stat/lstat/newfstatat/access/faccessat/readlink/readlinkat/execve/execveat/chdir/fchdir/rename/unlink/mkdir/mknod/symlink/link/getcwd` 等路径类；
+- 其余直接 `SECCOMP_RET_ALLOW`（不进入 ptrace）；
+- 实测手段：`strace -c` / perf 统计 syscall 次数，目标 trap -50%+。
+
+### P2 路径缓存（path/canon.c、path/binding.c）
+- `canonicalize` 结果按 `(dirfd, path)` 哈希缓存（LRU 4096，正/负缓存）；
+- bind 查找从线性改哈希前缀（按路径深度分组）；
+- 目标：重复访问命中率 >95%，canon 调用 -40%。
+
+### P3 分配器（talloc → arena）
+- proot 每个路径/参数翻译都 talloc 小对象；改为**per-syscall arena**（栈式 bump 分配，syscall 结束整体重置）；
+- 删除 free 链，减少 malloc 锁；预期 CPU -5~10%。
+
+### P4 seccomp user notification 原型
+- 用 `SECCOMP_FILTER_FLAG_NEW_LISTENER` + `SECCOMP_IOCTL_NOTIF_RECV` 替代 ptrace 做路径翻译；
+- 优势：一次切换 vs ptrace 两次；难点：Android seccomp 策略/信号处理；
+- 只做 openat/stat 两类，失败则回退 ptrace。
+
+### P5 execve / loader
+- 静态 guest 二进制（busybox-static、静态 coreutils）避免 musl ld.so；
+- execve 路径哈希缓存，减少 loader 重定位。
+
+### P6 内存读写批量化（tracee/mem.c）
+- 已用 `process_vm_readv/writev` 加速；再合并寄存器写入为一次 PTRACE_SETREGSET。
+
+## 4. 借鉴映射
+
+- gVisor/Sentry：syscall 分发表、用户态内核、批量处理；
+- Dune（OSDI'12）：进程级特权/轻量隔离；
+- seccomp user notification：减少 ptrace 双切换；
+- proot-rs：Rust 重写、减少解释器开销；
+- fakechroot：LD_PRELOAD 高频路径旁路；
+- musl/静态链接：消除动态 loader 成本；
+- Alpine apk：离线缓存、国内源。
+
+## 5. 基准方案
+
+- 微：`open/stat/execve/fork` 各 10k 次（C 程序）；
+- 宏：`find /`、`sha256sum 100MB`、`gcc hello.c`、`node -v`、本地 HTTP；
+- 工具：`perf stat`（syscall 数/上下文切换）、`strace -c`、自建计时；
+- 对照：Termux 原版 proot、本补丁版、bionic 原生；
+- 固定 CPU/关省电/10 次中位数。
+
+## 6. 阶段与验收
+
+| 阶段 | 内容 | 验收 |
+|---|---|---|
+| P0 | 基线数据（当前 Termux proot） | 报告 |
+| P1 | seccomp 过滤补丁 | trap -50%，find -30% |
+| P2 | 路径缓存+bind 哈希 | canon -40% |
+| P3 | arena 分配器 | CPU -5~10% |
+| P4 | user notif 原型 | 可用则再 -10~20% |
+| P5 | Alpine 集成/发布 | v0.3.8 |
+
+> 若 P1/P2 收益不足 20%，停止深挖，接受 Termux 级。
