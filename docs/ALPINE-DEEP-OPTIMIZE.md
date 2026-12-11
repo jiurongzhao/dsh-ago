@@ -236,3 +236,17 @@ CHILD_READ n=7 [3.20.3
 2. 多 worker 并发处理通知；
 3. 减少 ADDFD 使用（对 stat 类直接写回结构体）；
 4. 与 PRoot 混合：只接管热点 syscall，其余放行。
+
+## 12. P4 决定性结论（300 openat，App uid，设备）
+
+| 方式 | 耗时 | 每次 |
+|---|---|---|
+| 原生 | 0.54 ms | 1.8 µs |
+| PRoot ptrace | 3.86 ms | 12.9 µs |
+| user-notif **仅 CONTINUE**（无翻译） | **3.32 ms** | **11.1 µs** |
+| user-notif 完整翻译（readv+open+ADDFD） | 6.80 ms | 22.7 µs |
+
+→ **user-notif 的 ioctl 往返本身已 ≈ PRoot 的 ptrace 成本（11.1 vs 12.9 µs）**；
+真实路径翻译再加 readv/open/ADDFD 后是 PRoot 的 1.8×。
+即：在 Android 11/该内核上，**per-syscall seccomp user-notif 无法优于 PRoot**，
+除非能批量处理/避免每次 ioctl（内核不提供批量接口）。
