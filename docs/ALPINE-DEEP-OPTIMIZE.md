@@ -83,3 +83,21 @@
 | P5 | Alpine 集成/发布 | v0.3.8 |
 
 > 若 P1/P2 收益不足 20%，停止深挖，接受 Termux 级。
+
+## 7. P0 基线结果（2026-12-11，v0.3.7 环境）
+
+同一 `/linux-bench`（App uid，5–10 次中位数）：
+
+| 项 | Termux PRoot 5.1.107 | 自编译静态 PRoot 5.4.0 (-O2/static) |
+|---|---|---|
+| `proot_true`（启动+true） | 107 ms | **102 ms** |
+| `direct_true`（无 proot 基线） | 101 ms | 101 ms |
+| `proot_find`（find /） | **144 ms** | 152 ms |
+| `proot_find_noseccomp` | 194 ms | 182 ms（噪声大） |
+
+结论：
+- 静态 -O3 重编对**启动**略有收益（-5ms），对 **syscall 密集**反而略差；
+- 主要开销仍在路径翻译，必须靠**算法补丁**（P1 seccomp 过滤、P2 缓存）而非编译器优化；
+- 当前 rootfs 因预装 node/python/git，find 基线比优化前（121ms）更高，符合预期。
+
+下一步：P1 seccomp 过滤集裁剪。
