@@ -1,0 +1,31 @@
+# 引擎事务升级（借鉴 #12）+ 健康检查（#77）
+
+> 状态：2026-12-11 本地实现并真机验证；未发布。
+
+## 做法
+
+```
+files/
+├─ runtime/        ← 当前生效引擎（node + vendor + server + .dsh 用户数据）
+├─ runtime.prev/   ← 上一版本，保留用于回滚（约 700MB）
+└─ runtime.next/   ← 解压中的 staging（成功后原子换入）
+```
+
+1. 升级解压到 `runtime.next`（不再原地覆盖）；
+2. 把旧 `runtime/.dsh` 移到 `runtime.next/.dsh`（用户数据跟随，不丢会话/凭据）；
+3. 原子换入：`runtime → runtime.prev`、`runtime.next → runtime`；
+4. 启动服务后做**健康检查**（20s 内 8080 就绪）；
+5. 健康 → 保留 prev（下次升级时再替换）；不健康 → `runtime → runtime.bad`、`runtime.prev → runtime` 回滚并重启。
+
+## 实测（v0.3.24）
+
+- 强制重初始化：`已换入新 runtime（旧目录保留在 runtime.prev）`；
+- `新 runtime 健康检查通过（20000ms 内 8080 就绪）`；
+- boot 9.0s（含 6s 解压），8080=200；
+- `runtime.prev` 699MB 完整（node_modules 存在），`.dsh` 会话目录保留；
+- 标记写入 `{"version":"0.3.24","runtimeLen":…,"linuxLen":…}`。
+
+## 限制
+
+- 回滚分支（健康检查失败）已实现但尚未构造真实坏包触发，待做故障注入测试；
+- 同时保留两份 runtime ≈ +700MB 磁盘（可加"成功后删 prev"策略）。

@@ -32,11 +32,20 @@ object FirstRunInitializer {
     /** filesDir 下的初始化标记文件名（内容 = versionName）。 */
     const val MARKER_NAME = ".initialized"
 
+    /** 事务式解压：新 runtime 先落 staging，校验后再原子换入；失败保留旧目录回滚。 */
+    private fun runtimeDir(ctx: Context) = File(ctx.filesDir, "runtime")
+    private fun runtimeNext(ctx: Context) = File(ctx.filesDir, "runtime.next")
+    private fun runtimePrev(ctx: Context) = File(ctx.filesDir, "runtime.prev")
+    private fun runtimeBad(ctx: Context) = File(ctx.filesDir, "runtime.bad")
+
     /** 反向代理地址（server/start.js 的 8080）。 */
     const val PROXY_URL = "http://127.0.0.1:8080/"
 
     /** 等待服务就绪的上限。 */
     const val MAX_READY_MS = 60_000L
+
+    /** 事务升级后的健康检查上限（起不来则回滚）。 */
+    private const val HEALTH_TIMEOUT_MS = 20_000L
 
     /** 轮询间隔。 */
     private const val POLL_MS = 1_000L
@@ -180,7 +189,7 @@ object FirstRunInitializer {
         val embedded = hasEmbeddedRuntime(ctx) || hasGz || hasZst
         if (embedded) {
             onProgress("正在解压运行环境…", 12)
-            val local = File(ctx.filesDir, "runtime")
+            val local = runtimeNext(ctx).also { it.deleteRecursively() }
             val zstUsable = hasZst && TarGzExtractor.isZstdDecoderAvailable()
             when {
                 zstUsable -> extractRuntimeAsset(ctx, local, "runtime.tar.zst", "zstd", onProgress)
@@ -206,6 +215,30 @@ object FirstRunInitializer {
             log("assets 无内置 runtime（占位），跳过解压")
         }
 
+        // ①.5 事务式换入：staging → runtime（旧目录 → runtime.prev 保留回滚）
+        var swapped = false
+        if (runtimeNext(ctx).isDirectory) {
+            onProgress("正在切换运行环境…", 64)
+            val cur = runtimeDir(ctx)
+            val prev = runtimePrev(ctx)
+            // 用户数据（.dsh）跟随新目录，避免升级丢会话/凭据
+            val oldData = File(cur, ".dsh")
+            if (oldData.isDirectory) {
+                File(runtimeNext(ctx), ".dsh").deleteRecursively()
+                oldData.renameTo(File(runtimeNext(ctx), ".dsh"))
+            }
+            prev.deleteRecursively()
+            if (cur.exists()) cur.renameTo(prev)
+            swapped = runtimeNext(ctx).renameTo(cur)
+            if (!swapped) {
+                // 换入失败：把旧的换回来
+                if (prev.exists() && !cur.exists()) prev.renameTo(cur)
+                log("事务换入失败，已回滚到旧 runtime")
+            } else {
+                log("已换入新 runtime（旧目录保留在 runtime.prev）")
+            }
+        }
+
         // ② 同步到共享位置：**已停用**。
         // 2026-12-09 起 node 直接从 App 私有 runtime 以 App uid exec（见 RootNodeLauncher.startFrom），
         // 私有目录本身就是可执行目录；再 `cp -a` 约 1.1GB 到 /data/local/tmp 实测 64.8s，
@@ -216,6 +249,30 @@ object FirstRunInitializer {
         onProgress("正在启动服务…", 70)
         val started = startService(ctx)
         log("启动尝试：started=$started")
+
+        // ③.5 健康检查 + 自动回滚：新 runtime 起不来则换回 runtime.prev
+        if (swapped && started) {
+            val healthy = waitReady(HEALTH_TIMEOUT_MS)
+            if (!healthy) {
+                log("新 runtime 健康检查失败，开始回滚")
+                onProgress("运行环境启动失败，正在回滚…", 76)
+                val cur = runtimeDir(ctx)
+                val prev = runtimePrev(ctx)
+                val bad = runtimeBad(ctx)
+                bad.deleteRecursively()
+                if (cur.exists() && cur.renameTo(bad) && prev.exists() && prev.renameTo(cur)) {
+                    swapped = false
+                    startService(ctx)
+                    log("已回滚到旧 runtime，重启服务")
+                } else {
+                    log("回滚失败（目录不可用），保留现场 runtime.bad/runtime.prev")
+                }
+            } else {
+                // 健康：保留 prev 一份用于下次升级回滚；清理更老的 bad
+                runtimeBad(ctx).deleteRecursively()
+                log("新 runtime 健康检查通过（${HEALTH_TIMEOUT_MS}ms 内 8080 就绪）")
+            }
+        }
 
         // ④ 写标记（无论启动成败都写，避免每次打开都重复全量解压；失败下次再跑）
         onProgress("正在写入初始化标记…", 80)
