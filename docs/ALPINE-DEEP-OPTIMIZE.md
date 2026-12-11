@@ -279,3 +279,21 @@ CHILD_READ n=7 [3.20.3
   对比：proot find 144ms、原生 3–6ms → **rootfast 比 proot 快 ~12×，接近原生**；
 - 遗留：`git` 报 `/dev/null` 不存在 → 需 `mount --bind /dev <rootfs>/dev`、proc/sysfs 绑定；由 root 助手在启动前完成。
 - 集成方案：检测 `su` 可用 → 以 root 执行 mount/chroot 启动脚本；否则回退 proot。
+
+## 15. rootfast 启动器（Round 13）
+
+新增 `scripts/rootfast.sh`：
+```
+mount -t proc proc $R/proc; mount -t sysfs sysfs $R/sys; mount --bind /dev $R/dev
+exec /system/bin/chroot $R /bin/sh -c "PATH=...; <cmd>"
+```
+云手机实测（root）：
+```
+node v20.15.1
+Python 3.12.13
+git version 2.45.4
+ROOTFAST_OK
+find_ms=0
+```
+→ **rootfast 下 node/python/git 全部原生可用**，find 已达原生毫秒级（proot 144ms）。
+集成：bash shim 检测到 root（su 可用）→ rootfast.sh；否则 proot。下一步写入运行时并由 App 启动流程触发。
