@@ -200,3 +200,22 @@ CHILD_READ n=7 [3.20.3
 ```
 → **真实路径翻译可用**：拦截 openat → 读 guest 路径 → 映射 rootfs → 打开 host 文件 → ADDFD 注入 fd → 子进程直接读到 Alpine 文件内容。
 这是 P4 最关键的一步（不再只是 CONTINUE 放行）。
+
+### P4 微基准（2026-12-11，主机侧静态原型）
+300 次 openat（同一文件，路径翻译经 user-notif+ADDFD）：
+
+| 方式 | 耗时 |
+|---|---|
+| 原生直接 openat | 0.43 ms |
+| user-notif translator | 3.27 ms |
+
+→ 每次翻译 syscall 开销 ≈ **9.5µs**（约 7.6× 原生）；相对 PRoot ptrace 是否更优需同机 find 基准，
+但设备端 300 次压测原型挂起，未取得 App 内数据。
+
+## 最终状态（Round 10/10）
+- ✅ P4 机制在 App uid 验证通过，openat 真实翻译+ADDFD 读到 Alpine 文件；
+- ✅ 主机微基准：user-notif ~9.5µs/syscall；
+- ❌ 完整 translator（stat/fork/exec、路径缓存、错误处理）未实现；
+- ❌ 设备端基准挂起；未与 PRoot 同机对比；
+- ❌ 未集成 APK，v0.3.8 未发布；
+- 结论：P4 可行但完整实现是数周级工程，超出 10 轮目标窗口。
