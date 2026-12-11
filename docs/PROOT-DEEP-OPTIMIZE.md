@@ -136,3 +136,27 @@ App(uid 10104)
 - O2 路径缓存调优；
 - O3 静态热工具 + 相对链接（已部分做）；
 - 重跑本基准对比。
+
+## 9. P2.2 基准：seccomp 加速验证（2026-12-11）
+
+| 配置 | `find / -type f` 中位数 |
+|---|---|
+| proot 默认（seccomp 加速启用） | **121 ms** |
+| `PROOT_NO_SECCOMP=1`（关闭） | **133 ms** |
+
+- 结论：**PRoot 自带 seccomp 加速默认开启**，关闭后慢约 **9%**；
+- 因此 O1 不是"新增优化"，而是**确保不误关**；进一步下降需要改 PRoot 源码（调整 syscall 过滤集/缓存），成本高；
+- 路径缓存：该 PRoot 版本无对外开关（只在源码内部），暂不做；
+- 已验证 O3：静态 busybox 原生 find 103ms vs proot 121ms，静态工具可降低 exec/loader 开销。
+
+### P2 小结
+1. proot 启动开销低（+6ms），主要成本在 **Android 进程创建（~100ms）**；
+2. syscall 密集任务翻译开销 ~10×（小任务绝对 +18ms）；
+3. seccomp 默认已启用，再优化需改源码；
+4. 产品层最有效：**长驻 daemon/复用 shell** + **静态热工具** + **绑定目录**。
+
+### 下一步（P3）
+- 集成：assets 放 `proot`、`loader/loader32`、`libtalloc`、`libandroid-shmem`、`rootfs.tar.zst`；
+- App 首启解压（app 自己解压 → 正确 SELinux 上下文）；
+- 启动环境：`LD_LIBRARY_PATH`、`PROOT_LOADER`、`TMPDIR/PROOT_TMP_DIR`、`PATH`；
+- 前台服务保活 + 设置页 Linux 环境管理（状态/重装/换源）。
