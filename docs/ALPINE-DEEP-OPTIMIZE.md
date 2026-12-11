@@ -309,3 +309,14 @@ find_ms=0
 - CPU governor 已是 performance（VM 16 核）→ 调频无空间；
 - 短命令基准：tuned 25ms/20（≈1.25ms，与 1.15ms 同量级，噪声内）；
 - 结论：缓存/IO 参数已调；压缩交换受内核限制；short-command 已接近进程创建下限。
+
+## 17. 项目专用 Alpine 调优 v2（v0.3.19）
+
+- overlayfs：lower=只读 rootfs，upper/work 在 app 数据目录，merged 为 chroot 根（可写、不污染原 rootfs、可重置）；
+- tmpfs /tmp（512M，noatime）；
+- noatime：overlay/proc/sys/dev 挂载全部 noatime；
+- workspace 绑定：files/workspace ⇄ /workspace；
+- apk 缓存：files/apk-cache ⇄ /var/cache/apk（持久化）；
+- DNS：启动自动写 /etc/resolv.conf（223.5.5.5 / 119.29.29.29），apk/git 可用；
+- 环境：TMPDIR=/tmp、LANG=C.UTF-8、NODE_COMPILE_CACHE=/var/cache/node、npm cache；
+- 验证：apk update ✅（14 packages）、gcc 13.2.1 编译 hello 0.03s（tmpfs）、node 原生 39ms/次、短命令 1.3ms。

@@ -13,7 +13,7 @@ SHMEM_DEB=$TERMUX/pool/main/liba/libandroid-shmem/libandroid-shmem_0.7_aarch64.d
 BB=$TPL/main/aarch64/busybox-static-1.36.1-r31.apk
 
 cd "$WORK"
-mkdir -p stage/lib stage/libexec/proot rootfs stage/run
+mkdir -p stage/lib stage/libexec/proot rootfs stage/tmp stage/run
 curl -fsSL -o alpine.tar.gz "$ALPINE"
 tar -xzf alpine.tar.gz -C rootfs
 mkdir -p proot-d talloc-d shmem-d bb-d
@@ -61,5 +61,5 @@ cp "$REPO/scripts/rootfast.sh" stage/rootfast.sh
 cp "$REPO/scripts/rootfast/rootfastd" stage/rootfastd
 cp "$REPO/scripts/rootfast/tune.sh" stage/tune.sh
 chmod 755 stage/proot stage/busybox-static stage/rootfast.sh stage/rootfastd stage/tune.sh stage/libexec/proot/loader stage/libexec/proot/loader32
-tar -czf "$REPO/app/src/main/assets/linux-payload.tar.gz" -C stage proot busybox-static lib libexec rootfs rootfast.sh rootfastd tune.sh run
+tar -czf "$REPO/app/src/main/assets/linux-payload.tar.gz" -C stage proot busybox-static lib libexec rootfs rootfast.sh rootfastd tune.sh run tmp
 ls -lh "$REPO/app/src/main/assets/linux-payload.tar.gz"

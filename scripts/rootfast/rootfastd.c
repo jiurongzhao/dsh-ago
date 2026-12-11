@@ -46,6 +46,11 @@ static int start_shell(const char *rootfs, int uid){
         setenv("PATH","/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",1);
         setenv("HOME","/root",1);
         setenv("LD_PRELOAD","/usr/lib/libjemalloc.so.2",1);
+        setenv("TMPDIR","/tmp",1);
+        setenv("LANG","C.UTF-8",1);
+        setenv("LC_ALL","C.UTF-8",1);
+        setenv("NODE_COMPILE_CACHE","/var/cache/node",1);
+        setenv("npm_config_cache","/var/cache/npm",1);
         if(setgid(uid)<0||setuid(uid)<0) _exit(126);
         execl("/bin/sh","sh","-s",(char*)NULL);
         _exit(127);
@@ -81,7 +86,42 @@ static int run_session(const char *rootfs, int uid, const char *cmd, char **outp
 }
 
 
-static void tune_env(const char *rootfs, int uid){
+
+/* 项目专用 Alpine 调优：overlay 可写层 + workspace/apk 缓存绑定 + 环境变量 */
+static void mkdir_p(const char *path){
+    char tmp[4096]; snprintf(tmp,sizeof tmp,"%s",path);
+    for(char *p=tmp+1; *p; p++) if(*p=='/'){ *p=0; mkdir(tmp,0777); *p='/'; }
+    mkdir(tmp,0777);
+}
+static int setup_root(const char *rootfs, const char *filesdir, char *out, size_t outn){
+    char ov[4096], upper[4096], work[4096], merged[4096];
+    snprintf(ov,sizeof ov,"%s/../overlay",rootfs);
+    snprintf(upper,sizeof upper,"%s/upper",ov);
+    snprintf(work,sizeof work,"%s/work",ov);
+    snprintf(merged,sizeof merged,"%s/../merged",rootfs);
+    mkdir_p(upper); mkdir_p(work); mkdir_p(merged);
+    char opts[9000];
+    snprintf(opts,sizeof opts,"lowerdir=%s,upperdir=%s,workdir=%s",rootfs,upper,work);
+    if(mount("overlay",merged,"overlay",MS_NOATIME,opts)==0){
+        snprintf(out,outn,"%s",merged);
+    } else {
+        return -1;
+    }
+    return 0;
+}
+static void bind_paths(const char *root, const char *filesdir){
+    char p[4096];
+    /* workspace：files/workspace <-> /workspace */
+    snprintf(p,sizeof p,"%s/workspace",filesdir); mkdir_p(p);
+    char dst[4096]; snprintf(dst,sizeof dst,"%s/workspace",root); mkdir_p(dst);
+    mount(p,dst,"",MS_BIND,NULL);
+    /* apk 缓存持久化 */
+    snprintf(p,sizeof p,"%s/apk-cache",filesdir); mkdir_p(p);
+    snprintf(dst,sizeof dst,"%s/var/cache/apk",root); mkdir_p(dst);
+    mount(p,dst,"",MS_BIND,NULL);
+}
+
+static void tune_env(const char *rootfs, const char *filesdir, int uid){
     char exe[4096]; ssize_t n=readlink("/proc/self/exe",exe,sizeof exe-1);
     if(n<=0) return; exe[n]=0; char *sl=strrchr(exe,'/'); if(!sl) return; *sl=0;
     char script[4096]; snprintf(script,sizeof script,"%s/tune.sh",exe);
@@ -104,19 +144,37 @@ static void cgroup_attach(int pid){
 }
 
 static int daemon_main(const char *rootfs, const char *sock, int uid){
+    char filesdir[4096]; snprintf(filesdir,sizeof filesdir,"%s/..",rootfs);
+    char root[4096];
+    int overlaid = (setup_root(rootfs, filesdir, root, sizeof root) == 0);
+    if(!overlaid) snprintf(root,sizeof root,"%s",rootfs);
+    bind_paths(root,filesdir);
     char p[4096];
-    snprintf(p,sizeof p,"%s/proc",rootfs); mount("proc",p,"proc",0,NULL);
-    snprintf(p,sizeof p,"%s/sys",rootfs);  mount("sysfs",p,"sysfs",0,NULL);
-    snprintf(p,sizeof p,"%s/dev",rootfs);  mount("/dev",p,"",MS_BIND,NULL);
+    snprintf(p,sizeof p,"%s/proc",root); mount("proc",p,"proc",MS_NOATIME,NULL);
+    snprintf(p,sizeof p,"%s/sys",root);  mount("sysfs",p,"sysfs",MS_NOATIME,NULL);
+    snprintf(p,sizeof p,"%s/dev",root);  mount("/dev",p,"",MS_BIND|MS_NOATIME,NULL);
+    fprintf(stderr,"[rootfastd] root=%s overlay=%d\n",root,overlaid);
     signal(SIGPIPE,SIG_IGN);
-    tune_env(rootfs,uid);
-    if(start_shell(rootfs,uid)<0){ perror("shell"); return 1; }
+    /* DNS：Alpine 内 apk/git 需要 resolv.conf（Android 无 /etc/resolv.conf） */
+    {
+        char rc[4096]; snprintf(rc,sizeof rc,"%s/etc/resolv.conf",root);
+        if(access(rc,F_OK)!=0){
+            int fd=open(rc,O_WRONLY|O_CREAT|O_TRUNC,0644);
+            if(fd>=0){ const char *dns="nameserver 223.5.5.5\nnameserver 119.29.29.29\n"; if(write(fd,dns,strlen(dns))<0){} close(fd); }
+        }
+    }
+    tune_env(root,filesdir,uid);
+    const char *use = overlaid ? root : rootfs;
+    if(start_shell(use,uid)<0){ perror("shell"); return 1; }
     cgroup_attach(getpid()); cgroup_attach(sh_pid);
     int s=socket(AF_UNIX,SOCK_STREAM,0); if(s<0){perror("socket");return 1;}
     struct sockaddr_un a={0}; a.sun_family=AF_UNIX; strncpy(a.sun_path,sock,sizeof(a.sun_path)-1);
     unlink(sock);
     if(bind(s,(struct sockaddr*)&a,sizeof a)<0){perror("bind");return 1;}
     chmod(sock,0666); listen(s,64);
+    /* 自守护：脱离调用者会话，避免被 Magisk su / 服务脚本清理 */
+    if(fork()>0) _exit(0);
+    setsid();
     for(;;){
         int c=accept(s,NULL,NULL); if(c<0) continue;
         uint32_t len=0;
@@ -124,7 +182,7 @@ static int daemon_main(const char *rootfs, const char *sock, int uid){
         char *cmd=malloc(len+1);
         if(!cmd || rd(c,cmd,len)<0){ close(c); continue; } cmd[len]=0;
         char *out=NULL; size_t outn=0; int st=127;
-        if(run_session(rootfs,uid,cmd,&out,&outn,&st)==0){
+        if(run_session(use,uid,cmd,&out,&outn,&st)==0){
             if(outn>0) wr(c,out,outn);
             char m[12]; m[0]=0; memcpy(m+1,"DSHAGO",6);
             snprintf(m+7,sizeof m-7,"%03d",st); wr(c,m,10);
@@ -169,6 +227,22 @@ static int shim_main(int argc, char **argv){
     if(have_c && stat(sock,&st)==0 && S_ISSOCK(st.st_mode)){
         int rc=client_run(sock,argv[2]);
         if(rc!=125) return rc;
+    }
+    /* socket 不存在：有 .rootfast 标记且 su 可用时，按需拉起 daemon（自身守护） */
+    if(have_c && stat(sock,&st)!=0){
+        char marker[4096]; snprintf(marker,sizeof marker,"%s/.rootfast",lm);
+        if(access(marker,F_OK)==0 && access("/system/bin/su",X_OK)==0){
+            char cmd[8192];
+            snprintf(cmd,sizeof cmd,"%s/rootfastd daemon %s/rootfs %s 10104 >/dev/null 2>&1",lm,lm,sock);
+            pid_t p=fork();
+            if(p==0){ execl("/system/bin/su","su","-c",cmd,(char*)NULL); _exit(0); }
+            waitpid(p,NULL,0);
+            for(int i=0;i<20;i++){ if(stat(sock,&st)==0) break; usleep(100000); }
+            if(stat(sock,&st)==0 && S_ISSOCK(st.st_mode)){
+                int rc=client_run(sock,argv[2]);
+                if(rc!=125) return rc;
+            }
+        }
     }
     char pp[4096]; snprintf(pp,sizeof pp,"%s/proot",lm);
     char ready[4096]; snprintf(ready,sizeof ready,"%s/.ready",lm);

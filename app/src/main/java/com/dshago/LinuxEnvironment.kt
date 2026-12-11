@@ -14,7 +14,7 @@ import java.io.File
 object LinuxEnvironment {
     private const val ASSET = "linux-payload.tar.gz"
     private const val MARKER = ".ready"
-    private const val VERSION = "11"
+    private const val VERSION = "15"
 
     fun root(ctx: Context): File = File(ctx.filesDir, "linux")
 
