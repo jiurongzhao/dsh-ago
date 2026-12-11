@@ -94,6 +94,7 @@
 
 import { registerHooks } from 'node:module'
 import { appendFileSync, readFileSync, existsSync, watch, writeFileSync } from 'node:fs'
+import { createRotatingAppender } from './audit-rotate.mjs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createFeedbackBus } from './feedback-bus.mjs'
@@ -366,6 +367,19 @@ function loadGenericIndex() {
 // ---------------------------------------------------------------------------
 
 let auditPath = DEFAULT_AUDIT_PATH
+
+// 审计轮转：默认 16MB × 3 份，可用 MEMBRANE_AUDIT_MAX_BYTES / MEMBRANE_AUDIT_KEEP 覆盖。
+const AUDIT_MAX_BYTES = Number(process.env.MEMBRANE_AUDIT_MAX_BYTES) || 16 * 1024 * 1024
+const AUDIT_KEEP = Number(process.env.MEMBRANE_AUDIT_KEEP) || 3
+const auditAppenders = new Map()
+function auditWriter(path) {
+  let appender = auditAppenders.get(path)
+  if (appender === undefined) {
+    appender = createRotatingAppender(path, { maxBytes: AUDIT_MAX_BYTES, keep: AUDIT_KEEP })
+    auditAppenders.set(path, appender)
+  }
+  return appender
+}
 let policyRules = []
 // 当前生效的档位名（null = 顶层 rules；profile.json 变更会在热重载时重新解析）。
 let activeProfile = null
@@ -826,7 +840,9 @@ function auditStamp(spec, thisArg, args, sessionId, plan) {
 
 function auditAppend(record) {
   try {
-    appendFileSync(auditPath, JSON.stringify(record) + '\n')
+    if (!auditWriter(auditPath).append(JSON.stringify(record) + '\n')) {
+      diag('audit append failed: rotate/append returned false')
+    }
   } catch (error) {
     diag(`audit append failed: ${error && error.message}`)
   }
@@ -1512,7 +1528,9 @@ let fineSeq = 0
 
 function hooksAudit(record) {
   try {
-    appendFileSync(FINE_AUDIT_PATH, JSON.stringify(record) + '\n')
+    if (!auditWriter(FINE_AUDIT_PATH).append(JSON.stringify(record) + '\n')) {
+      diag('fine-hook audit append failed: rotate/append returned false')
+    }
   } catch (error) {
     diag(`fine-hook audit append failed: ${error && error.message}`)
   }

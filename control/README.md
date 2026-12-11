@@ -22,6 +22,13 @@
   PM/cgroup/rlimit/seccomp/ptrace 是进程级、仍由全局档位决定）。
 - 所有深控失败 **fail-open + 日志**，不影响启动。
 
+## 0.1 审计轮转（2026-12-11）
+
+- `audit.jsonl` / `hooks-audit.jsonl` 由 `control/audit-rotate.mjs` 写入：**按大小滚动，默认 16MB × 3 份**；
+- 环境变量覆盖：`MEMBRANE_AUDIT_MAX_BYTES`、`MEMBRANE_AUDIT_KEEP`；
+- 滚动文件：`audit.jsonl.1`（最新）、`.2`、`.3`；写入失败 fail-open（只 diag，不影响启动）；
+- 实现与单测：`control/audit-rotate.mjs`、`control/audit-rotate.test.mjs`（`node --test`）。
+
 ## 1. 配置文件
 
 | 文件 | 作用 |

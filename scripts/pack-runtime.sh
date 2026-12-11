@@ -398,7 +398,7 @@ build_stage() {
   # 缺失时 start.js 落回默认档 thinking，首次写档位时自己创建。
   echo "==> 复制 control/（控制膜：hook.mjs / policy.json / policy-matrix.json / file-policy.json / net-policy.json / atoms.json / pm-shim.mjs / seccomp-shim.mjs / flock-shim.mjs / flock-loader.mjs / flock-hooks.mjs / operator-runtime.mjs / aios-kernel.mjs / feedback-bus.mjs / closed-loop.mjs / ast-loader.mjs / cognitive-scheduler.mjs / ast/** / hooks/*.json / operators/** / sandbox-exec.sh / README.md）"
   mkdir -p "$STAGE/control"
-  for entry in hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json pm-shim.mjs seccomp-shim.mjs flock-shim.mjs flock-loader.mjs flock-hooks.mjs operator-runtime.mjs aios-kernel.mjs feedback-bus.mjs closed-loop.mjs ast-loader.mjs cognitive-scheduler.mjs sandbox-exec.sh README.md; do
+  for entry in hook.mjs audit-rotate.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json pm-shim.mjs seccomp-shim.mjs flock-shim.mjs flock-loader.mjs flock-hooks.mjs operator-runtime.mjs aios-kernel.mjs feedback-bus.mjs closed-loop.mjs ast-loader.mjs cognitive-scheduler.mjs sandbox-exec.sh README.md; do
     cp -a "$CONTROL_SRC/$entry" "$STAGE/control/$entry"
   done
   # 字段级钩子（control/hooks/*.json）与算子运行时（control/operators/**，含 registry.json + handlers/）
@@ -546,7 +546,7 @@ do_loose() {
   cp -a "$FUSE_BIN_SRC" "$LOOSE_DIR/$FUSE_BIN_DEST"
   chmod 755 "$LOOSE_DIR/$FUSE_BIN_DEST"
   cp -a "$FUSE_SCRIPT_SRC" "$LOOSE_DIR/scripts/deep-fuse.sh"
-  for entry in hook.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json pm-shim.mjs seccomp-shim.mjs flock-shim.mjs flock-loader.mjs flock-hooks.mjs operator-runtime.mjs aios-kernel.mjs feedback-bus.mjs closed-loop.mjs ast-loader.mjs cognitive-scheduler.mjs sandbox-exec.sh README.md; do
+  for entry in hook.mjs audit-rotate.mjs policy.json policy-matrix.json file-policy.json net-policy.json atoms.json pm-shim.mjs seccomp-shim.mjs flock-shim.mjs flock-loader.mjs flock-hooks.mjs operator-runtime.mjs aios-kernel.mjs feedback-bus.mjs closed-loop.mjs ast-loader.mjs cognitive-scheduler.mjs sandbox-exec.sh README.md; do
     cp -aL "$CONTROL_SRC/$entry" "$LOOSE_DIR/control/$entry"
   done
   cp -aL "$CONTROL_SRC/hooks" "$LOOSE_DIR/control/hooks"
