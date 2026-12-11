@@ -188,3 +188,15 @@ NEW_LISTENER、SCM_RIGHTS 传 fd、NOTIF_RECV/NOTIF_SEND(CONTINUE) 全部成功�
 
 结论：P4 是唯一被实测证明可行的方向，但完整 translator 是下一阶段工程（数周级）。
 本目标按验收线（find ≤120ms + 发布）**未达成**，阻塞于实现规模而非可行性。
+
+### P4 translator 核心打通（2026-12-11，App uid）
+静态原型 `notif4`（App 进程 uid 10104）实测：
+```
+NOTIF openat guest=[/etc/alpine-release] host=[/data/user/0/com.dshago/files/linux/rootfs/etc/alpine-release] hfd=3 errno=0
+ADDFD -> child_fd=4 errno=0
+CHILD_OPENAT fd=4 errno=0
+CHILD_READ n=7 [3.20.3
+]
+```
+→ **真实路径翻译可用**：拦截 openat → 读 guest 路径 → 映射 rootfs → 打开 host 文件 → ADDFD 注入 fd → 子进程直接读到 Alpine 文件内容。
+这是 P4 最关键的一步（不再只是 CONTINUE 放行）。
