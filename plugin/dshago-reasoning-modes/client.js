@@ -89,8 +89,8 @@ window.__ModuleLoader__.load({
     // hairline `--dsw-alias-border-l2` separator, title 14/22 primary label,
     // description 12/18 tertiary label.
     const CSS = [
-      '.dshago-rm-row{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:16px 0;border-bottom:.5px solid var(--dsw-alias-border-l2);flex-wrap:wrap}',
-      '.dshago-rm-text{display:flex;flex-direction:column;flex:1 1 220px;gap:4px;min-width:0}',
+      '.dshago-rm-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 0;border-bottom:.5px solid var(--dsw-alias-border-l2);flex-wrap:nowrap}',
+      '.dshago-rm-text{display:flex;flex-direction:column;flex:1 1 auto;gap:4px;min-width:0}',
       '.dshago-rm-title{color:var(--dsw-alias-label-primary);font-size:14px;font-weight:400;line-height:22px}',
       '.dshago-rm-description{color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:400;line-height:18px}',
       '.dshago-rm-hint{color:var(--dsw-alias-label-tertiary);font-size:12px;font-weight:400;line-height:18px}',
@@ -98,10 +98,10 @@ window.__ModuleLoader__.load({
       '.dshago-rm-notice-info{color:var(--dsw-alias-label-secondary)}',
       '.dshago-rm-notice-success{color:var(--dsw-alias-state-success-primary)}',
       '.dshago-rm-notice-error{color:var(--dsw-alias-state-error-primary)}',
-      '.dshago-rm-control{display:flex;align-items:center;flex:0 1 auto;min-width:0;justify-content:flex-end}',
+      '.dshago-rm-control{display:flex;align-items:center;flex:0 1 auto;min-width:0;justify-content:flex-end;overflow-x:auto;scrollbar-width:none}',
       '.dshago-rm-control>*{max-width:100%;overflow-x:auto;scrollbar-width:none}',
       '.dshago-rm-control>*::-webkit-scrollbar{display:none}',
-      '@media (max-width:640px){.dshago-rm-row{flex-direction:column;align-items:stretch;gap:8px;padding:14px 0}.dshago-rm-control{flex:0 0 auto;justify-content:flex-start;width:100%}}',
+      '@media (max-width:640px){.dshago-rm-row{gap:12px;padding:14px 0}.dshago-rm-control{max-width:66%}}',
     ].join('');
 
     /** The tier entry for an id, falling back to the default tier. */
