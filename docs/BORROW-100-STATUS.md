@@ -12,6 +12,10 @@
 | 1 | V8 启动快照 | ⛔ | 设备 node：CJS 快照可用；ESM 入口不支持且 esbuild 转 CJS 失败（TLA：`import.meta.main` / `await import`）→ 与 #3 组合路线也阻断 |
 | 3 | esbuild 单文件 | ⛔ | DSH 入口 ESM+top-level await，CJS 打包报错；ESM 单文件不减少解析成本 |
 | 6 | 文档导航 | ✅ | `docs/FEATURES.md` |
+| 35 | 磁盘预检 | ✅ | 解压前检查剩余空间（<1.1GB 跳过解压并保留旧引擎），避免 ENOSPC 半解压 |
+| 13 | seccomp-bpf | 🟡 | deep 档 seccomp denylist（--import seccomp-shim.mjs），非白名单 |
+| 14 | mount namespace | ✅ | rootfastd `unshare(CLONE_NEWNS)` + MS_PRIVATE；user ns 未做 |
+| 44 | 出站 allowlist | ✅ | deep 档 ptrace connect 白名单（audit/enforce 可切） |
 | 93 | CI 护栏 | ✅ | `scripts/ci-check.sh`（语法/单测/payload/版本一致性），本地 CI OK |
 | 100 | 原子发布+回滚 | ✅ | `scripts/publish-github.sh`（残片守卫、删旧版、回读校验）；`docs/RELEASE.md` |
 | 49 | 接口 schema/契约 | ✅ | `docs/schema/control-api.schema.json` + `docs/fixtures/*` + `scripts/check-control-api.mjs`（已入 CI） |

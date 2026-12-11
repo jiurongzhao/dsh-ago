@@ -186,6 +186,18 @@ object FirstRunInitializer {
         // ① 解压内置 runtime 到 App 私有目录（App 可直接写；再经 root 搬到可执行目录）
         //    优先单文件 runtime.tar.zst（原生 zstd 解码，解压吞吐更高）；
         //    其次 runtime.tar.gz；都不存在则回退旧的多文件 assets/runtime/。
+        // 磁盘预检（#35）：ENOSPC 会让解压不完整（实测中靠回滚兜底，这里提前避免）。
+        val stat = android.os.StatFs(ctx.filesDir.path)
+        val freeBytes = stat.availableBytes
+        // 解压后 runtime ≈ 700MB；再留 300MB 余量（prev/临时）。
+        val needBytes = 1_100L * 1024 * 1024
+        if (freeBytes < needBytes) {
+            val freeMb = freeBytes / 1024 / 1024
+            log("磁盘空间不足：剩余 ${freeMb}MB，需要 ${needBytes / 1024 / 1024}MB，跳过解压")
+            onProgress("磁盘空间不足（剩余 ${freeMb}MB），跳过本次解压", 70)
+            return "no-space-kept-old"
+        }
+
         val hasZst = hasTarZst(ctx)
         val hasGz = hasTarGz(ctx)
         val embedded = hasEmbeddedRuntime(ctx) || hasGz || hasZst
