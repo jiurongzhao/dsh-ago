@@ -131,3 +131,15 @@
 - node 启动 ≤1.5× 原生；
 - 探针/`apk add`/node/python/git 功能不回归；
 - 不达标则不集成，保留 Termux proot。
+
+## 9. P4 可行性结果（2026-12-11）
+
+- 在云手机 root shell 用静态测试程序验证：`seccomp(SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_NEW_LISTENER)` **成功返回 fd=3**；
+  → Android 11 内核允许安装 seccomp user notification listener（至少 root shell）。
+- 原型 supervisor（socketpair 传 listener、父进程处理 openat notif、CONTINUE 放行）首次运行**超时挂起**，
+  需继续调试 fd 传递/阻塞点；尚无性能数据。
+- 下一步：
+  1. 修 SCM_RIGHTS/ioctl 流程（加 fflush/日志）；
+  2. 在 App uid 下验证（App 的 seccomp 策略可能不同）；
+  3. 实现 openat/stat 两条路径的真实翻译（guest→host 映射 + ADDFD）；
+  4. 与 PRoot ptrace 同机对比 trap 成本。
