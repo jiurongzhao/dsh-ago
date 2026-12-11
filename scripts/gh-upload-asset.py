@@ -40,14 +40,16 @@ def upload(rid, path):
                 "Content-Length": str(size),
                 "User-Agent": "dsh-ago-upload",
             }
-            # body=file 对象：http.client 按 Content-Length 流式读取，实测最稳。
+            # 读入内存后发送：Python 3.14 的 http.client 对 file 对象 + 显式 Content-Length
+            # 会只发出首个块（实测截断成 5.79MB），改 bytes 更稳（222MB 内存可接受）。
             with open(path, "rb") as fh:
-                conn.request("POST", f"/repos/{REPO}/releases/{rid}/assets?name={name}", body=fh, headers=headers)
-                resp = conn.getresponse()
-                body = resp.read()
+                data = fh.read()
+            conn.request("POST", f"/repos/{REPO}/releases/{rid}/assets?name={name}", body=data, headers=headers)
+            resp = conn.getresponse()
+            body = resp.read()
             if resp.status in (200, 201):
                 # 不信响应里的 size：回读资产列表校验真实存储大小（本机网络曾出现截断但返回 200）。
-                time.sleep(1)
+                time.sleep(2)
                 actual = None
                 for a in api_get(f"/releases/{rid}")["assets"]:
                     if a["name"] == name:

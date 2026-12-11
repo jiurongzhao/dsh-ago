@@ -82,3 +82,10 @@
   server log: req 1 500 → req 2 200
   result: {"ok":true,"size":222764059,"sha256":"7ac698eb…"}（与源 APK 一致）
   ```
+
+## v0.3.44（E/F 完成版，2026-12-11）
+
+- Release：https://github.com/jiurongzhao/dsh-ago/releases/tag/v0.3.44
+- APK 222,792,731B（sha `f6de2f70…`），runtime 182,578,197B；
+- 设备：boot 200、MCP eval 4/4、session 路由链路通、apk-check size 一致；
+- 发布脚本修复：Python 3.14 `http.client` 对 file 对象会截断（5.79MB），改为读入内存 bytes 上传后正常。
