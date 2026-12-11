@@ -18,6 +18,13 @@ for f in server/start.js control/hook.mjs control/audit-rotate.mjs; do
   if "$NODE_BIN" --check "$f" 2>/dev/null; then ok "$f"; else bad "$f 语法错误"; fi
 done
 
+say "== 1.5) 控制面契约校验 =="
+if "$NODE_BIN" scripts/check-control-api.mjs >/tmp/dshago-control-api.log 2>&1; then
+  ok "control-api fixtures（$(grep -c '^OK' /tmp/dshago-control-api.log) 项）"
+else
+  bad "control-api fixtures 校验失败（见 /tmp/dshago-control-api.log）"
+fi
+
 say "== 2) 控制面单测 =="
 if compgen -G "control/*.test.mjs" >/dev/null; then
   if "$NODE_BIN" --test control/*.test.mjs >/tmp/dshago-ci-tests.log 2>&1; then

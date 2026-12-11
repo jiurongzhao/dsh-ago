@@ -28,6 +28,16 @@ GH_TOKEN=... bash scripts/publish-github.sh v0.3.31 \
 4. 删除同名但大小不符的资产（修复历史残片问题）；
 5. 分块上传（http.client）并**回读校验 size 与本地一致**。
 
+## 灰度 / Beta 通道（#99）
+
+```bash
+# 预演（不上传，只校验大小/参数）
+DRY_RUN=1 bash scripts/publish-github.sh v0.3.35 /path/com.dshago.apk
+# Beta：Release 标记 prerelease
+PRERELEASE=1 GH_TOKEN=... bash scripts/publish-github.sh v0.3.35 /path/com.dshago.apk
+# 转正：用同版本号再跑一次（不带 PRERELEASE）即可覆盖为正式
+```
+
 ## 发布后验证
 
 ```bash

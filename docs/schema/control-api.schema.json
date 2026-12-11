@@ -1,0 +1,57 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "DSH AGO control API responses",
+  "definitions": {
+    "error": {
+      "type": "object",
+      "required": ["ok", "error"],
+      "properties": {
+        "ok": { "const": false },
+        "error": { "type": "string", "minLength": 1 },
+        "installed": { "type": "string" }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "required": ["ok", "schema", "control_version", "app_version", "features", "paths", "endpoints"],
+      "properties": {
+        "ok": { "const": true },
+        "schema": { "type": "integer", "minimum": 1 },
+        "control_version": { "type": "integer", "minimum": 1 },
+        "app_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+        "sync_epoch": { "type": "integer" },
+        "features": {
+          "type": "object",
+          "additionalProperties": { "type": "boolean" }
+        },
+        "paths": {
+          "type": "object",
+          "required": ["runtime", "dsh_home", "linux"],
+          "additionalProperties": { "type": "string" }
+        },
+        "endpoints": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+      }
+    },
+    "mode": {
+      "type": "object",
+      "required": ["ok", "schema", "tier"],
+      "properties": {
+        "ok": { "const": true },
+        "schema": { "type": "integer" },
+        "tier": { "enum": ["instant", "thinking", "pro", "deep-research"] },
+        "recommendedEffort": { "type": ["string", "null"] },
+        "updatedAt": { "type": ["string", "null"] },
+        "exists": { "type": "boolean" }
+      }
+    },
+    "linuxProbe": {
+      "type": "object",
+      "required": ["ok"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "code": { "type": "integer" },
+        "output": { "type": "string" }
+      }
+    }
+  }
+}

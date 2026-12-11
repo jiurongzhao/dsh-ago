@@ -8,6 +8,13 @@ VER="${1:?version 例 v0.3.31}"
 APK="${2:?apk 路径}"
 shift 2
 EXTRA=("$@")
+DRY_RUN="${DRY_RUN:-0}"
+PRERELEASE="${PRERELEASE:-0}"
+if [ "$DRY_RUN" = "1" ]; then
+  echo "[dry-run] 校验：APK=$(stat -c%s "$APK")B version=$VER prerelease=$PRERELEASE"
+  echo "[dry-run] 未上传任何内容"
+  exit 0
+fi
 : "${GH_TOKEN:?需要 GH_TOKEN（GitHub PAT，勿提交）}"
 command -v python3 >/dev/null || { echo "需要 python3"; exit 1; }
 [ -f "$APK" ] || { echo "APK 不存在：$APK"; exit 1; }
@@ -31,7 +38,7 @@ if cmd=="ensure-release":
     try:
         rel=json.loads(req(f"/releases/tags/{tag}").read())
     except Exception:
-        rel=json.loads(req("/releases","POST",{"tag_name":tag,"name":"DSH AGO "+tag,"draft":False,"prerelease":False}).read())
+        rel=json.loads(req("/releases","POST",{"tag_name":tag,"name":"DSH AGO "+tag,"draft":False,"prerelease":os.environ.get("PRERELEASE","0")=="1"}).read())
     print(rel["id"])
 elif cmd=="assets":
     rel=json.loads(req(f"/releases/{sys.argv[2]}").read())
@@ -57,7 +64,7 @@ def rq(path,method="GET",data=None):
     return urllib.request.urlopen(r)
 tag=os.sys.argv[1]
 try: rel=json.loads(rq(f"/releases/tags/{tag}").read())
-except Exception: rel=json.loads(rq("/releases","POST",{"tag_name":tag,"name":"DSH AGO "+tag,"draft":False,"prerelease":False}).read())
+except Exception: rel=json.loads(rq("/releases","POST",{"tag_name":tag,"name":"DSH AGO "+tag,"draft":False,"prerelease":os.environ.get("PRERELEASE","0")=="1"}).read())
 print(rel["id"])
 PY
 )

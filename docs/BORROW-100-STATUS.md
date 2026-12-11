@@ -14,10 +14,11 @@
 | 6 | 文档导航 | ✅ | `docs/FEATURES.md` |
 | 93 | CI 护栏 | ✅ | `scripts/ci-check.sh`（语法/单测/payload/版本一致性），本地 CI OK |
 | 100 | 原子发布+回滚 | ✅ | `scripts/publish-github.sh`（残片守卫、删旧版、回读校验）；`docs/RELEASE.md` |
-| 49 | 接口 schema/契约 | 🟡 | `docs/CONTROL-API.md`（端点/错误码约定）；机器可校验 schema 未做 |
+| 49 | 接口 schema/契约 | ✅ | `docs/schema/control-api.schema.json` + `docs/fixtures/*` + `scripts/check-control-api.mjs`（已入 CI） |
 | 8 | 用户数据分层 | ✅ | `files/dsh-home` 与引擎解耦（修复回滚丢会话） |
 | 27 | noatime | ✅ | rootfast 挂载 noatime |
 | 25 | overlayfs | ✅ | rootfast overlay rootfs |
 | 26 | tmpfs /tmp | ✅ | 512M |
 | 65 | prompt/上下文缓存 | ⬜ | 依赖 DSH 官方能力，待评估 |
-| 99/100 | beta 通道/原子发布 | ⬜ | 发布流程改造，收尾时做 |
+| 99 | beta 通道 | ✅ | `publish-github.sh` 支持 `DRY_RUN=1` / `PRERELEASE=1` |
+| 100 | 原子发布+回滚 | ✅ | 残片守卫、删旧版、回读校验（见 `docs/RELEASE.md`） |
