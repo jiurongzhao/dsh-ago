@@ -73,3 +73,12 @@
 - 资产：APK `222,764,059B`（sha `37a04b57…`）、runtime `182,550,883B`、INSTALL、SHA256SUMS；
 - 设备 `/apk-check`：`{"installed":"0.3.41","latest":"0.3.41","size":222764059}` ✅
 - 修复上传脚本：改为 `http.client` 文件体流式上传（curl/分块send 在本机网络下会 408/422），先删同名残片并回读校验。
+
+## 下载重试 + 幂等（#75/#76，v0.3.42）
+
+- `AppUpdater.downloadTo`：3 次重试、指数退避 + 抖动、size 校验、已存在同大小文件直接复用；
+- 本机测试服务器（首次请求 500，之后 200）实测：
+  ```
+  server log: req 1 500 → req 2 200
+  result: {"ok":true,"size":222764059,"sha256":"7ac698eb…"}（与源 APK 一致）
+  ```

@@ -31,6 +31,9 @@ object AppUpdater {
     /** 低于该大小的 APK 视为残片，拒绝安装（我们的正式包 >200MB）。 */
     const val MIN_APK_BYTES = 50L * 1024 * 1024
 
+    /** 下载重试次数（#75）。 */
+    private const val DOWNLOAD_ATTEMPTS = 3
+
     /** 语义化版本比较：a 比 b 新返回 true。 */
     fun isNewer(a: String, b: String): Boolean {
         fun parts(v: String) = v.trim().removePrefix("v").split('.', '-').mapNotNull { it.toIntOrNull() }
@@ -85,12 +88,34 @@ object AppUpdater {
     fun download(ctx: Context, info: Info, onProgress: (Int) -> Unit = {}): File =
         downloadTo(ctx, info.url, info.size, "dshago-${info.version}.apk", onProgress)
 
-    /** 通用 URL 下载（测试/镜像用）：落到 cache/apk-update/<fileName>。 */
+    /** 通用 URL 下载（测试/镜像用）：落到 cache/apk-update/<fileName>。
+     *  重试 + 指数退避 + 抖动（#75）；已存在同大小文件直接复用（#76 幂等）。 */
     fun downloadTo(ctx: Context, url: String, size: Long, fileName: String, onProgress: (Int) -> Unit = {}): File {
         val dir = File(ctx.cacheDir, "apk-update").apply { mkdirs() }
         val out = File(dir, fileName)
         if (out.isFile && out.length() == size && size > 0) return out
         val tmp = File(dir, "${out.name}.part")
+        var last: Throwable? = null
+        for (attempt in 1..DOWNLOAD_ATTEMPTS) {
+            try {
+                downloadOnce(url, size, tmp, onProgress)
+                if (!tmp.renameTo(out)) throw java.io.IOException("重命名失败")
+                Log.i(TAG, "[apk] downloaded ${out.absolutePath} ${out.length()}B (attempt=$attempt)")
+                return out
+            } catch (t: Throwable) {
+                last = t
+                runCatching { tmp.delete() }
+                Log.w(TAG, "[apk] download attempt $attempt 失败：${t.message}")
+                if (attempt < DOWNLOAD_ATTEMPTS) {
+                    val backoff = 500L * (1 shl (attempt - 1)) + kotlin.random.Random.nextLong(0, 300)
+                    runCatching { Thread.sleep(backoff) }
+                }
+            }
+        }
+        throw last ?: java.io.IOException("下载失败")
+    }
+
+    private fun downloadOnce(url: String, size: Long, tmp: File, onProgress: (Int) -> Unit) {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 120_000
@@ -113,12 +138,9 @@ object AppUpdater {
                     }
                 }
             }
-            if (!tmp.renameTo(out)) throw java.io.IOException("重命名失败")
-            Log.i(TAG, "[apk] downloaded ${out.absolutePath} ${out.length()}B")
-            return out
+            if (size > 0 && tmp.length() != size) throw java.io.IOException("大小不符 ${tmp.length()} != $size")
         } finally {
             conn.disconnect()
-            if (tmp.exists()) tmp.delete()
         }
     }
 
