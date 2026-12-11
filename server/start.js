@@ -953,6 +953,25 @@ function ensureBashShim() {
   if (process.platform !== 'android') return null;
   const binDir = path.dirname(process.execPath);
   const shim = path.join(binDir, 'bash');
+  // 有原生 rootfastd 时用符号链接：bash 即 rootfastd 的 shim 模式（无 shell 解释器开销）
+  const linuxDir = path.resolve(binDir, '..', '..', 'linux');
+  const nativeShim = path.join(linuxDir, 'rootfastd');
+  try {
+    if (fs.existsSync(nativeShim)) {
+      const target = path.relative(binDir, nativeShim);
+      let current = null;
+      try { current = fs.readlinkSync(shim); } catch { /* 不存在/非链接 */ }
+      if (current !== target) {
+        try { fs.unlinkSync(shim); } catch { /* 不存在 */ }
+        fs.symlinkSync(target, shim);
+        console.log(`[start] bash shim=rootfastd symlink (${shim} -> ${target})`);
+      }
+      try { fs.chmodSync(nativeShim, 0o755); } catch { /* 忽略 */ }
+      return binDir;
+    }
+  } catch (error) {
+    console.warn(`[start] native bash shim 失败（${error.message}），回退脚本 shim`);
+  }
   const content = [
     '#!/system/bin/sh',
     '# DSH AGO：bash 工具默认进入内嵌 Linux（proot + Alpine）；未就绪则回退 Android sh。',

@@ -14,7 +14,7 @@ import java.io.File
 object LinuxEnvironment {
     private const val ASSET = "linux-payload.tar.gz"
     private const val MARKER = ".ready"
-    private const val VERSION = "6"
+    private const val VERSION = "8"
 
     fun root(ctx: Context): File = File(ctx.filesDir, "linux")
 
@@ -37,6 +37,17 @@ object LinuxEnvironment {
             .filter { it.isFile }
             .forEach { it.setExecutable(true, false) }
         File(dir, MARKER).writeText(VERSION)
+        // 原生 bash shim：解压完成后把 runtime/bin/bash 换成 rootfastd 符号链接（去掉 shell 解释器开销）
+        runCatching {
+            val bash = File(ctx.filesDir, "runtime/bin/bash")
+            val native = File(dir, "rootfastd")
+            if (native.isFile && bash.parentFile?.isDirectory == true) {
+                bash.delete()
+                java.nio.file.Files.createSymbolicLink(
+                    bash.toPath(), java.nio.file.Paths.get("../../linux/rootfastd")
+                )
+            }
+        }
         return dir
     }
 
