@@ -98,10 +98,10 @@ window.__ModuleLoader__.load({
       '.dshago-rm-notice-info{color:var(--dsw-alias-label-secondary)}',
       '.dshago-rm-notice-success{color:var(--dsw-alias-state-success-primary)}',
       '.dshago-rm-notice-error{color:var(--dsw-alias-state-error-primary)}',
-      '.dshago-rm-control{display:flex;align-items:center;flex:1 1 auto;min-width:0;justify-content:flex-end}',
+      '.dshago-rm-control{display:flex;align-items:center;flex:0 1 auto;min-width:0;justify-content:flex-end}',
       '.dshago-rm-control>*{max-width:100%;overflow-x:auto;scrollbar-width:none}',
       '.dshago-rm-control>*::-webkit-scrollbar{display:none}',
-      '@media (max-width:640px){.dshago-rm-row{flex-direction:column;align-items:stretch;gap:8px;padding:14px 0}.dshago-rm-control{justify-content:flex-start;width:100%}}',
+      '@media (max-width:640px){.dshago-rm-row{flex-direction:column;align-items:stretch;gap:8px;padding:14px 0}.dshago-rm-control{flex:0 0 auto;justify-content:flex-start;width:100%}}',
     ].join('');
 
     /** The tier entry for an id, falling back to the default tier. */
