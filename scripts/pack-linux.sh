@@ -44,6 +44,18 @@ for dp,dn,fn in os.walk(root):
         rel=os.path.relpath(target, os.path.dirname(p))
         os.unlink(p); os.symlink(rel,p)
 PY
+# Alpine 深度优化：国内源 + 预装 node/python/git + /workspace + 精简文档
+mkdir -p stage/rootfs/workspace
+cat > stage/rootfs/etc/apk/repositories <<REPOS
+https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.20/main
+https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.20/community
+REPOS
+cat > stage/rootfs/etc/profile.d/dshago.sh <<'PROF'
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/workspace
+export PS1='\w # '
+PROF
+python3 "$REPO/scripts/alpine-install.py" stage/rootfs nodejs python3 git
+rm -rf stage/rootfs/usr/share/doc stage/rootfs/usr/share/man stage/rootfs/var/cache/apk
 chmod 755 stage/proot stage/busybox-static stage/libexec/proot/loader stage/libexec/proot/loader32
 tar -czf "$REPO/app/src/main/assets/linux-payload.tar.gz" -C stage proot busybox-static lib libexec rootfs
 ls -lh "$REPO/app/src/main/assets/linux-payload.tar.gz"

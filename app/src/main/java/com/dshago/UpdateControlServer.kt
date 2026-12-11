@@ -339,7 +339,7 @@ object UpdateControlServer {
             }
             // 验证 DSH bash shim（runtime/bin/bash）是否真的把命令送进 proot Linux。
             val shim = java.io.File(ctx.filesDir, "runtime/bin/bash")
-            val pb = ProcessBuilder(shim.absolutePath, "-c", "uname -a; cat /etc/alpine-release; echo PWD=\$PWD")
+            val pb = ProcessBuilder(shim.absolutePath, "-c", "uname -a; cat /etc/alpine-release; node -v; echo PWD=\$PWD")
             pb.directory(dir)
             pb.redirectErrorStream(true)
             val proc = pb.start()

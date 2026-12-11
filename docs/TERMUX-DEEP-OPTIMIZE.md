@@ -183,3 +183,21 @@ PWD=/
   PWD=/data/data/com.dshago/files/linux
   ```
   → DSH bash 工具的工作目录在 guest 内正确保留。
+
+## 13. Alpine 深度优化 + vendor 回滚（v0.3.7，2026-12-11）
+
+- 回滚 DeepSeek adapter 兼容补丁（device 与 pack 流程），恢复官方行为；
+- 新增 `scripts/alpine-install.py`：无需 root/chroot，从清华镜像解析依赖并解包安装到 rootfs；
+- `pack-linux.sh` 优化：
+  - 预装 **nodejs 20.15.1 / python3 / git**（含依赖）；
+  - 预置国内 apk 源（清华 main+community）；
+  - `/etc/profile.d/dshago.sh` PATH + `/workspace`；
+  - 删除 docs/man/apk cache；
+- payload：4.6MB → **37MB**；APK：191MB → **225MB**；
+- 云手机实测（App uid，无 root）：
+  ```
+  Linux ... aarch64 Linux
+  3.20.3
+  v20.15.1
+  PWD=/data/data/com.dshago/files/linux
+  ```
