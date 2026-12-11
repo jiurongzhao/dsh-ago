@@ -51,6 +51,8 @@ object TarGzExtractor {
     private const val BLOCK = 512
     private const val CHUNK = 256 * 1024
     private const val POOL_SIZE = 8
+    /** 并行落盘线程数（文件级亲和，块并行）。 */
+    private const val WRITERS = 3
 
     data class Stats(
         var files: Int = 0,
@@ -87,10 +89,9 @@ object TarGzExtractor {
 
     // ---------------------------------------------------------------- 流水线命令
     private sealed interface Cmd {
-        class Open(val file: File, val exec: Boolean) : Cmd
-        class Write(val buf: ByteArray, val len: Int) : Cmd
-        class Close : Cmd
-        class HardLink(val src: File, val dst: File, val exec: Boolean) : Cmd
+        class FileStart(val id: Int, val file: File, val exec: Boolean) : Cmd
+        class FileChunk(val buf: ByteArray, val len: Int) : Cmd
+        class FileEnd(val id: Int, val file: File, val exec: Boolean) : Cmd
         object Done : Cmd
     }
 
@@ -101,17 +102,18 @@ object TarGzExtractor {
         stats: Stats,
         onProgress: ((Int, Long) -> Unit)?,
     ) {
-        val queue = LinkedBlockingQueue<Cmd>()
+        // 多写线程：每个文件按 id 亲和到固定队列，块级并行落盘（#7 并行解压）。
+        val queues = List(WRITERS) { LinkedBlockingQueue<Cmd>() }
         val pool = ArrayBlockingQueue<ByteArray>(POOL_SIZE)
         repeat(POOL_SIZE) { pool.put(ByteArray(CHUNK)) }
-        val writer = Thread({ writerLoop(queue, pool) }, "dshago-tar-writer")
-        writer.isDaemon = true
-        writer.start()
+        val writers = queues.mapIndexed { i, q ->
+            Thread({ writerLoop(q, pool) }, "dshago-tar-writer-$i").also { it.isDaemon = true; it.start() }
+        }
         try {
-            dispatch(input, root, queue, pool, stats, onProgress)
+            dispatch(input, root, queues, pool, stats, onProgress)
         } finally {
-            queue.put(Cmd.Done)
-            writer.join()
+            queues.forEach { it.put(Cmd.Done) }
+            writers.forEach { it.join() }
         }
     }
 
@@ -119,11 +121,12 @@ object TarGzExtractor {
     private fun dispatch(
         input: InputStream,
         root: File,
-        queue: BlockingQueue<Cmd>,
+        queues: List<BlockingQueue<Cmd>>,
         pool: BlockingQueue<ByteArray>,
         stats: Stats,
         onProgress: ((Int, Long) -> Unit)?,
     ) {
+        var fileSeq = 0
         val header = ByteArray(BLOCK)
         val padBuf = ByteArray(BLOCK)
         val skipBuf = ByteArray(64 * 1024)
@@ -176,16 +179,29 @@ object TarGzExtractor {
                     skipData(input, effSize, skipBuf)
                 }
                 '1' -> {
-                    queue.put(Cmd.HardLink(resolveTarget(root, effLink), resolveTarget(root, effName), (mode and 0x49) != 0))
+                    // 硬链接：目标文件可能尚未落盘（并行写），改为直接复制，保证可见。
+                    val src = resolveTarget(root, effLink)
+                    val dst = resolveTarget(root, effName)
+                    dst.parentFile?.mkdirs()
+                    try {
+                        if (src.isFile) {
+                            src.inputStream().use { i -> dst.outputStream().use { o -> i.copyTo(o, 64 * 1024) } }
+                            dst.setExecutable(src.canExecute(), false)
+                        }
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "[tar] 硬链接失败 ${dst.name}: ${t.message}")
+                    }
                     stats.files++
                 }
                 '0', '7', '\u0000' -> {
                     val out = resolveTarget(root, effName)
                     ensureDir(createdDirs, out.parentFile ?: root)
                     val exec = (mode and 0x49) != 0
-                    queue.put(Cmd.Open(out, exec))
-                    writeFileChunks(input, queue, pool, effSize, padBuf)
-                    queue.put(Cmd.Close())
+                    val id = fileSeq++
+                    val queue = queues[id % queues.size]
+                    queue.put(Cmd.FileStart(id, out, exec))
+                    writeFileChunks(input, queue, pool, id, effSize, padBuf)
+                    queue.put(Cmd.FileEnd(id, out, exec))
                     stats.bytes += effSize
                     stats.files++
                 }
@@ -204,6 +220,7 @@ object TarGzExtractor {
         input: InputStream,
         queue: BlockingQueue<Cmd>,
         pool: BlockingQueue<ByteArray>,
+        id: Int,
         size: Long,
         padBuf: ByteArray,
     ) {
@@ -217,14 +234,17 @@ object TarGzExtractor {
                 if (r < 0) break
                 off += r
             }
-            queue.put(Cmd.Write(buf, off))
+            queue.put(Cmd.FileChunk(buf, off))
             remaining -= off
             if (off == 0) break // 数据提前结束（截断），防死循环
         }
         skipPadding(input, size, padBuf)
     }
 
-    /** 消费者：单写线程，顺序消费命令，把文件内容落盘，写完把缓冲块还给池。 */
+    /**
+     * 消费者：文件按 id 亲和到固定队列；同一队列内一个文件的 FileStart..FileEnd 连续，
+     * 因此每个写线程同一时刻只处理一个文件（无需按 id 索引）。
+     */
     private fun writerLoop(queue: BlockingQueue<Cmd>, pool: BlockingQueue<ByteArray>) {
         var fos: FileOutputStream? = null
         var curFile: File? = null
@@ -234,32 +254,27 @@ object TarGzExtractor {
             if (cmd is Cmd.Done) break
             try {
                 when (cmd) {
-                    is Cmd.Open -> {
+                    is Cmd.FileStart -> {
                         curFile = cmd.file
                         curExec = cmd.exec
                         fos = FileOutputStream(cmd.file)
                     }
-                    is Cmd.Write -> {
+                    is Cmd.FileChunk -> {
                         fos?.write(cmd.buf, 0, cmd.len)
                     }
-                    is Cmd.Close -> {
+                    is Cmd.FileEnd -> {
                         closeQuietly(fos)
                         fos = null
                         if (curExec) curFile?.setExecutable(true, false)
                         curFile = null
                         curExec = false
                     }
-                    is Cmd.HardLink -> {
-                        cmd.dst.parentFile?.mkdirs()
-                        cmd.src.inputStream().use { i -> cmd.dst.outputStream().use { o -> i.copyTo(o, 64 * 1024) } }
-                        cmd.dst.setExecutable(cmd.src.canExecute(), false)
-                    }
                     Cmd.Done -> break
                 }
             } catch (t: Throwable) {
-                Log.w(TAG, "[tar] 写条目失败 ${(cmd as? Cmd.Open)?.file?.name ?: ""} : ${t.message}")
+                Log.w(TAG, "[tar] 写条目失败 ${(cmd as? Cmd.FileStart)?.file?.name ?: ""} : ${t.message}")
             } finally {
-                if (cmd is Cmd.Write) pool.offer(cmd.buf) // 无论成败，缓冲块必须归还，否则生产者会死等
+                if (cmd is Cmd.FileChunk) pool.offer(cmd.buf) // 无论成败，缓冲块必须归还
             }
         }
         closeQuietly(fos)

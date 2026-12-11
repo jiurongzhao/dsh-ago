@@ -210,11 +210,13 @@ object RootNodeLauncher {
         // DSHAGO_ROOT_STATE：把 root 缓存状态告诉 start.js（深控 cgroup 在非 GRANTED 时自动跳过并写日志，
         // 不提示用户、不尝试 su）。读缓存不触发任何 su/弹窗。
         val rootState = RootBootstrap.cachedStateName(ctx)
+        val homeDir = EngineLayout.dshHome(ctx).absolutePath
+        EngineLayout.migrateUserData(ctx, File(DIR))
         // 一条 su：cd + 选择 node 相对路径 + nohup 后台启动 + 写 pid + 读回 pid
         val cmd = "cd $DIR && " +
             "N=./bin/node; [ -x \"\$N\" ] || N=./node; " +
             "DSH_VENDOR=$DIR/vendor-current/node_modules/@deepseek-ai/dsh " +
-            "DSH_ROOT=$DIR DSH_STATE=$DIR DSH_HOME=$DIR/.dsh DSHAGO_ROOT_STATE=$rootState " +
+            "DSH_ROOT=$DIR DSH_STATE=$DIR DSH_HOME=$homeDir DSHAGO_ROOT_STATE=$rootState " +
             "nohup \"\$N\" server/start.js --port $DSH_PORT --proxy-port $PROXY_PORT " +
             ">> $DIR/dsh.log 2>&1 & echo \$! > $DIR/dsh.pid; sleep 1; cat $DIR/dsh.pid 2>/dev/null"
         val pid = RootBootstrap.runAsRootOut(ctx, cmd, LAUNCH_TIMEOUT_MS)
@@ -246,7 +248,8 @@ object RootNodeLauncher {
         }
 
         val vendor = File(runtimeDir, "vendor-current/node_modules/@deepseek-ai/dsh")
-        val home = File(runtimeDir, ".dsh")
+        EngineLayout.migrateUserData(ctx, runtimeDir)
+        val home = EngineLayout.dshHome(ctx)
         val tmp = File(runtimeDir, "tmp")
         val cert = File(runtimeDir, "etc/tls/cert.pem")
         val logFile = File(ctx.filesDir, "dsh.log")

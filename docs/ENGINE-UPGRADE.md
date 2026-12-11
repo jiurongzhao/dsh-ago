@@ -43,3 +43,17 @@ files/
 - 回滚后 8080=200，总耗时 29.8s（含 20s 健康超时）；
 - `runtime.bad` 保留坏包现场，`runtime.prev` 换回为可用引擎；
 - 随后重装正常 v0.3.25，boot 8.1s、200、标记 runtimeLen 更新 —— **回滚链路验证通过**。
+
+## 并行解压（#7，v0.3.28）
+
+- 多写线程：文件按 id 亲和到 3 条队列（同文件字节入同一队列，块级并行落盘）；
+- 硬链接改为读取侧直接复制（避免并行下目标未落盘）；
+- 实测解压：**6240ms → 1718ms（3.6×）**，20933 条目；boot 端到端 16.5s（冷页缓存）→ 热启 7.9s。
+
+## 用户数据与引擎解耦（v0.3.29）
+
+- 新布局：`files/dsh-home/`（DSH_HOME），**不随 runtime 目录替换**；
+- 一次性迁移：`runtime/.dsh → files/dsh-home`（`EngineLayout.migrateUserData`）；
+- root 与无 root 两条启动路径都设置 `DSH_HOME=filesDir/dsh-home`；
+- 实测：v0.3.29 boot 5.8s、200，进程环境 `DSH_HOME=/data/user/0/com.dshago/files/dsh-home`；
+- 修复了此前事务升级中把 `.dsh` 随引擎目录搬移、回滚时可能丢会话的缺陷。

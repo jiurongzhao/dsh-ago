@@ -181,6 +181,8 @@ object FirstRunInitializer {
 
     /** 首次初始化：解压 → 同步 → 启动 → 写标记。返回一个可读的阶段描述。 */
     private fun doInit(ctx: Context, onProgress: (String, Int) -> Unit): String {
+        // 用户数据与引擎解耦：把旧的 runtime/.dsh 迁到 filesDir/dsh-home（只做一次）。
+        EngineLayout.migrateUserData(ctx, runtimeDir(ctx))
         // ① 解压内置 runtime 到 App 私有目录（App 可直接写；再经 root 搬到可执行目录）
         //    优先单文件 runtime.tar.zst（原生 zstd 解码，解压吞吐更高）；
         //    其次 runtime.tar.gz；都不存在则回退旧的多文件 assets/runtime/。
@@ -221,12 +223,7 @@ object FirstRunInitializer {
             onProgress("正在切换运行环境…", 64)
             val cur = runtimeDir(ctx)
             val prev = runtimePrev(ctx)
-            // 用户数据（.dsh）跟随新目录，避免升级丢会话/凭据
-            val oldData = File(cur, ".dsh")
-            if (oldData.isDirectory) {
-                File(runtimeNext(ctx), ".dsh").deleteRecursively()
-                oldData.renameTo(File(runtimeNext(ctx), ".dsh"))
-            }
+            // 用户数据已解耦（filesDir/dsh-home），这里只做引擎目录替换。
             prev.deleteRecursively()
             if (cur.exists()) cur.renameTo(prev)
             swapped = runtimeNext(ctx).renameTo(cur)
