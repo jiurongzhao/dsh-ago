@@ -101,3 +101,33 @@
 - 当前 rootfs 因预装 node/python/git，find 基线比优化前（121ms）更高，符合预期。
 
 下一步：P1 seccomp 过滤集裁剪。
+
+## 8. P2/P3 实现设计（授权后）
+
+### 现状（源码核对）
+- `src/path/canon.c::canonicalize()` 无缓存，每次逐组件解析 + `substitute_binding_stat`；
+- `src/path/binding.c::get_binding()` 对 `CIRCLEQ` 绑定表**线性扫描**（循环内 `compare_paths2`）；
+- 无 hash 结构；`talloc` 用于路径/参数临时对象。
+
+### P2 补丁方案
+1. **canonicalize 结果缓存**
+   - 新增 `src/path/cache.c/.h`：固定 4096 项开放寻址表；
+   - key = `tracee*` + `deref_final` + 绝对 `user_path`，value = `guest_path` 字符串；
+   - 仅当 `user_path[0]=='/' && recursion_level==0` 才缓存（相对路径受 cwd 影响不缓存）；
+   - 失效：execve / bind 变更时清空（挂到 `SubstituteBinding` 更新点）；
+   - 预期：node/git 模块热路径命中，`find` 命中率低但无副作用。
+2. **binding 哈希**
+   - 以绑定 guest/host 前缀构造「按深度分桶」的哈希：先按路径第一段分 64 桶，再线性比较；
+   - 绑定数量通常 <20，收益有限，作为 P2 次要项。
+
+### P3 补丁方案（talloc→arena）
+- 新增 `src/compat/arena.c`：per-syscall 栈式 arena（1MB 块，`arena_alloc/arena_reset`）；
+- 将 `canonicalize` 内 `talloc_*`（若有）、`substitute_binding` 临时路径、`handle_syscall` 参数转换中的临时对象改为 arena；
+- syscall 返回前 `arena_reset`；不改变长期对象（tracee、binding）分配；
+- 预期 CPU -5~10%，需先 profile 确认 talloc 占比。
+
+### 验收
+- `proot_find` ≤120ms（基线 144ms）；
+- node 启动 ≤1.5× 原生；
+- 探针/`apk add`/node/python/git 功能不回归；
+- 不达标则不集成，保留 Termux proot。
