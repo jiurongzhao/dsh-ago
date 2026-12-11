@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""流式上传 GitHub Release 资产（先删同名，再分块发送，回读校验 size）。
+"""流式上传 GitHub Release 资产（先删同名，再 http.client 文件体上传，回读校验 size）。
 用法: gh-upload-asset.py <release_id> <file> [<file>...]  需要 GH_TOKEN。
 """
 import http.client, json, os, sys, time, urllib.request
@@ -34,27 +34,27 @@ def upload(rid, path):
     for attempt in range(1, 4):
         conn = http.client.HTTPSConnection("uploads.github.com", timeout=1800)
         try:
-            conn.putrequest("POST", f"/repos/{REPO}/releases/{rid}/assets?name={name}")
-            conn.putheader("Authorization", "Bearer " + TOK)
-            conn.putheader("Content-Type", "application/octet-stream")
-            conn.putheader("Content-Length", str(size))
-            conn.endheaders()
-            sent = 0
+            headers = {
+                "Authorization": "Bearer " + TOK,
+                "Content-Type": "application/octet-stream",
+                "Content-Length": str(size),
+                "User-Agent": "dsh-ago-upload",
+            }
+            # body=file 对象：http.client 按 Content-Length 流式读取，实测最稳。
             with open(path, "rb") as fh:
-                while True:
-                    chunk = fh.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    conn.send(chunk)
-                    sent += len(chunk)
-            resp = conn.getresponse()
-            body = resp.read()
-            if resp.status in (200, 201) and sent == size:
-                print(f"  uploaded {name} {size}B")
-                return True
-            print(f"  attempt {attempt} failed status={resp.status} sent={sent} body={body[:120]}")
+                conn.request("POST", f"/repos/{REPO}/releases/{rid}/assets?name={name}", body=fh, headers=headers)
+                resp = conn.getresponse()
+                body = resp.read()
+            if resp.status in (200, 201):
+                d = json.loads(body)
+                if d.get("size") == size:
+                    print(f"  uploaded {name} {size}B")
+                    return True
+                print(f"  uploaded size mismatch {d.get('size')} != {size}")
+            else:
+                print(f"  attempt {attempt} status={resp.status} {body[:160]}")
         except Exception as e:
-            print(f"  attempt {attempt} error {e}")
+            print(f"  attempt {attempt} error {type(e).__name__}: {e}")
         finally:
             conn.close()
         time.sleep(2 * attempt)
@@ -62,13 +62,14 @@ def upload(rid, path):
 
 
 def main():
+    if not TOK:
+        sys.exit("需要 GH_TOKEN")
     rid, files = sys.argv[1], sys.argv[2:]
     ok = True
     for f in files:
         if not upload(rid, f):
             ok = False
-    if not ok:
-        sys.exit(1)
+    sys.exit(0 if ok else 1)
 
 
 if __name__ == "__main__":

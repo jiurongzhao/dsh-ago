@@ -66,3 +66,10 @@
  "audit":{"bytes":4062438},"memory":{"rssMB":65,"heapUsedMB":9}}
 ```
 - 量化：start.js 自身启动 293ms、dsh 子进程冷启动到可服务 **5.77s**（与 #1 快照阻断结论一致）、内存 RSS 65MB。
+
+## v0.3.41 发布（2026-12-11）
+
+- Release：https://github.com/jiurongzhao/dsh-ago/releases/tag/v0.3.41
+- 资产：APK `222,764,059B`（sha `37a04b57…`）、runtime `182,550,883B`、INSTALL、SHA256SUMS；
+- 设备 `/apk-check`：`{"installed":"0.3.41","latest":"0.3.41","size":222764059}` ✅
+- 修复上传脚本：改为 `http.client` 文件体流式上传（curl/分块send 在本机网络下会 408/422），先删同名残片并回读校验。
