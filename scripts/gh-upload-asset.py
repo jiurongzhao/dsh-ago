@@ -46,11 +46,19 @@ def upload(rid, path):
                 resp = conn.getresponse()
                 body = resp.read()
             if resp.status in (200, 201):
-                d = json.loads(body)
-                if d.get("size") == size:
-                    print(f"  uploaded {name} {size}B")
+                # 不信响应里的 size：回读资产列表校验真实存储大小（本机网络曾出现截断但返回 200）。
+                time.sleep(1)
+                actual = None
+                for a in api_get(f"/releases/{rid}")["assets"]:
+                    if a["name"] == name:
+                        actual = a
+                        break
+                if actual and actual.get("size") == size:
+                    print(f"  uploaded {name} {size}B（回读校验通过）")
                     return True
-                print(f"  uploaded size mismatch {d.get('size')} != {size}")
+                print(f"  uploaded size mismatch actual={None if not actual else actual.get('size')} != {size}")
+                if actual:
+                    api_delete_asset(actual["id"])
             else:
                 print(f"  attempt {attempt} status={resp.status} {body[:160]}")
         except Exception as e:
