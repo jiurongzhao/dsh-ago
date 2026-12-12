@@ -140,3 +140,29 @@ dsh: fatal uncaught exception: Cannot find module 'node-addon-require-builtin'
 即：官方的 esbuild 配置（`.node` loader + `external: ['*.node']`）是必要条件，
 但不是充分条件——DSH 的插件/profile 是**运行时按包名解析并读包内 yml/json 资产**的，
 单文件 bundle 必须额外提供桩包与资产目录，收益接近为零。
+
+## slim runtime（去掉 bin/node 与 lib/）真机结果
+
+打包方式：从完整 runtime 里剔除 `bin/node`、`lib/`（APK 的 `lib/<abi>/` 已由 jniLibs 提供），
+重新 zstd 压缩后托管到自建镜像。
+
+| 指标 | 完整包 | slim 包 |
+|---|---|---|
+| 下载体积 | 184.0 MB | **152.4 MB** |
+| 下载耗时（3 MB/s） | 61 s | **51 s** |
+| 解压 | 1.4 s | 1.3 s |
+| 解压后磁盘 | 594 MB（已跳过 node/lib） | 594 MB |
+| 首启到 WebView | ~63 s | **~60 s** |
+
+CI 现在固定用「完整 runtime」给 jniLibs 提供 node/依赖库，再按 `runtime_url`
+单独下载目标文件算 sha256 写清单——这样 slim 包和 bundled 模式可以混用。
+
+真机链路（2026-12-12 20:59）：
+
+```
+[init] runtime 下载完成：152381715 字节（sha256=dc0c0ca0…）
+[init] 解压完成：…/runtime.next
+[init] 新 runtime 健康检查通过（20000ms 内 33955 端口就绪）
+[init] 服务就绪
+[init] 就绪，进入 WebView
+```
