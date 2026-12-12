@@ -109,3 +109,28 @@ eval time = 1280.96 ms / 60 tokens (46.06 tokens per second)
 
 注意：R1-Distill 的输出在 `reasoning_content`（思考）与 `content`（答案）两个字段，
 接入 DSH 时要在 provider 层把两者按需拼接或分流。
+
+## 混合精度量化（注意力保精，FFN 压窄）
+
+用 `llama-quantize --tensor-type attn_q=q8_0 ...` 把注意力四组投影保到 q8_0，FFN 仍是 Q4_K：
+
+| 方案 | 体积 | BPW | prefill | decode |
+|---|---|---|---|---|
+| 纯 Q4_K_M | 1059.89 MiB | 5.0031 | 182.8 | 44.4 |
+| **attn=q8_0 + FFN=Q4_K_M** | 1132.03 MiB | 5.3437 | **192.5** | 43.9 |
+
++72 MB 换注意力精度，速度无损失（在测量噪声内）。这是「架构/权重层面」可免费拿的收益，
+最终部署包采用这个混合方案。
+
+## 工作流：前缀缓存（对 agent 场景收益最大）
+
+`llama-server --cache-idle-slots --slot-save-path <dir>`，同一 system prompt（729 tokens）连续两问：
+
+| 请求 | cached_tokens | prompt eval | 耗时 |
+|---|---|---|---|
+| 第 1 次 | 0 | 729 tokens | 4245.86 ms |
+| 第 2 次 | **712 / 729** | 17 tokens | **206.18 ms** |
+
+**TTFT 4245 ms → 206 ms（20.6×）**。DSH 每轮都带同一份 system prompt + 工具 schema，
+这个收益会直接体现在对话手感上；这也是 vLLM PagedAttention / SGLang RadixAttention
+那套「前缀共享」思想在单机上的最小可用版。
