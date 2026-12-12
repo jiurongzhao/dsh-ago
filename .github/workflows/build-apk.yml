@@ -16,6 +16,10 @@ on:
         description: 'bundled=打进 APK；download=APK 只带来源清单，首启下载'
         required: false
         default: 'bundled'
+      runtime_url:
+        description: '可选：覆盖 runtime 下载地址（CDN/镜像/slim 包）；留空用 GitHub Release'
+        required: false
+        default: ''
   workflow_call:
     inputs:
       runtime_tag:
@@ -60,8 +64,11 @@ jobs:
           set -euo pipefail
           TAG="${{ inputs.runtime_tag || 'v0.2.17' }}"
           MODE="${{ inputs.runtime_mode || 'bundled' }}"
-          URL="https://github.com/jiurongzhao/dsh-ago/releases/download/${TAG}/runtime.tar.zst"
-          echo "runtime_tag=$TAG mode=$MODE"
+          URL="${{ inputs.runtime_url }}"
+          if [ -z "$URL" ]; then
+            URL="https://github.com/jiurongzhao/dsh-ago/releases/download/${TAG}/runtime.tar.zst"
+          fi
+          echo "runtime_tag=$TAG mode=$MODE url=$URL"
           mkdir -p app/src/main/assets
           if [ "$MODE" = "download" ]; then
             # 下载模式：APK 不带 runtime，只带一份来源清单；App 首启按它下载+校验。
