@@ -28,6 +28,7 @@ const { pathToFileURL } = require('url');
 const { spawn, spawnSync } = require('child_process');
 const httpProxy = require('http-proxy');
 const { makeCtrlGate } = require('./control-auth.js');
+const rateLimit = require('./rate-limit.js');
 
 // 注意：dsh 的入口是 <包目录>/lib/bin.js，所以默认值必须指到 dsh 包本身，
 // 而不是 @deepseek-ai 这一层的父目录（子智能体复查时发现的真实缺陷）。
@@ -101,6 +102,8 @@ const CONTROL_TICKET = argString('--control-ticket', 'DSHAGO_CONTROL_TICKET');
 // 不需要回滚 APK（App 默认会传 --control-ticket，代码里没法"不传"）。
 const CONTROL_TICKET_OFF = String(process.env.DSHAGO_CONTROL_TICKET_OFF ?? '') === '1';
 const ctrlGate = makeCtrlGate(CONTROL_TICKET_OFF ? undefined : CONTROL_TICKET);
+// 控制面限流（#81）：默认 120 次/分钟、突发 40；DSHAGO_RATE_LIMIT=0 关闭。
+const controlLimiter = rateLimit.fromEnv();
 // 注意：旧的 --term-port（自研 PTY 的 8081）已随注入式终端一起删除。
 // 老脚本仍会传这个参数，argValue 只认已知参数名，未知参数被静默忽略。
 const HOST = '127.0.0.1';
@@ -2638,6 +2641,22 @@ proxyServer = http.createServer((req, res) => {
     res.writeHead(400);
     res.end('Bad Request');
     return;
+  }
+  if (isControlPath(url.pathname)) {
+    if (controlLimiter) {
+      const verdict = controlLimiter.take(url.pathname);
+      if (!verdict.ok) {
+        const body = JSON.stringify({ ok: false, error: 'rate limited', retryAfterSec: verdict.retryAfterSec });
+        res.writeHead(429, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(body),
+          'Cache-Control': 'no-store',
+          'Retry-After': String(verdict.retryAfterSec),
+        });
+        res.end(body);
+        return;
+      }
+    }
   }
   if (isControlPath(url.pathname) && !ctrlGate.check(req, url)) {
     denyControl(req, res, url);
