@@ -29,6 +29,15 @@ object LlmEngine {
 
     @Volatile private var process: Process? = null
     @Volatile private var port: Int = 0
+    @Volatile private var pid: Long = 0
+    @Volatile private var startedAt: Long = 0
+    @Volatile private var lastActivityAt: Long = 0
+    @Volatile private var watchdogInstalled = false
+
+    /** 空闲多久后自动卸载（#175）。可由调用方覆盖，设 0 关闭。 */
+    @Volatile var idleUnloadMs: Long = 10 * 60 * 1000L
+    /** RSS 超过此值只告警，不强行杀掉（#172）。 */
+    @Volatile var rssWarnMb: Long = 2500
 
     private fun dir(ctx: Context): File = File(ctx.filesDir, DIR)
     private fun bin(ctx: Context): File = File(dir(ctx), BIN)
@@ -40,10 +49,99 @@ object LlmEngine {
     data class Status(val ready: Boolean, val running: Boolean, val port: Int, val model: String)
 
     fun status(ctx: Context): Status {
+        touch()
         val ready = bin(ctx).isFile && model(ctx).isFile
         val p = process
         val running = p != null && p.isAlive
         return Status(ready, running, if (running) port else 0, model(ctx).name)
+    }
+
+    /** 记录一次活动（供空闲卸载判定）。 */
+    fun touch() {
+        lastActivityAt = System.currentTimeMillis()
+    }
+
+    /** 当前进程 RSS（KB→MB），读不到返回 -1。 */
+    private fun rssMbOf(p: Process): Long = runCatching {
+        val id = pidOf(p)
+        if (id <= 0) return@runCatching -1L
+        val pages = java.io.File("/proc/$id/statm").readText().trim().split(" ")[1].toLong()
+        pages * 4 / 1024
+    }.getOrDefault(-1L)
+
+    private fun pidOf(p: Process): Long = runCatching {
+        Process::class.java.getMethod("pid").invoke(p) as Long
+    }.getOrDefault(0L)
+
+    /** 运维指标（#171）：端口/pid/RSS/空闲时长/看门狗。 */
+    fun metrics(ctx: Context): JSONObject {
+        touch()
+        val p = process
+        val running = p != null && p.isAlive
+        val now = System.currentTimeMillis()
+        return json(
+            "ok" to true,
+            "running" to running,
+            "ready" to (bin(ctx).isFile && model(ctx).isFile),
+            "port" to (if (running) port else 0),
+            "pid" to (if (running) pid else 0),
+            "rssMb" to (if (running && p != null) rssMbOf(p) else -1L),
+            "uptimeMs" to (if (running) now - startedAt else 0L),
+            "idleMs" to (if (running) now - lastActivityAt else 0L),
+            "idleUnloadMs" to idleUnloadMs,
+            "rssWarnMb" to rssWarnMb,
+        )
+    }
+
+    /**
+     * 看门狗（#172）+ 空闲卸载（#175）。App 启动时调一次即可，幂等。
+     * 每 60s：记录 RSS；超过阈值告警；空闲超过 idleUnloadMs 自动停掉推理进程。
+     */
+    fun installWatchdog(ctx: Context) {
+        if (watchdogInstalled) return
+        watchdogInstalled = true
+        val app = ctx.applicationContext ?: ctx
+        val t = Thread({
+            while (true) {
+                try {
+                    Thread.sleep(60_000)
+                    val p = process ?: continue
+                    if (!p.isAlive) { process = null; continue }
+                    val rss = rssMbOf(p)
+                    if (rss > rssWarnMb) {
+                        Log.w(TAG, "RSS ${rss}MB 超过阈值 ${rssWarnMb}MB（${'$'}pid=${pidOf(p)}）")
+                    }
+                    if (idleUnloadMs > 0 && System.currentTimeMillis() - lastActivityAt > idleUnloadMs) {
+                        Log.i(TAG, "空闲超时，卸载推理进程（#175）")
+                        stop(app)
+                    }
+                } catch (_: InterruptedException) {
+                    return@Thread
+                } catch (t: Throwable) {
+                    Log.w(TAG, "watchdog: ${'$'}{t.message}")
+                }
+            }
+        }, "dshago-llm-watchdog")
+        t.isDaemon = true
+        t.start()
+    }
+
+    /** 启动前清掉上次残留的推理进程（#167 进程隔离）。 */
+    private fun killOrphan(ctx: Context) {
+        val file = portFile(ctx)
+        if (!file.isFile) return
+        val oldPid = runCatching {
+            org.json.JSONObject(file.readText()).optLong("pid", 0)
+        }.getOrDefault(0L)
+        if (oldPid <= 0) return
+        val isLlama = runCatching {
+            java.io.File("/proc/${'$'}oldPid/cmdline").readText().contains("llama-server")
+        }.getOrDefault(false)
+        if (isLlama) {
+            runCatching { android.os.Process.killProcess(oldPid.toInt()) }
+            Log.i(TAG, "清理残留推理进程 pid=${'$'}oldPid")
+        }
+        runCatching { file.delete() }
     }
 
     /** 启动；返回结果 JSON（阻塞，调用方放后台线程）。 */
@@ -54,6 +152,7 @@ object LlmEngine {
         }
         return runCatching {
             dir(ctx).mkdirs()
+            killOrphan(ctx)
             runCatching { bin(ctx).setExecutable(true, false) }
             val freePort = pickFreePort()
             val log = File(dir(ctx), "server.log")
@@ -77,6 +176,9 @@ object LlmEngine {
                 return json("ok" to false, "error" to "健康检查超时（见 llm/server.log）")
             }
             val pid = processId(proc)
+            this.pid = pid
+            startedAt = System.currentTimeMillis()
+            lastActivityAt = startedAt
             writePortFile(ctx, freePort, pid)
             Log.i(TAG, "llama-server 就绪：127.0.0.1:$freePort (pid=$pid)")
             json("ok" to true, "port" to freePort, "pid" to pid)
@@ -93,6 +195,7 @@ object LlmEngine {
         }.start()
         process = null
         port = 0
+        pid = 0
         runCatching { portFile(ctx).delete() }
         return json("ok" to true, "stopped" to true)
     }

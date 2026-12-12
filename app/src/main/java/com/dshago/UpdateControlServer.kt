@@ -679,6 +679,10 @@ object UpdateControlServer {
             return
         }
 
+        if (path == "/llm/metrics") {
+            writeJson(out, 200, LlmEngine.metrics(ctx))
+            return
+        }
         if (path == "/llm/status") {
             val st = LlmEngine.status(ctx)
             writeJson(out, 200, JSONObject().put("ok", true)
