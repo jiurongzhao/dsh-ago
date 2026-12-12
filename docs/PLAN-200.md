@@ -144,3 +144,11 @@ llama.cpp 本构建支持 `MAMBA/MAMBA2/JAMBA/RWKV6`（Zamba2 未见支持）。
 
 注意：Falcon-Mamba/Codestral-Mamba 的 tokenizer 与 Qwen 系不同，**不能做我们的投机草稿**；
 HF 上 `mamba-gpt-*` 多为 Mistral 融合版，选型必须看 `arch` 元数据。
+
+
+## Wave 9：Mamba 化改造（子智能体设计已交付）
+
+设计文档：`docs/MAMBA-IZE.md`（271 行，23 篇已核实文献，10 步落地共约 96 人时）。
+核心结论：softmax 注意力是 O(T²) 根源；SSM/线性注意力把历史折叠为定长状态（与 T 无关）。
+六个组件改造 + 混合路由 + 明确边界（权重不可迁移、精确随机访问不成立等）。
+下一步按文档十步中的第 1–2 步执行（基线度量 → Mamba smoke，用 Jamba-900M 流水线结果）。
