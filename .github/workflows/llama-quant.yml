@@ -51,7 +51,7 @@ jobs:
           cmake -S /tmp/llama -B /tmp/build -DCMAKE_BUILD_TYPE=Release \
             -DGGML_NATIVE=ON -DGGML_OPENMP=ON -DLLAMA_CURL=OFF \
             -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF
-          cmake --build /tmp/build --target llama-imatrix llama-quantize -j "$(nproc)"
+          cmake --build /tmp/build --target llama-imatrix llama-quantize llama-perplexity -j "$(nproc)"
 
       - name: Fetch official weights
         run: |
@@ -85,7 +85,7 @@ jobs:
           from pathlib import Path
           root = Path('.')
           parts = []
-          for pat in ('docs/*.md', '*.md', 'server/*.js', 'scripts/*.sh'):
+          for pat in ('docs/*.md', 'server/*.js'):
               for f in sorted(root.glob(pat)):
                   t = f.read_text(errors='ignore')
                   if len(t) > 200: parts.append(t)
@@ -102,6 +102,28 @@ jobs:
             -o /tmp/imatrix.dat -c 512 -b 512 --chunks "${{ inputs.chunks }}" -t "$(nproc)"
           ls -lh /tmp/imatrix.dat
 
+      - name: Build eval corpus (held-out)
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          parts = []
+          parts.append(Path('README.md').read_text(errors='ignore'))
+          for f in sorted(Path('app/src/main/java/com/dshago').glob('*.kt')):
+              parts.append(f.read_text(errors='ignore'))
+          text = '\n\n'.join(parts)
+          Path('/tmp/eval.txt').write_text(text[:400_000])
+          print('eval chars:', len(text[:400_000]))
+          PY
+
+      - name: Sensitivity-aware allocation (mmix)
+        run: |
+          set -euo pipefail
+          . .venv/bin/activate
+          python tools/llama/mmix.py --model /tmp/f16.gguf --imatrix /tmp/imatrix.dat \
+            --budget-mb 120 --out /tmp/tensor-types.txt --json /tmp/mmix.json
+          head -5 /tmp/tensor-types.txt; wc -l /tmp/tensor-types.txt
+
       - name: Quantize (mixed precision + IQ4_XS)
         run: |
           set -euo pipefail
@@ -113,8 +135,36 @@ jobs:
              /tmp/f16.gguf /tmp/model-mixq8-q4km.gguf Q4_K_M
           # 同尺寸更高质量的 IQ4_XS（需要 imatrix）
           $Q --imatrix /tmp/imatrix.dat /tmp/f16.gguf /tmp/model-iq4xs.gguf IQ4_XS
+          # 敏感度驱动分配（mmix.py 产物）
+          $Q --imatrix /tmp/imatrix.dat --tensor-type-file /tmp/tensor-types.txt \
+             /tmp/f16.gguf /tmp/model-mmix.gguf Q4_K_M
+          # 纯 Q4_K_M 基线（对照）
+          $Q /tmp/f16.gguf /tmp/model-q4km.gguf Q4_K_M
+          # 层剪枝实验（砍尾部 2 层，看速度/质量权衡）
+          $Q --prune-layers 2 /tmp/f16.gguf /tmp/model-prune2.gguf Q4_K_M || true
           ls -lh /tmp/model-*.gguf
           cd /tmp && sha256sum model-*.gguf > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Perplexity evaluation
+        run: |
+          set -euo pipefail
+          P=/tmp/build/bin/llama-perplexity
+          : > /tmp/ppl.jsonl
+          for f in /tmp/model-q4km.gguf /tmp/model-mixq8-q4km.gguf /tmp/model-iq4xs.gguf /tmp/model-mmix.gguf /tmp/model-prune2.gguf; do
+            [ -f "$f" ] || continue
+            echo "== $(basename "$f")"
+            OUT=$($P -m "$f" -f /tmp/eval.txt -c 512 -b 512 -t "$(nproc)" --chunks 16 2>&1 | tail -40)
+            echo "$OUT" | grep -E "Final estimate|PPL" | tail -2
+            PPL=$(echo "$OUT" | grep -oE "Final estimate: PPL = [0-9.]+" | grep -oE "[0-9.]+" | tail -1)
+            TPS=$(echo "$OUT" | grep -oE "[0-9.]+ tokens per second" | grep -oE "^[0-9.]+" | tail -1)
+            echo "{\"model\":\"$(basename "$f")\",\"ppl\":${PPL:-null},\"tok_s\":${TPS:-null}}" >> /tmp/ppl.jsonl
+          done
+          python3 - <<'PY'
+          import json
+          rows=[json.loads(l) for l in open('/tmp/ppl.jsonl') if l.strip()]
+          json.dump(rows, open('/tmp/results.json','w'), indent=2)
+          print(json.dumps(rows, indent=2))
+          PY
 
       - name: Publish release assets
         uses: softprops/action-gh-release@v2
@@ -123,8 +173,14 @@ jobs:
           name: DeepSeek-R1-Distill-Qwen-1.5B GGUF (official, self-quantized)
           prerelease: true
           files: |
+            /tmp/model-q4km.gguf
             /tmp/model-mixq8-q4km.gguf
             /tmp/model-iq4xs.gguf
+            /tmp/model-mmix.gguf
+            /tmp/model-prune2.gguf
+            /tmp/tensor-types.txt
+            /tmp/mmix.json
+            /tmp/results.json
             /tmp/SHA256SUMS.txt
             /tmp/model/WEIGHTS.sha256
           generate_release_notes: false
@@ -135,6 +191,9 @@ jobs:
           name: deepseek-1.5b-gguf
           path: |
             /tmp/model-*.gguf
+            /tmp/tensor-types.txt
+            /tmp/mmix.json
+            /tmp/results.json
             /tmp/SHA256SUMS.txt
             /tmp/model/WEIGHTS.sha256
           retention-days: 14
