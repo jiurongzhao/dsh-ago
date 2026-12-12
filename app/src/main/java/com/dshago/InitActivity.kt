@@ -43,6 +43,7 @@ class InitActivity : Activity() {
         PermissionGate.onFlowStart(this)
         // 本机更新控制服务（127.0.0.1 + token，供设置页插件检查/更新运行环境与内核）。
         // 幂等，内部自己 catch，失败只记日志，绝不能影响启动流程。
+        runCatching { CrashReporter.install(this) }
         runCatching { UpdateControlServer.start(this) }
         // 反代端口可能由系统分配（8080 被占用时），健康检查要能找到它
         runCatching { RuntimeUpdater.bind(this) }

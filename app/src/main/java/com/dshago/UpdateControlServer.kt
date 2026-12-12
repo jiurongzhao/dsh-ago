@@ -679,6 +679,25 @@ object UpdateControlServer {
             return
         }
 
+        if (path == "/crash") {
+            val name = request.target.substringAfter("name=", "").substringBefore('&')
+            if (name.isBlank()) {
+                writeJson(out, 200, JSONObject().put("ok", true).put("crashes", org.json.JSONArray(CrashReporter.list(ctx))))
+            } else {
+                val text = CrashReporter.read(ctx, java.net.URLDecoder.decode(name, "UTF-8"))
+                if (text == null) writeJson(out, 404, errorJson("no such crash"))
+                else writeJson(out, 200, JSONObject().put("ok", true).put("name", name).put("text", text))
+            }
+            return
+        }
+
+        // 测试入口：主动制造一次未捕获异常，验证崩溃落盘（需要 token，与其它接口同级）
+        if (path == "/v1/crash-test") {
+            writeJson(out, 200, JSONObject().put("ok", true).put("crashing", true))
+            Thread({ throw RuntimeException("dshago crash-test") }, "dshago-crash-test").start()
+            return
+        }
+
         if (path == "/linux-prootbench") {
             runProotBench(ctx, out)
             return
