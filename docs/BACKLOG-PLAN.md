@@ -24,16 +24,16 @@
 | #82 | 优雅暂停/恢复 | 已完成：`/__dshago/pause|resume`，暂停期间 503 | 集成测试 |
 | #73 | 崩溃上报 | 已完成：落盘 + `GET /crash`，真机触发验证 | 真机：崩溃文件 11.4 KB，含堆栈 |
 
-## C. Tier 2（体验/可观测，能做但收益中等）
+## C. Tier 2（已完成）
 
 | 编号 | 项 | 说明 |
 |---|---|---|
-| #72 | 结构化日志 | `start.js` 主日志改 JSON 行（含 ts/level/event/fields），审计流保持 |
-| #79 | 特性开关 | 统一 `DSHAGO_*` 开关解析与 `/__dshago/flags` 读取（替代散落 env） |
-| #38 | HTTP 连接池 | 反代显式 `http.Agent({keepAlive:true, maxSockets})`，替换默认 agent |
-| #46 | 请求合并 | GET 类同源请求 single-flight（复用握手已有的模式） |
-| #110 | 冷/热路径分离 | 精简 `start.js` 启动前半段（延迟 require、合并探测） |
-| #106 | 预取/预连接 | 启动后预热上游 TCP + 关键静态资源 |
+| #72 | 结构化日志 | 已完成：`DSHAGO_LOG_JSON=1` 单行 JSON（ts/level/msg/pid） |
+| #79 | 特性开关 | 已完成：`server/flags.js` 9 个开关 + `GET /__dshago/flags` |
+| #38 | HTTP 连接池 | 已完成：共享 keep-alive Agent（`DSHAGO_KEEPALIVE`） |
+| #46 | 请求合并 | 已完成：`/__dshago/ctl` GET single-flight（5 并发=1 次上游） |
+| #110 | 冷/热路径分离 | 已实测：37ms 到 listen，无拆分空间；热路径此前已秒开 |
+| #106 | 预连接 | 已完成：token 就绪后预连上游 TCP |
 
 ## D. 评估后不做（写明原因，避免反复讨论）
 

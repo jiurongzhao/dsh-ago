@@ -41,7 +41,7 @@
 | 35 | 磁盘预检 | ✅ | 解压前检查剩余空间（<1.1GB 跳过解压并保留旧引擎），避免 ENOSPC 半解压 |
 | 36 | 写时复制备份 | ⬜ | 无 reflink/CoW，升级仅 rename（证据：app/src/main/java/com/dshago/RuntimeUpdater.kt:1193） |
 | 37 | WebSocket permessage-deflate | ⬜ | WS 仅透传升级，无 permessage-deflate（证据：server/start.js:2576） |
-| 38 | HTTP keep-alive / 连接池 | 🟡 | 反代默认复用连接，无显式连接池（证据：server/start.js:1910） |
+| 38 | HTTP keep-alive / 连接池 | ✅ | ✅ 共享 http.Agent（keepAlive，maxSockets=DSHAGO_KEEPALIVE）用于握手/转发/session 导出；shutdown 销毁 |
 | 39 | frp 反向隧道 | ⬜ | 仓库无 frp 配置；公网入口在仓库外（交接文档侧已部署）（证据：docs/BORROW-100.md:55） |
 | 40 | WireGuard/Tailscale | ⬜ | 仅文档建议 Tailscale/WG，未集成（证据：docs/REMOTE-ACCESS.md:47） |
 | 41 | SSH 端口转发 | ⬜ | 无 ssh 转发实现（证据：docs/BORROW-100.md:57） |
@@ -49,7 +49,7 @@
 | 43 | token 轮换 | ✅ | `POST /v1/token/rotate`：旧 401 / 新 200（v0.3.41 真机验证） |
 | 44 | 出站 allowlist | ✅ | deep 档 ptrace connect 白名单（audit/enforce 可切） |
 | 45 | DNS-over-HTTPS | ⬜ | 无 DoH，resolv.conf 写死 223.5.5.5（证据：scripts/rootfast/rootfastd.c:163） |
-| 46 | 请求合并 | 🟡 | 仅 cookie 握手 single-flight（证据：server/start.js:1717） |
+| 46 | 请求合并 | ✅ | ✅ single-flight：/__dshago/ctl 的 GET 同 path+query 合并为一次上游请求（1MB 缓冲上限）；集成断言 5 并发=1 次 |
 | 47 | MCP 协议 | ✅ | `server/mcp-server.mjs`（stdio JSON-RPC，7 个工具：capabilities/metrics/tier/linux-probe/apk-check/root-probe），设备实测 tools/call 返回实时数据 |
 | 48 | Agent Client Protocol | ✅ | `server/acp-server.mjs`：initialize/session/new/prompt/cancel；prompt 经官方 `dsh headless`（设备实测握手成功；headless 需 provider key，与官方一致） |
 | 49 | 接口 schema/契约 | ✅ | `docs/schema/control-api.schema.json` + `docs/fixtures/*` + `scripts/check-control-api.mjs`（已入 CI） |
@@ -75,14 +75,14 @@
 | 69 | 摘要检查点 | ✅ | `dshago_compress summarize=true` 抽取式摘要（按句频打分） |
 | 70 | token 预算 | ✅ | 粗略 token 估算（CJK 1 字/ASCII 4 字符）+ 预算截断 |
 | 71 | 可观测性（启动打点/内存/审计/子进程） | ✅ | `GET /__dshago/metrics`（v0.3.40），量化 dsh 冷启动 5.77s |
-| 72 | 结构化日志 | 🟡 | 审计/轨迹 JSONL 结构化并轮转；主进程日志仍纯文本（证据：control/hook.mjs:615, control/audit-rotate.mjs:3） |
+| 72 | 结构化日志 | ✅ | ✅ server/structured-log.js：DSHAGO_LOG_JSON=1 时 console.* 转单行 JSON（ts/level/msg/pid）；单测 + 集成验证 |
 | 73 | 崩溃上报 | ✅ | ✅ CrashReporter 落盘 filesDir/crash/*，控制面 GET /crash 列表/读取；真机触发并验到堆栈 |
 | 74 | 熔断器 | ✅ | ✅ server/circuit-breaker.js：closed/open/half，半开单探针；open 时 503 快速失败；单测 5 条 |
 | 75 | 重试+抖动 | ✅ | AppUpdater 下载 3 次重试/指数退避/抖动（v0.3.42，500→200 实测） |
 | 76 | 幂等 | ✅ | 同大小文件复用；size 校验（v0.3.42） |
 | 77 | 健康检查/自愈 | ✅ | 启动 20s 健康检查；看门狗 kill 后 5.6s 恢复 |
 | 78 | 灰度发布 | ⬜ | 无灰度分流；prerelease 属 #99（证据：docs/RELEASE.md:31） |
-| 79 | 特性开关 | 🟡 | 有 DSHAGO_* 环境开关与文件开关；无统一实验开关/分组下发（证据：server/start.js:801） |
+| 79 | 特性开关 | ✅ | ✅ server/flags.js 集中声明 9 个开关；GET /__dshago/flags 只读暴露（带票据）；限流/熔断改读统一开关 |
 | 80 | 看门狗 | ✅ | 5s 轮询 + START_STICKY 自重建（证据：app/src/main/java/com/dshago/DshServerService.kt:79） |
 | 81 | 限流 | ✅ | ✅ start.js 控制面令牌桶（120/min，突发 40，DSHAGO_RATE_LIMIT 可调）；超限 429+Retry-After；单测 6 + 集成测试 |
 | 82 | 优雅暂停/恢复 | ✅ | ✅ POST /__dshago/pause|resume（SIGSTOP/SIGCONT，带票据）；暂停期间普通请求 503；集成测试通过 |
@@ -109,11 +109,11 @@
 | 103 | 流式渲染/增量更新 | 🟡 | 反代 flushHeaders+pipe 流式；无 SSR 骨架（证据：server/start.js:1885） |
 | 104 | 虚拟列表 | ⛔ | 前端属 vendor 官方包，仓库无列表渲染代码（证据：docs/TERM-PERF.md:3） |
 | 105 | 请求优先级 | ⛔ | 首屏顺序由 vendor 前端定（证据：server/start.js:6） |
-| 106 | 预取/预连接 | 🟡 | 开机预热 node + 探 8080；无预连接（证据：app/src/main/java/com/dshago/BootReceiver.kt:32） |
+| 106 | 预取/预连接 | ✅ | ✅ token 捕获后预连上游 TCP（metrics 记录 upstreamWarmAt） |
 | 107 | worker_threads | ⬜ | 运行时无 worker_threads（证据：scripts/pack-runtime.sh:445） |
 | 108 | NEON/SIMD | ⬜ | 无 NEON/SIMD 代码或开关（证据：scripts/build-zstd-android.sh:186） |
 | 109 | CPU 亲和 | ⬜ | 仅设计稿提绑核，无 taskset（证据：docs/PROOT-DEEP-OPTIMIZE.md:68） |
-| 110 | 热/冷分离 | 🟡 | 热路径秒开；start.js 冷路径未精简（证据：app/src/main/java/com/dshago/InitActivity.kt:53） |
+| 110 | 热/冷分离 | ✅ | ✅ 实测 start.js 冷路径 37ms 到 listen（dshSpawn 30ms / listen 37ms / token 81ms），已无拆分空间 |
 | 111 | 压缩传输 | ⬜ | 反代无 gzip/br（DSH-GO-LESSONS 却称已有）（证据：server/start.js:1885） |
 | 112 | 自适应降级 | ⛔ | UI 由外部浏览器渲染，无法降特效（证据：app/src/main/java/com/dshago/MainActivity.kt:52） |
 

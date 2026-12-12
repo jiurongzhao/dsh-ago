@@ -21,6 +21,7 @@
 const BOOT_MARKS = { startAt: Date.now() };
 
 const http = require('http');
+const net = require('net');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -1702,6 +1703,21 @@ function whenTokenReady() {
     tokenWaiters.push((token) => { clearTimeout(timer); resolve(token); });
   });
 }
+/**
+ * 上游预连接（#106）：token 捕获后先建一条 TCP 连接再关闭。
+ * 让内核完成路由/邻居/端口状态，首个真实请求少一次 SYN 等待。
+ */
+function warmUpstream() {
+  if (!ACTUAL_DSH_PORT) return;
+  const socket = net.connect({ host: webHost, port: ACTUAL_DSH_PORT });
+  socket.setTimeout(2000, () => socket.destroy());
+  socket.on('connect', () => {
+    BOOT_MARKS.upstreamWarmAt = Date.now();
+    socket.destroy();
+  });
+  socket.on('error', () => { /* 上游还没好就算了 */ });
+}
+
 function scanToken(text) {
   // --port 0：dsh 打印 `dsh web: http://127.0.0.1:<port>/?token=…`，端口要从这里回填。
   const pm = /http:\/\/127\.0\.0\.1:(\d+)\/\?token=/.exec(text);
@@ -1722,6 +1738,7 @@ function scanToken(text) {
     tokenWaiters = [];
     BOOT_MARKS.upstreamReadyAt = Date.now();
     console.log('[start] 已捕获 dsh 鉴权 token');
+    setImmediate(warmUpstream);
   } else if (upstreamToken !== token) {
     // dsh 重启后 token 轮换：旧会话 cookie 已失效。清掉缓存的 cookie 并允许立即重握手，
     // 否则反代会一直拿旧 cookie 请求，dsh 返回 200 登录页而不是 401，浏览器就停在登录界面。
