@@ -30,6 +30,12 @@ const httpProxy = require('http-proxy');
 const { makeCtrlGate } = require('./control-auth.js');
 const rateLimit = require('./rate-limit.js');
 const circuitBreaker = require('./circuit-breaker.js');
+const featureFlags = require('./flags.js');
+const structuredLog = require('./structured-log.js');
+
+// 统一开关（#79）：先解析，再按开关启用结构化日志（#72）与其它特性。
+const FLAGS = featureFlags.resolve();
+if (FLAGS['log-json']) structuredLog.install();
 
 // 注意：dsh 的入口是 <包目录>/lib/bin.js，所以默认值必须指到 dsh 包本身，
 // 而不是 @deepseek-ai 这一层的父目录（子智能体复查时发现的真实缺陷）。
@@ -104,9 +110,11 @@ const CONTROL_TICKET = argString('--control-ticket', 'DSHAGO_CONTROL_TICKET');
 const CONTROL_TICKET_OFF = String(process.env.DSHAGO_CONTROL_TICKET_OFF ?? '') === '1';
 const ctrlGate = makeCtrlGate(CONTROL_TICKET_OFF ? undefined : CONTROL_TICKET);
 // 控制面限流（#81）：默认 120 次/分钟、突发 40；DSHAGO_RATE_LIMIT=0 关闭。
-const controlLimiter = rateLimit.fromEnv();
+const controlLimiter = rateLimit.fromEnv({ DSHAGO_RATE_LIMIT: String(FLAGS['rate-limit']) });
 // 上游熔断（#74）：连续失败后快速失败，避免每个请求都等握手超时。
-const upstreamBreaker = circuitBreaker.fromEnv();
+const upstreamBreaker = FLAGS['breaker']
+  ? circuitBreaker.createBreaker({ failuresToOpen: FLAGS['breaker-threshold'], openMs: FLAGS['breaker-open-ms'] })
+  : null;
 // 注意：旧的 --term-port（自研 PTY 的 8081）已随注入式终端一起删除。
 // 老脚本仍会传这个参数，argValue 只认已知参数名，未知参数被静默忽略。
 const HOST = '127.0.0.1';
@@ -2036,6 +2044,7 @@ const BRIDGE_ROUTE = '/__dshago/bridge.json';
 const BRIDGE_CTL_ROUTE = '/__dshago/ctl';
 const LINUX_ROUTE = '/__dshago/linux';
 const PAUSE_ROUTE = '/__dshago/pause';
+const FLAGS_ROUTE = '/__dshago/flags';
 const RESUME_ROUTE = '/__dshago/resume';
 
 /**
@@ -2699,6 +2708,12 @@ proxyServer = http.createServer((req, res) => {
   }
   if (isControlPath(url.pathname) && !ctrlGate.check(req, url)) {
     denyControl(req, res, url);
+    return;
+  }
+  if (url.pathname === FLAGS_ROUTE) {
+    const body = JSON.stringify({ ok: true, flags: featureFlags.publicView(FLAGS), ports: { proxy: ACTUAL_PROXY_PORT, dsh: ACTUAL_DSH_PORT } });
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body), 'Cache-Control': 'no-store' });
+    res.end(body);
     return;
   }
   if (url.pathname === PAUSE_ROUTE || url.pathname === RESUME_ROUTE) {
