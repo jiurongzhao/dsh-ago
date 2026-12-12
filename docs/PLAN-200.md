@@ -152,3 +152,25 @@ HF 上 `mamba-gpt-*` 多为 Mistral 融合版，选型必须看 `arch` 元数据
 核心结论：softmax 注意力是 O(T²) 根源；SSM/线性注意力把历史折叠为定长状态（与 T 无关）。
 六个组件改造 + 混合路由 + 明确边界（权重不可迁移、精确随机访问不成立等）。
 下一步按文档十步中的第 1–2 步执行（基线度量 → Mamba smoke，用 Jamba-900M 流水线结果）。
+
+
+## Wave 10：极致的质量与效率（用户定调：权重用成熟的，不训练）
+
+- 取消/降级：mmix 复现 UD 分配（低优先级）、Wave 7 CPU 训练（暂缓）、IQ 系列（已否决）。
+- 采纳成熟权重：主模型 Qwen3.5-4B UD-Q4_K_XL（2.8GB，后台实测中）；中间档 1.5B UD-Q4_K_XL（已胜出并上线）；备用 0.5B。
+- 效率主攻：ALGO-EXTRA 第一批（A1 位集掩码 + A4 掩码前置 + B1 quickselect + B2 融合采样，约束 decode 21.4→29~33 tok/s）+ MTP 自投机 + 前缀复用。
+- 质量主攻：UD 动态量化（实测 PPL 57.46 vs 63.72）+ oneOf schema 约束 + 语义校验自修复。
+
+## Wave 8 回填（Jamba 真机数据）
+
+| 项 | 结果 |
+|---|---|
+| M1 线性注意力可行性 | ✅ Jamba-900M Q4_K_M（523MB，设备自量化）：prefill 458.4 tok/s、decode 164.8 tok/s、PPL 105.8；ctx 2k→32k RSS 仅 +98MB（1021→1120）→ 常量状态成立 |
+| M2 敏感张量保护 | 并入 mmix 参数（低优先级，权重已用成熟的） |
+| M3 状态快照复用 | 待 Track B 链路（后置） |
+
+## Wave 11：子智能体成果整合（新）
+
+- `docs/MAMBA-IZE.md`（271 行）：六组件 Mamba 化 + 十步落地
+- `docs/HYBRID-MODELS.md`（182 行）：首选 AI21-Jamba-Reasoning-3B Q4（1.93GB）；保底 RWKV-6-Finch-3B Q5；探索 Zamba2-2.7B；下载/冒烟/量化/bench 命令齐备
+- `docs/ALGO-EXTRA.md`（273 行，31 项）：约束解码位集/Bloom（A1–A4）、quickselect 采样（B）、chunked prefill（C）、i8mm 内核核验（D）、trie 投机（E）、SJF 队列（F）、zram（G）——每项含 llama.cpp 文件落点与保守收益
