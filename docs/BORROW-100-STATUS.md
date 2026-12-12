@@ -6,7 +6,7 @@
 |---|---|---|---|
 | 1 | V8 启动快照 | ⛔ | 设备 node：CJS 快照可用；ESM 入口不支持且 esbuild 转 CJS 失败（TLA：`import.meta.main` / `await import`）→ 与 #3 组合路线也阻断 |
 | 2 | 控制面版本化/capabilities | ✅ | `/v1/capabilities`（features/paths/endpoints） |
-| 3 | esbuild 单文件 | ⛔ | DSH 入口 ESM+top-level await，CJS 打包报错；ESM 单文件不减少解析成本 |
+| 3 | esbuild 单文件 | ⛔ | 2026-12-12 复测：ESM bundle 能产出（2.9MB），但启动即失败——DSH 运行时按包名解析 profile bundle（dsh-base/dsh-web-app），且依赖包内 `cordis.patch.yml`/`locale|presets/*.yml` 等非 JS 资产，bundle 无法替代 |
 | 4 | 预热池 / SnapStart | 🟡 | 开机预启动已落地（BootReceiver+PRESTART）；无进程池/快照恢复（证据：app/src/main/java/com/dshago/BootReceiver.kt:32, scripts/init-root.sh:31） |
 | 5 | CRIU 检查点恢复 | ⛔ | Android 无 ptrace 权限，CRIU 不可用；仅清单记录（证据：docs/BORROW-100.md:12） |
 | 6 | 文档导航 | ✅ | `docs/FEATURES.md` |

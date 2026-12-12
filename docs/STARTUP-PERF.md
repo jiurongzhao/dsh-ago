@@ -98,3 +98,29 @@ CI 用 `runtime_url` 输入把地址写进 `runtime-source.json`。
 
 APK 三处联动改动：`RootNodeLauncher` 传 `--port 0`、`ProxyPort` 发现端口、
 `RuntimeUpdater.bind(ctx)` 让更新健康检查也用发现端口。
+
+## 实测：官方建议的「bundle 化」对 DSH 不成立（2026-12-12）
+
+按官方网页版方案 C 试了一遍（esbuild 单文件 bundle）：
+
+```
+esbuild @deepseek-ai/dsh/lib/bin.js --bundle --platform=node --format=esm \
+  --target=node22 --external:'*.node'
+→ 产物 2.9 MB 单文件（原来 370 个包）
+```
+
+产物能启动，但立刻失败在两处：
+
+1. **运行时按包名解析 profile bundle**：
+   `dsh: cannot resolve profile bundle "@deepseek-ai/dsh-base" from the dsh installation`。
+   DSH 不是「一个入口 import 完」，而是启动时按名字去 `node_modules` 找
+   `@deepseek-ai/dsh-base` / `dsh-web-app` 等包再加载。
+2. **包里有非 JS 资产**：`cordis.patch.yml`、`presets/*.patch.yml`、`locale/*.json`、
+   `src/*` 这些是通过包路径直接读文件的，bundle 无法替代。
+
+结论：只要 DSH 仍走「按包名解析 + 读包内资产」，单文件 bundle 就需要同时提供
+桩包/资产目录，收益接近为零。这与仓库里 `BORROW-100-STATUS.md` #3 的 ⛔ 一致，
+现在多了一条可复现的证据。
+
+真正的瓶颈也不在解压：zstd 解压 1.4 s，而下载 184 MB 用了 61 s。
+所以优化方向是「更小的下载」或「更好的镜像」，而不是 bundle。
