@@ -101,7 +101,18 @@ def main() -> int:
     cand = {n: e for n, e in elems.items() if e >= 1024 and n in imp}
     if not cand:
         print("没有可分配的张量", file=sys.stderr)
-        return 1
+        print(f"model tensors={len(elems)} imatrix entries={len(imp)}", file=sys.stderr)
+        print("model 样例:", list(elems)[:5], file=sys.stderr)
+        print("imatrix 样例:", list(imp)[:5], file=sys.stderr)
+        # 尝试宽松匹配：去掉常见后缀/前缀再对一次
+        norm = lambda n: n.replace(".weight", "").replace("blk.", "blk.")
+        imp_by_norm = {norm(k): v for k, v in imp.items()}
+        loose = {n: e for n, e in elems.items() if e >= 1024 and norm(n) in imp_by_norm}
+        if not loose:
+            return 1
+        print(f"宽松匹配命中 {len(loose)} 个张量", file=sys.stderr)
+        cand = loose
+        imp = {n: imp_by_norm[norm(n)] for n in loose}
 
     types = {n: args.base for n in cand}
     # 归一化敏感度
