@@ -61,7 +61,7 @@ jobs:
       - name: Build
         run: |
           set -euo pipefail
-          cmake --build /tmp/build --target llama-cli llama-server llama-bench llama-quantize -j "$(nproc)"
+          cmake --build /tmp/build --target llama-cli llama-server llama-bench llama-quantize llama-imatrix -j "$(nproc)"
           find /tmp/build -maxdepth 3 -type f -name 'llama-*' -executable | head -20
           file /tmp/build/bin/llama-cli || true
 
@@ -69,7 +69,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/out
-          cp /tmp/build/bin/llama-cli /tmp/build/bin/llama-server /tmp/build/bin/llama-bench /tmp/build/bin/llama-quantize /tmp/out/ 2>/dev/null || true
+          cp /tmp/build/bin/llama-cli /tmp/build/bin/llama-server /tmp/build/bin/llama-bench /tmp/build/bin/llama-quantize /tmp/build/bin/llama-imatrix /tmp/out/ 2>/dev/null || true
           cd /tmp/out && sha256sum * > SHA256SUMS.txt && ls -lh
           tar czf /tmp/llama-android-arm64.tar.gz -C /tmp/out .
 

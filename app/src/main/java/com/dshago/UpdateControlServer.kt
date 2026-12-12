@@ -679,6 +679,19 @@ object UpdateControlServer {
             return
         }
 
+        if (path == "/llm/status") {
+            val st = LlmEngine.status(ctx)
+            writeJson(out, 200, JSONObject().put("ok", true)
+                .put("ready", st.ready).put("running", st.running).put("port", st.port).put("model", st.model))
+            return
+        }
+        if (path == "/llm/start" || path == "/llm/stop") {
+            if (request.method != "POST") { writeJson(out, 405, errorJson("method not allowed")); return }
+            val res = if (path == "/llm/start") LlmEngine.start(ctx) else LlmEngine.stop(ctx)
+            writeJson(out, if (res.optBoolean("ok")) 200 else 500, res)
+            return
+        }
+
         if (path == "/crash") {
             val name = request.target.substringAfter("name=", "").substringBefore('&')
             if (name.isBlank()) {
