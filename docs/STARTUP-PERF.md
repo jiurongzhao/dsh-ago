@@ -194,3 +194,20 @@ CI 现在固定用「完整 runtime」给 jniLibs 提供 node/依赖库，再按
 - 手机侧实测：~3 MB/s，与之前的 `python -m http.server` 持平（瓶颈在带宽）
 - 清单已带双来源（镜像 slim + GitHub 完整，各带自己的 sha256）
 - 首启：下载 152 MB / 52 s → 解压 1.3 s → 健康检查通过 → WebView（系统分配端口 46573）
+
+
+## 更新页链路与 token 轮换（2026-12-12 真机，API 等价驱动）
+
+用 root 读控制面 token 后直接驱动 App 的更新接口（与页面点击同一条代码路径）：
+
+| 步骤 | 结果 |
+|---|---|
+| 页面取 bridge（无票据） | 401 |
+| 页面取 bridge（带 `X-Dshago-Ctrl`） | 200，返回 `{port,token,unix}` |
+| `/__dshago/ctl/status`（经抽象 socket） | 200 |
+| `POST /check` | 202 |
+| 后续 `/status` | `stage=检查失败`，`运行环境检查失败：清单拉取失败 HTTP 404（gitee.com/REPLACE_ME/...）` |
+| `POST /v1/token/rotate` | 200；旧 token 401、新 token 200 |
+
+结论：更新链路本身是通的，`/check` 失败是 P0-2 的清单地址仍是占位符
+（`REPLACE_ME`），不是链路问题。

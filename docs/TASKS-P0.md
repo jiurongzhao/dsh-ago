@@ -59,8 +59,15 @@ App 侧控制面跑在 `127.0.0.1:18091`（`app/.../UpdateControlServer.kt`）�
 - [x] 抽象 socket `@dshago-control`：root 连接（无 token）→ **200**（SO_PEERCRED 放行）
 - [x] 抽象 socket：非 App uid（容器进程）连接 → **ECONNRESET / EPIPE**（对端关闭）
 - [x] 反代（系统分配端口）页面 → **200**，更新入口可用
-- [ ] 真机点「检查更新 / 下载 / 安装」全流程（需人工操作一次）
-- [ ] `/v1/token/rotate` 轮换后旧票据失效（代码路径存在，未在真机点过）
+- [x] 更新页链路（用控制面 API 等价驱动，2026-12-12 真机）：
+      页面无票据 `/__dshago/bridge.json` → **401**；带 `X-Dshago-Ctrl` → **200**（返回新 token）；
+      `/__dshago/ctl/status` 经抽象 socket → **200**。
+- [x] `POST /check` → **202**；随后 `/status` 记录 `stage=检查失败`，
+      原因 `清单拉取失败 HTTP 404（https://gitee.com/REPLACE_ME/...）` —— 即 P0-2 的清单地址占位符，
+      说明检查链路本身是通的，缺的只是正确的 manifest。
+- [x] `POST /v1/token/rotate` → 200；旧 token 再请求 → **401**，新 token → **200**，
+      bridge 文件被原子重写。
+- [ ] 真实安装包下载+安装（`/apply` 会替换 App，留到发版前人工确认）
 
 ### 风险与回滚
 
