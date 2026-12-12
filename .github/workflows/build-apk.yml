@@ -77,11 +77,13 @@ jobs:
           fi
           # node 二进制与共享库放进 jniLibs：安装时由 PackageManager 解压到 nativeLibraryDir，
           # 首启不用再解压这几百 MB 里最可执行的一部分（$ORIGIN 依赖同目录的库）。
-          mkdir -p "$RUNNER_TEMP/rt" app/src/main/jniLibs/arm64-v8a
+          mkdir -p "$RUNNER_TEMP/rt"
           zstd -d -c "$RUNNER_TEMP/runtime.tar.zst" | tar -x -C "$RUNNER_TEMP/rt" bin/node lib
-          cp "$RUNNER_TEMP/rt/bin/node" app/src/main/jniLibs/arm64-v8a/libnode.so
-          cp -r "$RUNNER_TEMP/rt/lib/." app/src/main/jniLibs/arm64-v8a/
-          ls -la app/src/main/jniLibs/arm64-v8a | head -8
+          rm -rf app/src/main/jniLibs/arm64-v8a
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cp app/src/main/jniLibs/libzstddsh.so app/src/main/jniLibs/arm64-v8a/ 2>/dev/null || true
+          python3 scripts/stage-jni-libs.py "$RUNNER_TEMP/rt" app/src/main/jniLibs/arm64-v8a
+          du -sh app/src/main/jniLibs/arm64-v8a
 
       - name: Build APK (scripts/manual-build.sh)
         run: |
