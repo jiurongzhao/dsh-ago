@@ -679,6 +679,14 @@ object UpdateControlServer {
             return
         }
 
+        if (path == "/llm/bench") {
+            val q = request.target.substringAfter("?", "")
+            val prompt = Regex("prompt=([^&]*)").find(q)?.groupValues?.get(1)
+                ?.let { java.net.URLDecoder.decode(it, "UTF-8") } ?: "用一句话解释缓存"
+            val n = Regex("n=(\\d+)").find(q)?.groupValues?.get(1)?.toIntOrNull() ?: 64
+            writeJson(out, 200, LlmEngine.bench(ctx, prompt, n.coerceIn(1, 512)))
+            return
+        }
         if (path == "/llm/metrics") {
             writeJson(out, 200, LlmEngine.metrics(ctx))
             return

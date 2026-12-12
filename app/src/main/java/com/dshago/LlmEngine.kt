@@ -180,6 +180,48 @@ object LlmEngine {
         }
     }
 
+    /**
+     * 延迟分解（#180）：跑一次固定短生成，把 llama-server 的 timings 拆成
+     * TTFT（≈ prompt 时间 + 首 token）、prompt 时间、decode 时间与吞吐。
+     */
+    fun bench(ctx: Context, prompt: String, nPredict: Int): JSONObject {
+        touch()
+        val p = process
+        if (p == null || !p.isAlive) return json("ok" to false, "error" to "推理进程未运行")
+        return runCatching {
+            val url = URL("http://127.0.0.1:$port/completion")
+            val body = JSONObject()
+                .put("prompt", "<|im_start|>user\n$prompt<|im_end|>\n<|im_start|>assistant\n")
+                .put("n_predict", nPredict)
+                .put("temperature", 0)
+                .toString()
+            val conn = url.openConnection() as java.net.HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.connectTimeout = 5000
+            conn.readTimeout = 120_000
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.outputStream.use { it.write(body.toByteArray()) }
+            val text = conn.inputStream.bufferedReader().use { it.readText() }
+            runCatching { conn.disconnect() }
+            val t = JSONObject(text).optJSONObject("timings") ?: JSONObject()
+            val promptMs = t.optDouble("prompt_ms", 0.0)
+            val predMs = t.optDouble("predicted_ms", 0.0)
+            val predN = t.optInt("predicted_n", 0)
+            val perTok = if (predN > 0) predMs / predN else 0.0
+            json(
+                "ok" to true,
+                "ttftMs" to (promptMs + perTok).toLong(),
+                "promptMs" to promptMs.toLong(),
+                "decodeMs" to predMs.toLong(),
+                "predictedN" to predN,
+                "promptTokPerSec" to t.optDouble("prompt_per_second", 0.0),
+                "decodeTokPerSec" to t.optDouble("predicted_per_second", 0.0),
+                "model" to currentModel,
+            )
+        }.getOrElse { e -> json("ok" to false, "error" to (e.message ?: e.javaClass.simpleName)) }
+    }
+
     /** 运行期调参（#173/#175 测试与运维用）。 */
     fun configure(idleMs: Long?, warnMb: Long?, fallback: String?): JSONObject {
         if (idleMs != null && idleMs >= 0) idleUnloadMs = idleMs
