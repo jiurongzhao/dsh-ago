@@ -69,9 +69,23 @@ object LlmEngine {
         pages * 4 / 1024
     }.getOrDefault(-1L)
 
-    private fun pidOf(p: Process): Long = runCatching {
-        Process::class.java.getMethod("pid").invoke(p) as Long
-    }.getOrDefault(0L)
+    private fun pidOf(p: Process): Long {
+        runCatching { Process::class.java.getMethod("pid").invoke(p) as Long }
+            .getOrNull()?.let { if (it > 0) return it }
+        runCatching {
+            val f = p.javaClass.getDeclaredField("pid")
+            f.isAccessible = true
+            (f.get(p) as Int).toLong()
+        }.getOrNull()?.let { if (it > 0) return it }
+        // 兜底：扫 /proc 找 llama-server 子进程
+        return runCatching {
+            java.io.File("/proc").listFiles()
+                ?.firstOrNull { d ->
+                    val cmd = java.io.File(d, "cmdline")
+                    cmd.isFile && cmd.readText().contains("llm/llama-server")
+                }?.name?.toLongOrNull() ?: 0L
+        }.getOrDefault(0L)
+    }
 
     /** 运维指标（#171）：端口/pid/RSS/空闲时长/看门狗。 */
     fun metrics(ctx: Context): JSONObject {
@@ -159,7 +173,9 @@ object LlmEngine {
             val pb = ProcessBuilder(
                 bin(ctx).absolutePath,
                 "-m", model(ctx).absolutePath,
-                "-t", "6", "--prio", "2",
+                "-t", "6",
+                "-c", "8192",            // 限制 KV 内存；默认会按模型 131k 上下文分配
+                "-lm", "dio",            // 实测 O_DIRECT 加载略优于 mmap
                 "--port", freePort.toString(), "--host", "127.0.0.1",
             )
             pb.directory(dir(ctx))
