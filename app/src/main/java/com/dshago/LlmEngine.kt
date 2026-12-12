@@ -36,12 +36,18 @@ object LlmEngine {
 
     /** 空闲多久后自动卸载（#175）。可由调用方覆盖，设 0 关闭。 */
     @Volatile var idleUnloadMs: Long = 10 * 60 * 1000L
-    /** RSS 超过此值只告警，不强行杀掉（#172）。 */
+    /** RSS 超过此值只告警（#172）；连续两次超限触发降级（#173）。 */
     @Volatile var rssWarnMb: Long = 2500
+    /** 降级用的备用模型（同目录），不存在则不降级，直接卸载。 */
+    @Volatile var fallbackModel: String = "model-small.gguf"
+    /** 当前选用的模型文件名（#179 可按请求切换做 A/B）。 */
+    @Volatile var currentModel: String = MODEL
+    @Volatile private var rssWarnStreak = 0
+    @Volatile private var degraded = false
 
     private fun dir(ctx: Context): File = File(ctx.filesDir, DIR)
     private fun bin(ctx: Context): File = File(dir(ctx), BIN)
-    private fun model(ctx: Context): File = File(dir(ctx), MODEL)
+    private fun model(ctx: Context): File = File(dir(ctx), currentModel)
 
     /** `llm-port.json`：DSH provider 的发现文件。 */
     fun portFile(ctx: Context): File = File(dir(ctx), "llm-port.json")
@@ -104,6 +110,10 @@ object LlmEngine {
             "idleMs" to (if (running) now - lastActivityAt else 0L),
             "idleUnloadMs" to idleUnloadMs,
             "rssWarnMb" to rssWarnMb,
+            "model" to currentModel,
+            "fallbackModel" to fallbackModel,
+            "degraded" to degraded,
+            "rssWarnStreak" to rssWarnStreak,
         )
     }
 
@@ -140,6 +150,46 @@ object LlmEngine {
         t.start()
     }
 
+    /**
+     * 降级（#173）：内存持续超限时，优先切到同目录的备用小模型；
+     * 没有备用模型就停掉推理进程并标记 degraded，让上层回退云端。
+     */
+    private fun degrade(ctx: Context) {
+        val fallback = File(dir(ctx), fallbackModel)
+        if (fallback.isFile && currentModel != fallbackModel) {
+            Log.w(TAG, "降级：切换到备用模型 $fallbackModel")
+            stop(ctx)
+            degraded = true
+            val r = start(ctx, fallbackModel)
+            if (r.optBoolean("ok")) {
+                Log.i(TAG, "降级完成：$fallbackModel port=${r.optInt("port")}")
+            } else {
+                Log.e(TAG, "降级启动失败：${r.optString("error")}")
+            }
+        } else {
+            Log.w(TAG, "降级：无备用模型，卸载推理进程并标记 degraded")
+            stop(ctx)
+            degraded = true
+        }
+    }
+
+    /** 运行期调参（#173/#175 测试与运维用）。 */
+    fun configure(idleMs: Long?, warnMb: Long?, fallback: String?): JSONObject {
+        if (idleMs != null && idleMs >= 0) idleUnloadMs = idleMs
+        if (warnMb != null && warnMb > 0) rssWarnMb = warnMb
+        if (fallback != null) {
+            if (!isValidModelName(fallback)) return json("ok" to false, "error" to "非法备用模型名")
+            fallbackModel = fallback
+        }
+        return json("ok" to true, "idleUnloadMs" to idleUnloadMs, "rssWarnMb" to rssWarnMb, "fallbackModel" to fallbackModel)
+    }
+
+    /** 手动解除降级标记（恢复主模型后调用）。 */
+    fun clearDegraded() {
+        degraded = false
+        rssWarnStreak = 0
+    }
+
     /** 启动前清掉上次残留的推理进程（#167 进程隔离）。 */
     private fun killOrphan(ctx: Context) {
         val file = portFile(ctx)
@@ -158,9 +208,20 @@ object LlmEngine {
         runCatching { file.delete() }
     }
 
-    /** 启动；返回结果 JSON（阻塞，调用方放后台线程）。 */
-    fun start(ctx: Context): JSONObject {
+    /** 允许的模型文件名（防路径穿越）。 */
+    fun isValidModelName(name: String): Boolean =
+        Regex("^[A-Za-z0-9_.-]+\\.gguf$").matches(name)
+
+    /**
+     * 启动；返回结果 JSON（阻塞，调用方放后台线程）。
+     * @param modelName 指定模型文件（A/B 用），null 用当前模型
+     */
+    fun start(ctx: Context, modelName: String? = null): JSONObject {
         if (process?.isAlive == true) return json("ok" to true, "already" to true, "port" to port)
+        if (modelName != null) {
+            if (!isValidModelName(modelName)) return json("ok" to false, "error" to "非法模型名")
+            currentModel = modelName
+        }
         if (!bin(ctx).isFile || !model(ctx).isFile) {
             return json("ok" to false, "error" to "LLM 包未就绪（缺 llama-server 或 model.gguf）")
         }

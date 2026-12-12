@@ -691,8 +691,23 @@ object UpdateControlServer {
         }
         if (path == "/llm/start" || path == "/llm/stop") {
             if (request.method != "POST") { writeJson(out, 405, errorJson("method not allowed")); return }
-            val res = if (path == "/llm/start") LlmEngine.start(ctx) else LlmEngine.stop(ctx)
+            val q = request.target.substringAfter("?", "")
+            val model = Regex("model=([^&]+)").find(q)?.groupValues?.get(1)
+                ?.let { java.net.URLDecoder.decode(it, "UTF-8") }
+            val res = if (path == "/llm/start") LlmEngine.start(ctx, model) else LlmEngine.stop(ctx)
             writeJson(out, if (res.optBoolean("ok")) 200 else 500, res)
+            return
+        }
+        if (path == "/llm/config") {
+            if (request.method != "POST") { writeJson(out, 405, errorJson("method not allowed")); return }
+            val o = runCatching { org.json.JSONObject(String(request.body, Charsets.UTF_8)) }.getOrNull()
+                ?: return writeJson(out, 400, errorJson("bad json"))
+            val res = LlmEngine.configure(
+                idleMs = if (o.has("idleUnloadMs")) o.optLong("idleUnloadMs") else null,
+                warnMb = if (o.has("rssWarnMb")) o.optLong("rssWarnMb") else null,
+                fallback = if (o.has("fallbackModel")) o.getString("fallbackModel") else null,
+            )
+            writeJson(out, 200, res)
             return
         }
 
