@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>dsh-ago 后续路线图（2026-12-12）</title>
+<style>
+  @page { size: A4; margin: 16mm 14mm 18mm; }
+  @page :first { margin-top: 22mm; }
+  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { margin: 0 auto; max-width: 190mm; color: #111; background: #fff;
+         font: 10.5pt/1.6 "Noto Sans SC","Source Han Sans SC","PingFang SC","Microsoft YaHei","Hiragino Sans GB",sans-serif; }
+  h1 { font-size: 20pt; margin: 0 0 6mm; padding-bottom: 3mm; border-bottom: 2.5pt solid #111; letter-spacing: .02em; }
+  h2 { font-size: 13.5pt; margin: 8mm 0 3mm; padding-left: 2.5mm; border-left: 4pt solid #1a5fb4; page-break-after: avoid; }
+  h3 { font-size: 11.5pt; margin: 6mm 0 2mm; color: #1a5fb4; page-break-after: avoid; }
+  p { margin: 2mm 0; text-align: justify; }
+  ul, ol { margin: 2mm 0 2mm 5mm; padding-left: 4mm; }
+  li { margin: 1mm 0; }
+  blockquote { margin: 2mm 0; padding: 2mm 3mm; background: #f3f6fa; border-left: 3pt solid #9db8d8; color: #333; font-size: 10pt; }
+  table { width: 100%; border-collapse: collapse; margin: 3mm 0 5mm; font-size: 9.2pt; page-break-inside: auto; }
+  thead { display: table-header-group; }
+  tr { page-break-inside: avoid; }
+  th, td { border: .6pt solid #b9c3cf; padding: 1.6mm 2mm; vertical-align: top; text-align: left; }
+  th { background: #e8eef6; font-weight: 600; }
+  tbody tr:nth-child(even) td { background: #fafbfd; }
+  code { font-family: "JetBrains Mono","SFMono-Regular",Consolas,monospace; font-size: 8.8pt;
+         background: #f1f2f4; padding: 0 .6mm; border-radius: 1pt; }
+  pre { background: #f6f7f9; border: .5pt solid #d8dde3; padding: 2mm; overflow-x: auto; }
+  hr { border: 0; border-top: .6pt dashed #c3cbd4; margin: 5mm 0; }
+  strong { font-weight: 650; }
+  .toolbar { position: fixed; top: 8px; right: 8px; font: 9pt sans-serif; }
+  .toolbar button { padding: 5px 10px; border: 1px solid #888; background: #fff; border-radius: 4px; cursor: pointer; }
+  @media print { .toolbar { display: none; } body { max-width: none; } }
+</style>
+</head>
+<body>
+<div class="toolbar"><button onclick="window.print()">打印 / 另存为 PDF</button></div>
+<h1>dsh-ago 后续路线图（2026-12-12 复核版）</h1>
+<blockquote>依据：全仓库 140,174 行逐行通读（<code>AGO-READOUT.md</code>）+ 112 条借鉴清单逐条证据复核</blockquote>
+<blockquote>状态口径：✅ 已落地 <strong>53</strong> / 🟡 部分 <strong>14</strong> / ⛔ 平台不适用 <strong>15</strong> / ⬜ 未做 <strong>30</strong></blockquote>
+<blockquote>本次修复提交：<code>1d7135d</code>（本地，未推送）</blockquote>
+<blockquote>旧版 <code>BORROW-100-STATUS.md</code> 原记 “✅21/🟡1/⛔2/⬜88”，与实现严重脱节，已按本表校正</blockquote>
+<hr/>
+<h2>0. 一页速览</h2>
+<table>
+<thead><tr><th>优先级</th><th>事项</th><th>为什么要现在做</th><th>预估</th></tr></thead>
+<tbody>
+<tr><td><strong>P0-1</strong></td><td>控制面身份收口</td><td>4 个本机 HTTP 口只靠令牌，令牌还必须发给页面</td><td>3–5 天</td></tr>
+<tr><td><strong>P0-2</strong></td><td>发布链可信化</td><td>清单地址占位、无签名、debug 包曾能进 Release</td><td>2–3 天</td></tr>
+<tr><td><strong>P0-3</strong></td><td>凭据轮换</td><td><code>dshago123</code> 已公开；PAT/AK 出现在对话与日志</td><td>0.5 天（需你操作）</td></tr>
+<tr><td><strong>P0-4</strong></td><td>策略单一来源</td><td>两个 policy JSON 对同一路径判定相反</td><td>1 天 + 决策</td></tr>
+<tr><td><strong>P1</strong></td><td>可靠性与可观测（14 项）</td><td>崩溃无采集、无限流、无熔断、日志不统一</td><td>2 周</td></tr>
+<tr><td><strong>P2</strong></td><td>性能与平台能力（43 项）</td><td>收益明确但不阻塞</td><td>按需</td></tr>
+</tbody>
+</table>
+<hr/>
+<h2>1. 已完成（本次提交 <code>1d7135d</code>）</h2>
+<table>
+<thead><tr><th>项</th><th>文件</th><th>效果</th></tr></thead>
+<tbody>
+<tr><td>rootfastd 鉴权</td><td><code>scripts/rootfast/rootfastd.c</code></td><td>socket 0600 + chown uid + <code>SO_PEERCRED</code>，堵住“任意 App 连上即 root”</td></tr>
+<tr><td>签名口令出库</td><td><code>scripts/manual-build.sh</code>、<code>docs/MANUAL-BUILD.md</code></td><td>改环境变量 <code>KS_PASS</code>，未设置即失败</td></tr>
+<tr><td>tag 构建守卫</td><td><code>.github/workflows/build-apk.yml</code></td><td>缺 release keystore 时失败，不再发 debug 包</td></tr>
+<tr><td>快照 id 校验</td><td><code>server/workspace-snapshots.mjs</code></td><td>挡 <code>../</code> 与绝对路径</td></tr>
+<tr><td>APK 解包防护</td><td><code>scripts/alpine-install.py</code></td><td>拒 <code>..</code> 越界、补硬链接成员处理</td></tr>
+<tr><td>去重不丢数据</td><td><code>scripts/dedupe-hardlinks.py</code></td><td>先建链接再原子替换</td></tr>
+<tr><td>版本号白名单</td><td><code>scripts/update-vendor.sh</code></td><td><code>--to</code> 不再能拼出 <code>rm -rf</code> 路径</td></tr>
+<tr><td>下载完整性</td><td><code>scripts/update-kernel.sh</code></td><td>只认 curl 成功的 <code>.part</code>；预置检查不再恒失败</td></tr>
+<tr><td>算子成本计量</td><td><code>control/operators/handlers/_opresult.mjs</code></td><td><code>cost</code> 不再恒为 0</td></tr>
+<tr><td>MCP 缓存键</td><td><code>server/mcp-server.mjs</code></td><td>嵌套参数不再碰撞</td></tr>
+<tr><td>token 抓取</td><td><code>server/start.js</code></td><td>跨 chunk 缓冲 + 取最后一个匹配</td></tr>
+<tr><td>预发布版本比较</td><td><code>app/.../KernelUpdater.kt</code></td><td><code>1.2.3-alpha &lt; 1.2.3</code></td></tr>
+<tr><td>rm 规则</td><td><code>control/policy*.json</code></td><td>覆盖 <code>-rf / -fr / -r -f</code></td></tr>
+<tr><td>仓库卫生</td><td><code>.gitignore</code>、<code>server/node_modules.bak24</code></td><td><code>node_modules*/</code> + 移除 372 文件 / 64 MB</td></tr>
+</tbody>
+</table>
+<hr/>
+<h2>2. P0：安全与发布（2 周内）</h2>
+<h3>P0-1 控制面身份收口（架构级）</h3>
+<p>现状：<code>/__dshago/bridge.json</code> 无鉴权返回 <code>{port, token}</code>；<code>/v1/root-exec</code>、<code>/__dshago/operator</code>（<code>POST tool.bash</code>）、<code>/__dshago/tier</code> 只认这个 token，且后两者在鉴权前就响应。</p>
+<p>问题：令牌必须交给本机页面，页面与本机任意进程同处一个信任域 —— HTTP 上没有可用的身份。</p>
+<p>建议：控制面从 <code>127.0.0.1:18091</code> 迁到 Unix socket，用 <code>SO_PEERCRED</code> 校验对端 uid（rootfastd 已按此改，可复用同一模式）。页面侧改为读 App 注入的短时票据，票据只对单次会话有效。</p>
+<p>验收：非 App uid 连接被拒；<code>bridge.json</code> 不再经 HTTP 暴露；<code>root-exec</code> 在 <code>uid != app uid</code> 时返回 403。</p>
+<h3>P0-2 发布链可信化</h3>
+<ul>
+<li>清单地址仍是 <code>gitee.com/REPLACE_ME</code>（<code>RuntimeUpdater.kt:107</code>、<code>runtime/manifest.json</code>、<code>kernel/manifest.json</code>）。</li>
+<li>清单与 sha256 同源，等于没有签名链。</li>
+<li><code>REGRESSION.md</code> 发布前待办 3 条未勾：修 v0.3.22 残片 APK、校验 size/sha256、设备侧 <code>/v1/apk-check</code>。</li>
+<li><code>#95</code> 只到 apksigner + SHA256SUMS，未接 cosign；<code>#94</code> 无 provenance；<code>#96</code> 无 SBOM。</li>
+</ul>
+<p>建议：清单加 ed25519 签名（公钥编进 APK）；CI 产出 <code>SHA256SUMS</code> + in-toto provenance + SBOM。</p>
+<h3>P0-3 凭据轮换（需你操作）</h3>
+<p><code>dshago123</code> 已经进入公开仓库历史；GitHub PAT 与阿里云 AK 在对话/日志里出现过。换 keystore、换 PAT、换 AK，并在 <code>HANDOVER.md</code> 记录轮换时间。</p>
+<h3>P0-4 策略单一来源</h3>
+<p><code>policy.json</code> 与 <code>policy-matrix.json</code> 同时生效且无优先级约定（<code>thinking</code> 档写 <code>/system</code>：前者 deny、后者放行）。需要你拍板保留哪一份，另一份改成生成物或删除。</p>
+<hr/>
+<h2>3. P1：可靠性与可观测（14 项）</h2>
+<table>
+<thead><tr><th>编号</th><th>条目</th><th>现状</th><th>缺口</th></tr></thead>
+<tbody>
+<tr><td>#73</td><td>崩溃上报</td><td>无采集</td><td>无 Sentry/Breakpad/<code>UncaughtExceptionHandler</code>，只有 logcat</td></tr>
+<tr><td>#74</td><td>熔断器</td><td>无</td><td>只有握手失败冷却，没有开/半开/闭状态机</td></tr>
+<tr><td>#81</td><td>限流</td><td>无</td><td>控制面只有 token，没有令牌桶；仅算子预算返回 429</td></tr>
+<tr><td>#82</td><td>优雅暂停</td><td>无</td><td>更新只能 kill+重启，会话必断</td></tr>
+<tr><td>#72</td><td>结构化日志</td><td>部分</td><td>审计/轨迹是 JSONL，主进程日志仍纯文本</td></tr>
+<tr><td>#79</td><td>特性开关</td><td>部分</td><td>有 <code>DSHAGO_*</code> 环境开关，无统一开关与分组下发</td></tr>
+<tr><td>#87</td><td>无障碍服务</td><td>部分</td><td>服务已绑定，<code>onAccessibilityEvent</code> 空实现</td></tr>
+<tr><td>#85</td><td>WorkManager</td><td>未做</td><td>下载/解压是裸线程，进程被杀即失败</td></tr>
+<tr><td>#98</td><td>CI 缓存</td><td>未做</td><td>Kotlin 编译器与 SDK 每次重下</td></tr>
+<tr><td>#96</td><td>SBOM</td><td>未做</td><td>只有 lock 文件与 NOTICE</td></tr>
+<tr><td>#94</td><td>SLSA/in-toto</td><td>未做</td><td>workflow 无 provenance</td></tr>
+<tr><td>#21</td><td>cgroup v2</td><td>部分</td><td>只有 v1；v2 unified 未实现（设备本身是 v1）</td></tr>
+<tr><td>#22</td><td>fanotify 审计</td><td>部分</td><td>fanotify 未编译，靠 ptrace/FUSE 替代</td></tr>
+<tr><td>#78</td><td>灰度发布</td><td>未做</td><td>只有 prerelease Beta 通道，无放量分流</td></tr>
+</tbody>
+</table>
+<hr/>
+<h2>4. P2：性能与平台能力（43 项，按需）</h2>
+<table>
+<thead><tr><th>方向</th><th>条目</th></tr></thead>
+<tbody>
+<tr><td>启动/传输</td><td>#37 permessage-deflate、#103 SSR 骨架、#106 预连接、#110 冷路径精简、#111 gzip/br（文档已声称有，实际没有）</td></tr>
+<tr><td>存储</td><td>#9 内容寻址、#10 差分更新、#30 sparse、#36 CoW 备份</td></tr>
+<tr><td>IO/CPU</td><td>#31 io_uring、#32 sendfile、#33 mlock、#107 worker_threads、#108 NEON、#109 绑核</td></tr>
+<tr><td>网络</td><td>#38 连接池、#40 Tailscale/WG、#41 SSH 转发、#42 QUIC、#45 DoH、#46 请求合并</td></tr>
+<tr><td>Android</td><td>#88 Shizuku、#89 通知监听、#90 画中画、#92 Split APK</td></tr>
+<tr><td>引擎</td><td>#4 预热池、#19 wasm 沙箱</td></tr>
+</tbody>
+</table>
+<hr/>
+<h2>5. 平台不适用（15 条，不建议投入）</h2>
+<table>
+<thead><tr><th>编号</th><th>条目</th><th>原因</th></tr></thead>
+<tbody>
+<tr><td>#5</td><td>CRIU</td><td>Android 无 ptrace 权限</td></tr>
+<tr><td>#15</td><td>user namespace</td><td><code>unshare(CLONE_NEWUSER)</code> 返回 ENOSYS</td></tr>
+<tr><td>#16</td><td>Landlock</td><td>内核 5.10 不支持（需 5.13+）</td></tr>
+<tr><td>#17</td><td>gVisor</td><td>用户态内核数 MB，移动端不现实</td></tr>
+<tr><td>#18</td><td>Firecracker</td><td>移动端无 KVM</td></tr>
+<tr><td>#92</td><td>Split APK/AAB</td><td>300–400 MB 超 base 上限，商店政策禁</td></tr>
+<tr><td>#101 #102</td><td>编号空洞</td><td>清单正文里没有这两条（原标 ⬜ 属误记）</td></tr>
+<tr><td>其余 7 条</td><td>见 <code>BORROW-100-STATUS.md</code> ⛔ 行</td><td>环境或平台限制</td></tr>
+</tbody>
+</table>
+<hr/>
+<h2>6. 发布与演练的未验证项</h2>
+<table>
+<thead><tr><th>来源</th><th>未验证项</th></tr></thead>
+<tbody>
+<tr><td><code>REGRESSION.md</code></td><td>残片 APK 修复、发布后 size/sha256 校验、设备侧 <code>/v1/apk-check</code></td></tr>
+<tr><td><code>UPDATE-DRILL.md</code></td><td>完整重跑（不 <code>--reuse</code>）、失败回滚闭环、aarch64 现场装依赖</td></tr>
+<tr><td><code>RELEASE.md</code></td><td>灰度通道只做过 DRY_RUN 与 Beta 预演</td></tr>
+<tr><td>本次修复</td><td><code>rootfastd.c</code> 未编译验证（本机无 gcc/clang）；Kotlin 改动未编译（无 kotlinc）</td></tr>
+</tbody>
+</table>
+<hr/>
+<h2>7. 环境运维待办（<code>HANDOVER.md</code> §9）</h2>
+<ol>
+<li>轮换 GitHub PAT 与阿里云 AK/SK；</li>
+<li>删除 <code>48137</code> 防火墙规则（已无监听）；</li>
+<li>决定 <code>48122</code> 是否保留；</li>
+<li>确认 <code>80/443</code> 用途；</li>
+<li>有条件时换真实域名 + Let's Encrypt；</li>
+<li>重启一次验证 autostart 能拉起 <code>48140</code> + TLS 代理 + frpc（<strong>尚未实测</strong>）。</li>
+</ol>
+<hr/>
+<h2>8. 复核方法与证据</h2>
+<ul>
+<li>65 条原标 ⬜ 的条目，逐条在 <code>scripts/</code>、<code>app/src/main/</code>、<code>server/</code>、<code>native/</code>、<code>control/</code>、<code>.github/workflows/</code> 中检索实现；</li>
+<li>判定规则：<code>done</code> 需能指到可运行文件；<code>partial</code> 需有雏形但缺关键环节；<code>na</code> 需给出平台原因；</li>
+<li>关键反例：#11 原子切换、#28 zstd、#29 硬链接去重、#39 frp、#80 看门狗、#84 BOOT_COMPLETED、#91 电池白名单 —— 原表都标“未开始”，实际都已上线；</li>
+<li>逐条证据已回写 <code>docs/BORROW-100-STATUS.md</code> 的“证据：…”列。</li>
+</ul>
+<hr/>
+<p><em>本路线图与 <code>BORROW-100-STATUS.md</code>（已校正）配套使用；打印版见 <code>docs/roadmap-print.html</code>。</em></p>
+</body>
+</html>
