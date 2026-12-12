@@ -209,7 +209,7 @@ object FirstRunInitializer {
                 val started = waitReady(ctx, MAX_READY_MS)
                 if (started) {
                     onProgress("服务已就绪", 100)
-                    log("服务就绪：$PROXY_URL")
+                    log("服务就绪：${ProxyPort.baseUrl(ctx)}/")
                 } else {
                     onProgress("服务未就绪（${MAX_READY_MS / 1000}s 超时）", 100)
                     log("服务未就绪，进入兜底交互")
@@ -363,7 +363,7 @@ object FirstRunInitializer {
             } else {
                 // 健康：保留 prev 一份用于下次升级回滚；清理更老的 bad
                 runtimeBad(ctx).deleteRecursively()
-                log("新 runtime 健康检查通过（${HEALTH_TIMEOUT_MS}ms 内 8080 就绪）")
+                log("新 runtime 健康检查通过（${HEALTH_TIMEOUT_MS}ms 内 ${ProxyPort.discover(ctx)} 端口就绪）")
             }
         }
 
