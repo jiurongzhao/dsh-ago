@@ -3,6 +3,7 @@ package com.dshago
 import android.content.Context
 import android.net.LocalServerSocket
 import android.net.LocalSocket
+import android.net.LocalSocketAddress
 import android.os.Process
 import android.system.Os
 import android.util.Log
@@ -220,7 +221,11 @@ object UpdateControlServer {
         val file = File(ctx.filesDir, UNIX_SOCKET_NAME)
         // 上次进程被强杀时 socket 文件会残留，先清掉再绑，避免 EADDRINUSE。
         runCatching { if (file.exists()) file.delete() }
-        val server = LocalServerSocket(file.absolutePath)
+        // 注意：LocalServerSocket(String) 默认落在「抽象命名空间」（ss 里显示为
+        // @/data/.../control.sock），既没有文件权限、Node 也无法按路径连接。
+        // 必须显式声明 FILESYSTEM 命名空间，才会真的在 filesDir 下建 socket 文件。
+        val address = LocalSocketAddress(file.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM)
+        val server = LocalServerSocket(address)
         // filesDir 已只有本 App 可进，这里再把 socket 收到 0600（0x180），缩小可达面。
         runCatching { Os.chmod(file.absolutePath, 0x180) }
         server
