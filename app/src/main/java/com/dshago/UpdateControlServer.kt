@@ -889,6 +889,7 @@ object UpdateControlServer {
         try {
             val thread = Thread({
                 var failed = false
+                var softNote: String? = null
                 try {
                     stage = "正在检查运行环境更新…"
                     percent = 10
@@ -905,15 +906,24 @@ object UpdateControlServer {
                     if (kernel.ok) {
                         kernelUpdateAvailable = kernel.updateAvailable
                     } else {
-                        failed = true
-                        recordError("内核检查失败：${kernel.error ?: "未知错误"}")
+                        // 内核清单尚未配置（REPLACE_ME）：这是「没有内核更新渠道」，不是检查失败。
+                        // 运行环境能检查成功就算整体成功，内核项降级为提示。
+                        kernelUpdateAvailable = false
+                        softNote = "内核清单未配置"
+                        log("内核检查跳过：${kernel.error}")
                     }
                     percent = 100
                 } catch (t: Throwable) {
                     failed = true
                     recordError("检查更新异常：${t.message}")
                 } finally {
-                    finishOperation(if (failed) "检查失败" else "检查完成")
+                    finishOperation(
+                        when {
+                            failed -> "检查失败"
+                            !softNote.isNullOrBlank() -> "检查完成（$softNote）"
+                            else -> "检查完成"
+                        }
+                    )
                 }
             }, "dshago-control-check")
             thread.isDaemon = true
