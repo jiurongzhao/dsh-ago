@@ -88,9 +88,12 @@ jobs:
           sudo apt-get install -y -qq patchelf
           mkdir -p "$RUNNER_TEMP/rt"
           zstd -d -c "$RUNNER_TEMP/runtime.tar.zst" | tar -x -C "$RUNNER_TEMP/rt" bin/node lib
+          # 仓库自带的 zstd 解码器要先保住，再清空目录（否则解压阶段会报缺 libzstddsh.so）
+          cp app/src/main/jniLibs/arm64-v8a/libzstddsh.so "$RUNNER_TEMP/libzstddsh.so"
           rm -rf app/src/main/jniLibs/arm64-v8a
           mkdir -p app/src/main/jniLibs/arm64-v8a
-          cp app/src/main/jniLibs/libzstddsh.so app/src/main/jniLibs/arm64-v8a/ 2>/dev/null || true
+          cp "$RUNNER_TEMP/libzstddsh.so" app/src/main/jniLibs/arm64-v8a/
+          test -f app/src/main/jniLibs/arm64-v8a/libzstddsh.so
           python3 scripts/stage-jni-libs.py "$RUNNER_TEMP/rt" app/src/main/jniLibs/arm64-v8a
           ( cd app/src/main/jniLibs/arm64-v8a
             if [ -f soname-map.txt ]; then
