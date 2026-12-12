@@ -174,3 +174,10 @@ HF 上 `mamba-gpt-*` 多为 Mistral 融合版，选型必须看 `arch` 元数据
 - `docs/MAMBA-IZE.md`（271 行）：六组件 Mamba 化 + 十步落地
 - `docs/HYBRID-MODELS.md`（182 行）：首选 AI21-Jamba-Reasoning-3B Q4（1.93GB）；保底 RWKV-6-Finch-3B Q5；探索 Zamba2-2.7B；下载/冒烟/量化/bench 命令齐备
 - `docs/ALGO-EXTRA.md`（273 行，31 项）：约束解码位集/Bloom（A1–A4）、quickselect 采样（B）、chunked prefill（C）、i8mm 内核核验（D）、trie 投机（E）、SJF 队列（F）、zram（G）——每项含 llama.cpp 文件落点与保守收益
+
+
+## Wave 12：混合部署 + 云端原生（HYBRID-CLOUD.md，已写）
+
+八种混合方案（级联 H1/投机 H2/prefill-decode 分离 H3/RPC H4/状态漫游 H5/语义缓存 H6/网关 H7/灰度 H8），
+12-factor 映射到我们已有设施，深入融合 Agent：mini 网关 + 预算控制器 + 状态漫游 + 团队任务 SJF 调度 + 影子流量。
+落地五阶段（P1 网关雏形 → P2 级联全链路 → P3 缓存/状态 → P4 长文档卸载 → P5 影子+A/B）。
