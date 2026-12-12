@@ -149,13 +149,13 @@ jobs:
 
       - name: Perplexity evaluation
         run: |
-          set -euo pipefail
+          set -uo pipefail
           P=/tmp/build/bin/llama-perplexity
           : > /tmp/ppl.jsonl
           for f in /tmp/model-q4km.gguf /tmp/model-mixq8-q4km.gguf /tmp/model-iq4xs.gguf /tmp/model-mmix.gguf /tmp/model-prune2.gguf; do
             [ -f "$f" ] || continue
             echo "== $(basename "$f")"
-            OUT=$($P -m "$f" -f /tmp/eval.txt -c 512 -b 512 -t "$(nproc)" --chunks 16 2>&1 | tail -40)
+            OUT=$($P -m "$f" -f /tmp/eval.txt -c 512 -b 512 -t "$(nproc)" --chunks 16 2>&1 | tail -40 || true)
             echo "$OUT" | grep -E "Final estimate|PPL" | tail -2
             PPL=$(echo "$OUT" | grep -oE "Final estimate: PPL = [0-9.]+" | grep -oE "[0-9.]+" | tail -1)
             TPS=$(echo "$OUT" | grep -oE "[0-9.]+ tokens per second" | grep -oE "^[0-9.]+" | tail -1)
@@ -168,6 +168,15 @@ jobs:
           print(json.dumps(rows, indent=2))
           PY
 
+      - name: Attach evaluation results
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: llm-deepseek-qwen1.5b
+          prerelease: true
+          files: /tmp/results.json
+          generate_release_notes: false
+
+      # 先把模型资产发布出去（评测失败不影响产物）
       - name: Publish release assets
         uses: softprops/action-gh-release@v2
         with:
