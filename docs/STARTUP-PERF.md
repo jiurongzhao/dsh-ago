@@ -30,15 +30,22 @@ CI 新增 `runtime_mode=download`：APK 5.6 MB，assets 只有 `runtime-source.j
 **实测问题**：本机到 GitHub 的下载约 20 KB/s（90 s 只下了 1.8 MB），182 MB 要两小时。
 所以这个模式只适合「有国内 CDN / 镜像」的场景；默认仍是 bundled（本地解压 1.6 s 更快）。
 
-## 放弃的方案：node 放进 jniLibs
+## node 放进 jniLibs：可用（按官方建议改 soname）
 
-目标：让系统安装时解压 node 与依赖库（省 49 MB 首启解压）。真机验证失败：
+第一版失败：`PackageManager` 只解压 `lib*.so`，`libz.so.1` / `libcrypto.so.3` 被丢弃；
+只做 `patchelf --replace-needed` 还会被 linker 拒绝
+（`cannot find "libcrypto.so" from verneed[1] in DT_NEEDED list`）。
 
-- `PackageManager` 只解压 `lib*.so`，`libz.so.1`、`libicudata.so.79`、`libcrypto.so.3`
-  这些带版本号的库**被直接丢弃**（安装后 nativeLibraryDir 里只有 5 个库）；
-- 把 soname 改成 `.so` 并用 `patchelf --replace-needed` 改写后，`.gnu.version_r`
-  里的库名不会跟着改，linker 报
-  `cannot find "libcrypto.so" from verneed[1] in DT_NEEDED list`。
+按 DSH 官方网页版给出的做法改完即通过：
 
-结论：除非重新编译 node（统一 soname）或换 loader shim，这条路走不通。
-已完成的部分（slim staging 脚本）已回退，避免死代码。
+1. 版本号并进主名：`libcrypto.so.3` → `libcrypto_3.so`（符合 `lib*.so`，AGP/安装器不会丢）；
+2. 对被改名的库执行 `patchelf --set-soname 新名`；
+3. 对 node 与所有依赖库执行 `patchelf --replace-needed 旧名 新名`；
+4. 统一 `patchelf --set-rpath '$ORIGIN'`。
+
+真机验证：安装后 `nativeLibraryDir` 有 11 个库，直接执行
+`libnode.so --version` → **v26.14.0**。`readelf -V` 确认 `.gnu.version_r`
+的 File 名也同步成了新名。
+
+代价：APK 从 5.6 MB（纯下载模式）涨到 113 MB，因为 node(48 MB)+icudata(32 MB)
+等库改为 STORED 放进 `lib/`。想两头兼顾只能后续把 runtime 里的 node/lib 去掉。
