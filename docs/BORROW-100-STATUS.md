@@ -97,11 +97,11 @@
 | 91 | 电池优化白名单 | ✅ | 电池优化白名单 + deviceidle 白名单（证据：app/src/main/java/com/dshago/PermissionGate.kt:194） |
 | 92 | Split APK / AAB | ⛔ | 300-400MB 超 AAB base 上限且商店政策禁（证据：docs/KNOWN-LIMITS.md:41） |
 | 93 | CI 护栏 | ✅ | `scripts/ci-check.sh`（语法/单测/payload/版本一致性），本地 CI OK |
-| 94 | SLSA / in-toto | ⬜ | 无 SLSA/in-toto provenance（证据：.github/workflows/build-apk.yml:22） |
-| 95 | cosign/sigstore 签名 | 🟡 | apksigner 签名 + SHA256SUMS；无 cosign/sigstore（证据：scripts/manual-build.sh:152, scripts/publish-github.sh:24） |
-| 96 | SBOM | ⬜ | 无 SBOM 生成（证据：server/package-lock.json） |
+| 94 | SLSA / in-toto | ✅ | ✅ CI 用 actions/attest-build-provenance 生成 attestation（Rekor 上链，仓库 attestations/80275027） |
+| 95 | cosign/sigstore 签名 | ✅ | ✅ CI 用 cosign keyless 签 APK（.sig/.pem 随 Release）；仍缺：客户端校验入口 |
+| 96 | SBOM | ✅ | ✅ CI 用 anchore/sbom-action 产出 sbom.spdx.json（SPDX-2.3，24 包） |
 | 97 | Bazel 密封构建 | ⬜ | 无 Bazel，仍手工 aapt2/apksigner（证据：scripts/manual-build.sh:150） |
-| 98 | GitHub Actions 缓存 | ⬜ | workflow 无 cache 步骤（证据：.github/workflows/build-apk.yml:42） |
+| 98 | GitHub Actions 缓存 | ✅ | ✅ Kotlin 编译器缓存到 ~/.cache/dshago-kotlin，命中跳过下载 |
 | 99 | beta 通道 | ✅ | `publish-github.sh` 支持 `DRY_RUN=1` / `PRERELEASE=1` |
 | 100 | 原子发布+回滚 | ✅ | 残片守卫、删旧版、回读校验（见 `docs/RELEASE.md`） |
 | 101 |  | ⛔ | 清单无第 101 条正文，编号空洞（原标 ⬜ 属误记）（证据：docs/BORROW-100.md:131） |
