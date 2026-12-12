@@ -72,7 +72,8 @@ def tensor_elements(model_path: str) -> dict[str, int]:
     reader = GGUFReader(model_path)
     out: dict[str, int] = {}
     for t in reader.tensors:
-        out[t.name] = int(np.prod(t.shape)) if t.shape else 0
+        shape = tuple(t.shape) if t.shape is not None else ()
+        out[t.name] = int(np.prod(shape)) if len(shape) > 0 else 0
     return out
 
 

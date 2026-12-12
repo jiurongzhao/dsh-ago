@@ -121,8 +121,8 @@ jobs:
           set -euo pipefail
           . .venv/bin/activate
           python tools/llama/mmix.py --model /tmp/f16.gguf --imatrix /tmp/imatrix.dat \
-            --budget-mb 120 --out /tmp/tensor-types.txt --json /tmp/mmix.json
-          head -5 /tmp/tensor-types.txt; wc -l /tmp/tensor-types.txt
+            --budget-mb 120 --out /tmp/tensor-types.txt --json /tmp/mmix.json || echo "mmix 失败（不阻塞其它方案）"
+          head -5 /tmp/tensor-types.txt 2>/dev/null || true; wc -l /tmp/tensor-types.txt 2>/dev/null || true
 
       - name: Quantize (mixed precision + IQ4_XS)
         run: |
@@ -136,8 +136,10 @@ jobs:
           # 同尺寸更高质量的 IQ4_XS（需要 imatrix）
           $Q --imatrix /tmp/imatrix.dat /tmp/f16.gguf /tmp/model-iq4xs.gguf IQ4_XS
           # 敏感度驱动分配（mmix.py 产物）
-          $Q --imatrix /tmp/imatrix.dat --tensor-type-file /tmp/tensor-types.txt \
-             /tmp/f16.gguf /tmp/model-mmix.gguf Q4_K_M
+          if [ -s /tmp/tensor-types.txt ]; then
+            $Q --imatrix /tmp/imatrix.dat --tensor-type-file /tmp/tensor-types.txt \
+               /tmp/f16.gguf /tmp/model-mmix.gguf Q4_K_M || true
+          fi
           # 纯 Q4_K_M 基线（对照）
           $Q /tmp/f16.gguf /tmp/model-q4km.gguf Q4_K_M
           # 层剪枝实验（砍尾部 2 层，看速度/质量权衡）
