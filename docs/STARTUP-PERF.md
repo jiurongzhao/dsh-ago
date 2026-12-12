@@ -211,3 +211,16 @@ CI 现在固定用「完整 runtime」给 jniLibs 提供 node/依赖库，再按
 
 结论：更新链路本身是通的，`/check` 失败是 P0-2 的清单地址仍是占位符
 （`REPLACE_ME`），不是链路问题。
+
+
+## 发布链可信化（P0-2 第一刀，2026-12-12）
+
+- `runtime/manifest.json` 换成真实清单（指向镜像的 slim 包 + sha256 + size），
+  同目录提交 `manifest.json.sig`；镜像上同样一份。
+- 签名：ECDSA P-256 / SHA-256，签名对象是**清单原始字节**（避免 canonical JSON 差异）。
+  发布侧用 `scripts/sign-runtime-manifest.sh`，私钥不入库。
+- App：`ManifestVerifier` 内置公钥（SPKI base64），`fetchManifest` 先验签再解析，失败即拒；
+  默认来源列表「镜像 → GitHub raw」，逐个尝试。
+- 真机结果：`POST /check` → 202 → `stage=检查完成`、`runtimeUpdateAvailable=true`、`error=null`；
+  内核清单未配置时降级为 `检查完成（内核清单未配置）`，不再整体失败。
+- 负向验证（JVM 同算法）：`genuine=true / tampered=false / no-sig=false / bad-sig=false`。

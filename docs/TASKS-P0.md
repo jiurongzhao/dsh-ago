@@ -79,6 +79,11 @@ App 侧控制面跑在 `127.0.0.1:18091`（`app/.../UpdateControlServer.kt`）�
 
 **优先级** P0　**预估** 2–3 天　**依赖** 卡 1（票据下发）可选
 
+**进度（2026-12-12）**：清单已从 `REPLACE_ME` 换成真实清单并发到镜像；
+ECDSA P-256 签名 + App 内置公钥验签（失败即拒）；默认来源「镜像 → GitHub raw」双回退；
+真机 `POST /check` → 202，随后 `stage=检查完成`、`runtimeUpdateAvailable=true`、`error=null`。
+负向验证（JVM 同算法）：篡改清单 / 缺签名 / 错签名 全部 false。剩余：provenance、SBOM、内核清单。
+
 ### 背景
 
 - 清单地址仍是 `gitee.com/REPLACE_ME`：`app/.../RuntimeUpdater.kt:107`、`runtime/manifest.json`、`kernel/manifest.json`
