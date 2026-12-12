@@ -133,7 +133,14 @@ object LlmEngine {
                     if (!p.isAlive) { process = null; continue }
                     val rss = rssMbOf(p)
                     if (rss > rssWarnMb) {
-                        Log.w(TAG, "RSS ${rss}MB 超过阈值 ${rssWarnMb}MB（${'$'}pid=${pidOf(p)}）")
+                        rssWarnStreak += 1
+                        Log.w(TAG, "RSS ${rss}MB 超过阈值 ${rssWarnMb}MB（连续 ${rssWarnStreak} 次，pid=${pidOf(p)}）")
+                        if (rssWarnStreak >= 2) {
+                            rssWarnStreak = 0
+                            degrade(app)
+                        }
+                    } else {
+                        rssWarnStreak = 0
                     }
                     if (idleUnloadMs > 0 && System.currentTimeMillis() - lastActivityAt > idleUnloadMs) {
                         Log.i(TAG, "空闲超时，卸载推理进程（#175）")
@@ -141,8 +148,8 @@ object LlmEngine {
                     }
                 } catch (_: InterruptedException) {
                     return@Thread
-                } catch (t: Throwable) {
-                    Log.w(TAG, "watchdog: ${'$'}{t.message}")
+                } catch (e: Throwable) {
+                    Log.w(TAG, "watchdog: ${e.message}")
                 }
             }
         }, "dshago-llm-watchdog")
