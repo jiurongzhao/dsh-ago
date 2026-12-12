@@ -108,7 +108,7 @@ PPL 流水线结果 → #49/#50/#51/#65/#66/#73/#75 已完成：
 
 | 实验 | 对象 | 借什么 | 验收 |
 |---|---|---|---|
-| 动态量化对照 | unsloth `UD-Q4_K_XL`（1134 MB） | 逐层 bit 分配的「参考答案」，对照我们 mmix | 同语料 PPL + 真机 tok/s |
+| 动态量化对照 | unsloth `UD-Q4_K_XL`（1134 MB） | 逐层 bit 分配的「参考答案」 | ✅ PPL 57.46 vs 我们 63.72；已换为 App 主模型 |
 | i-quant 复核 | bartowski `IQ4_NL`（1018 MB） | 确认 i-quant 在 ARM 是否普遍慢 | 速度对比，若慢则永久排除 |
 | embedding 精度 | `Q4_K_L`（1231 MB） | embedding 提精度的边际收益 | PPL 差 vs 体积差 |
 | 模板来源 | 模型 GGUF 的 `tokenizer.chat_template` | 替代手拼 Qwen 模板 | 与手拼逐字节一致 |

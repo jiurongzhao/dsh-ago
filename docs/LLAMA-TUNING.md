@@ -198,3 +198,18 @@ CI 用 held-out 语料（README + app/*.kt，未参与 imatrix 校准）跑 PPL�
 4. 最终部署包：`model-mixq8-q4km.gguf`（1138 MB，PPL 74.21）。
 
 App uid 实测（`/llm/bench`）：TTFT 201 ms（冷）/ 47 ms（前缀缓存命中），decode 41.7 tok/s。
+
+## Wave 3b：社区动态量化对照（unsloth UD-Q4_K_XL）
+
+同机同口径（8 chunks PPL，llama-bench t6/dio/ub512/prio2）：
+
+| 模型 | 体积 | PPL | prefill | decode |
+|---|---|---|---|---|
+| 我们：attn q8 + FFN Q4_K_M | 1138 MB | 63.72 | 191.9 | 44.0 |
+| **unsloth UD-Q4_K_XL（动态逐层）** | 1134 MB | **57.46** | 171.2 | 43.1 |
+
+结论：**社区动态量化显著更好**（PPL −9.8%，decode 仅 −2%，prefill −11%）。
+sha256 与 HF LFS 一致（88e62a805cf0e89c…）。已把 App 主模型换成 UD-Q4_K_XL，
+`/llm/bench` 真机：decode 41.6 tok/s、TTFT 204ms（冷）/待测（缓存）。
+
+后续：把 unsloth 的逐层分配策略学进 mmix（Wave 3b 收尾），争取用我们的管线复现同水平质量。
