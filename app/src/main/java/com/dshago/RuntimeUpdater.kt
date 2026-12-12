@@ -1225,12 +1225,24 @@ object RuntimeUpdater {
     }
 
     // ---------------------------------------------------------------- node 服务控制
-    /** 8080 是否响应 2xx/3xx。 */
+    /**
+     * 反代实际端口可能不是 8080（碰撞时系统分配），因此健康检查要读发现文件；
+     * ctx 通过 [bind] 注入，避免改动所有调用方签名。
+     */
+    private val appCtxRef = java.util.concurrent.atomic.AtomicReference<android.content.Context?>(null)
+
+    fun bind(ctx: android.content.Context) {
+        appCtxRef.set(ctx.applicationContext ?: ctx)
+    }
+
+    private fun healthUrl(): String = appCtxRef.get()?.let { ProxyPort.baseUrl(it) } ?: HEALTH_URL
+
+    /** 反代（可能非 8080）是否响应 2xx/3xx。 */
     fun isServiceUp(): Boolean = probe() in 200..399
 
     /** 探测 8080；失败返回 0。 */
     fun probe(): Int = try {
-        val conn = URL(HEALTH_URL).openConnection() as HttpURLConnection
+        val conn = URL(healthUrl()).openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 2_000
             conn.readTimeout = 2_000
