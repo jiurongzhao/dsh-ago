@@ -75,3 +75,26 @@ CI 用 `runtime_url` 输入把地址写进 `runtime-source.json`。
 
 > 注意：服务器上现在是临时的 `python3 -m http.server`（无 TLS、单线程）。
 > 长期应换 nginx 或对象存储 + CDN；`runtime_url` 已经是可配置项，换地址不用改代码。
+
+## 端口不再写死（2026-12-12 真机跑通）
+
+真机上 8080 与 7070 都被主实例（Cortex 里的 dsh）占着，App 原来直接 EADDRINUSE 起不来。
+现在两层端口都能交给系统分配：
+
+- 反代：`--proxy-port 0`，或 `DSHAGO_PORT_AUTO=1` 时 8080 占用自动改绑；
+- 上游 dsh：`--port 0`，dsh 会把实际端口打印在 `dsh web: http://127.0.0.1:<port>/?token=…`，
+  `start.js` 解析回填（握手 / HTTP 转发 / WS / metrics 全部跟随）。
+- 实际端口写入 `<DSH_STATE>/proxy-port.json`，App 的 `ProxyPort` 读它拼 URL 与健康检查。
+
+真机实测（同一台机器，主实例仍占着 7070/8080）：
+
+```
+[start] 端口 8080 被占用，改为系统分配端口重试
+反向代理已监听 http://127.0.0.1:43261
+[start] 上游 dsh 实际端口：36593
+[init] 新 runtime 健康检查通过（20000ms 内 43261 端口就绪）
+[init] 就绪，进入 WebView
+```
+
+APK 三处联动改动：`RootNodeLauncher` 传 `--port 0`、`ProxyPort` 发现端口、
+`RuntimeUpdater.bind(ctx)` 让更新健康检查也用发现端口。
