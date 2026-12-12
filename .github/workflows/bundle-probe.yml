@@ -1,0 +1,85 @@
+name: Bundle Probe
+
+# 实验：用 esbuild 把 DSH 打成单文件，并在 CI 里真跑一次，回答「bundle 方案到底行不行」。
+# 只产出诊断产物，不参与正式发版。
+#
+# 用法：workflow_dispatch，runtime_tag 指定要探测的 runtime 版本。
+
+on:
+  workflow_dispatch:
+    inputs:
+      runtime_tag:
+        description: 'runtime.tar.zst 的 release tag'
+        required: true
+        default: 'v0.3.44'
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Fetch runtime
+        run: |
+          set -euo pipefail
+          curl -sSL -o /tmp/runtime.tar.zst \
+            "https://github.com/jiurongzhao/dsh-ago/releases/download/${{ inputs.runtime_tag }}/runtime.tar.zst"
+          mkdir -p /tmp/rt && tar --zstd -xf /tmp/runtime.tar.zst -C /tmp/rt
+          ls /tmp/rt | head -5
+          du -sh /tmp/rt
+
+      - name: Install esbuild
+        run: npm install --no-audit --no-fund esbuild@0.28.2
+
+      - name: Bundle entry (single file)
+        run: |
+          set -euo pipefail
+          V=/tmp/rt/vendor-current/node_modules
+          ./node_modules/.bin/esbuild "$V/@deepseek-ai/dsh/lib/bin.js" \
+            --bundle --platform=node --format=esm --target=node22 \
+            --loader:.node=file --external:'*.node' \
+            --outfile=/tmp/bundle/bin.mjs --log-level=warning
+          printf '{"name":"@deepseek-ai/dsh","version":"0.0.0-probe","type":"module"}\n' > /tmp/bundle/package.json
+          ls -lh /tmp/bundle/bin.mjs
+
+      - name: Run bundle (expect failures — that is the point)
+        run: |
+          set +e
+          mkdir -p /tmp/home
+          timeout 60 node /tmp/bundle/bin.mjs web --port 0 --no-open --host 127.0.0.1 \
+            > /tmp/run1.log 2>&1
+          echo "exit=$?" | tee -a /tmp/run1.log
+          head -30 /tmp/run1.log
+
+      - name: Probe stub-package variant (profile bundles)
+        run: |
+          set +e
+          V=/tmp/rt/vendor-current/node_modules
+          for p in dsh-base dsh-web-app; do
+            ./node_modules/.bin/esbuild "$V/@deepseek-ai/$p/lib/index.js" \
+              --bundle --platform=node --format=esm --target=node22 \
+              --loader:.node=file --external:'*.node' \
+              --outfile="/tmp/bundle/$p.mjs" --log-level=warning || echo "bundle $p failed"
+          done
+          ls -lh /tmp/bundle
+          # 造桩包：把 @deepseek-ai/<p> 指向 bundle，原始包里的非 JS 资产仍从原目录读
+          cp -r /tmp/rt/vendor-current/node_modules/@deepseek-ai /tmp/bundle/node_modules-@deepseek-ai 2>/dev/null || true
+          md5sum /tmp/bundle/*.mjs 2>/dev/null | tee /tmp/run2.log
+
+      - name: Upload diagnostics
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-probe
+          path: |
+            /tmp/run1.log
+            /tmp/run2.log
+            /tmp/bundle/*.mjs
+          if-no-files-found: warn
+          retention-days: 7
