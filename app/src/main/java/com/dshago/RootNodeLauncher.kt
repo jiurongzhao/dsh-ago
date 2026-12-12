@@ -160,9 +160,28 @@ object RootNodeLauncher {
         }.getOrDefault(false)
     }
 
-    /** 轻量 TCP 探测 8080（连得上即视为服务在跑）。 */
+    /**
+     * 探测 8080 上是不是**我们自己的** dsh 反代。
+     *
+     * 原先只看 TCP 连得上就认为「start.js 已在运行」：本机 8080 被别的 App 占用时
+     * （真机上实测 Cortex 终端就占着），会让启动流程误判、直接跳过 node 启动，
+     * 再白等 20s 健康检查超时回滚。现在要求响应里带 DSH 的页面标记。
+     */
     private fun probe8080(): Boolean = runCatching {
-        Socket("127.0.0.1", PROXY_PORT).use { true }
+        val conn = java.net.URL("http://127.0.0.1:$PROXY_PORT/").openConnection() as java.net.HttpURLConnection
+        conn.connectTimeout = 400
+        conn.readTimeout = 900
+        conn.instanceFollowRedirects = false
+        val code = conn.responseCode
+        val body = if (code in 200..299) {
+            conn.inputStream.bufferedReader().use { r ->
+                val buf = CharArray(8192)
+                val n = r.read(buf)
+                if (n > 0) String(buf, 0, n) else ""
+            }
+        } else ""
+        runCatching { conn.disconnect() }
+        code in 200..399 && (body.contains("__DSH_BOOT__") || body.contains("/__dshago/"))
     }.getOrDefault(false)
 
     // ---------------------------------------------------------------- root 路径
