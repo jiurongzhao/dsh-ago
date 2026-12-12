@@ -130,14 +130,33 @@ object FirstRunInitializer {
      * 下载模式（对应 OBB/扩展包思路的侧载版）：assets 里只有 runtime-source.json，
      * 首启按清单把 runtime 下到 filesDir，sha256 校验通过后解压。
      */
+    /**
+     * 按清单里的地址顺序尝试下载；任一地址成功且 sha256 匹配即返回 true。
+     * 镜像可能下线，所以必须支持回退（常见顺序：自建镜像 → GitHub Release）。
+     */
     private fun downloadRuntime(
         ctx: Context,
         src: RuntimeSource.Source,
         dest: File,
         onProgress: (String, Int) -> Unit,
+    ): Boolean {
+        for ((index, origin) in src.origins.withIndex()) {
+            if (index > 0) log("换下一个下载源：${origin.url}")
+            val sha = origin.sha256.ifEmpty { src.sha256 }
+            if (downloadOne(origin.url, sha, dest, onProgress)) return true
+        }
+        log("所有下载源都失败（共 ${src.origins.size} 个）")
+        return false
+    }
+
+    private fun downloadOne(
+        url: String,
+        sha256: String,
+        dest: File,
+        onProgress: (String, Int) -> Unit,
     ): Boolean = runCatching {
         if (dest.exists()) dest.delete()
-        val conn = (URL(src.url).openConnection() as HttpURLConnection).apply {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 20_000
             readTimeout = 120_000
             instanceFollowRedirects = true
@@ -166,8 +185,8 @@ object FirstRunInitializer {
         }
         runCatching { conn.disconnect() }
         val got = md.digest().joinToString("") { "%02x".format(it) }
-        if (src.sha256.isNotEmpty() && !got.equals(src.sha256, ignoreCase = true)) {
-            log("runtime 下载校验失败：got=$got want=${src.sha256}")
+        if (sha256.isNotEmpty() && !got.equals(sha256, ignoreCase = true)) {
+            log("runtime 下载校验失败：got=$got want=$sha256")
             dest.delete()
             return@runCatching false
         }

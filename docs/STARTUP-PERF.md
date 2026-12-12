@@ -166,3 +166,23 @@ CI 现在固定用「完整 runtime」给 jniLibs 提供 node/依赖库，再按
 [init] 服务就绪
 [init] 就绪，进入 WebView
 ```
+
+## 关于「镜像不能长期维护」
+
+自建镜像（SWAS 上 `39.106.131.12:80`）只是**分发热点，不是服务依赖**，处理方式：
+
+1. **清单支持多来源 + 各自 sha256 回退**：
+   ```json
+   {"sources":[
+     {"url":"http://39.106.131.12/runtime-slim.tar.zst","sha256":"<slim>"},
+     {"url":"https://github.com/.../runtime.tar.zst","sha256":"<full>"}
+   ]}
+   ```
+   App 按顺序尝试，任一成功即用；镜像下线只会退化成 GitHub 直连（慢但可用）。
+2. **装卸脚本化**：`scripts/mirror-setup.sh` / `scripts/mirror-teardown.sh`，
+   一条命令装、一条命令拆（会恢复原 nginx 配置、删掉 /var/www/dshago）。
+3. **默认仍是 bundled**：CI 不传 `runtime_url` 时 APK 自带 runtime，完全不依赖任何服务器。
+   镜像只在「想压小安装包且网络好」的场景下用。
+
+长期更合适的宿主是对象存储 + CDN（OSS/CDN），成本按流量计、无需运维；
+`runtime_url` 是普通输入，换宿主不用改代码。

@@ -103,7 +103,15 @@ jobs:
               curl -sSL -o "$RUNNER_TEMP/runtime-dl.tar.zst" "$URL"
             fi
             SHA="$(sha256sum "$RUNNER_TEMP/runtime-dl.tar.zst" | cut -d' ' -f1)"
-            printf '{"url":"%s","sha256":"%s"}\n' "$URL" "$SHA" > app/src/main/assets/runtime-source.json
+            FULL_SHA="$(sha256sum "$RUNNER_TEMP/runtime-full.tar.zst" | cut -d' ' -f1)"
+            # 镜像随时可能下线：清单里给出回退来源，各自带自己的 sha256
+            # （镜像是 slim 包，GitHub 是完整包，两者内容不同、校验值不同）
+            if [ "$URL" = "$FULL_URL" ]; then
+              printf '{"sources":[{"url":"%s","sha256":"%s"}]}\n' "$URL" "$SHA" > app/src/main/assets/runtime-source.json
+            else
+              printf '{"sources":[{"url":"%s","sha256":"%s"},{"url":"%s","sha256":"%s"}]}\n' \
+                "$URL" "$SHA" "$FULL_URL" "$FULL_SHA" > app/src/main/assets/runtime-source.json
+            fi
             cat app/src/main/assets/runtime-source.json
             ls -lh "$RUNNER_TEMP/runtime-dl.tar.zst"
           else
