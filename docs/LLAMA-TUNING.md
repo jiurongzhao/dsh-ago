@@ -151,3 +151,29 @@ eval time = 1280.96 ms / 60 tokens (46.06 tokens per second)
 3. 加载模式用 `-lm dio`（root 下实测略优，App uid 下同样可用）。
 
 结论：**App uid 的代价主要在 prefill（−23%），decode 基本不掉（−4%）**。
+
+## App uid 下的降级与 A/B（#173/#179）
+
+真机日志（watchdog 60s 一轮，RSS 阈值临时调到 500MB 触发）：
+
+```
+RSS 1347MB 超过阈值 500MB（连续 1 次，pid=55682）
+RSS 1347MB 超过阈值 500MB（连续 2 次，pid=55682）
+降级：切换到备用模型 model-small.gguf
+llama-server 就绪：127.0.0.1:37621 (pid=56671)
+降级完成：model-small.gguf port=37621
+```
+
+- 连续 2 次超限才动作，避免瞬时抖动误切；
+- 备用模型存在则切过去，不存在则卸载并标记 `degraded`（上层回退云端）；
+- `POST /llm/start?model=model-small.gguf` 可手动指定模型做 A/B（文件名白名单，防穿越）。
+
+A/B 实测（同机、同参数）：
+
+| 模型 | decode | prefill | RSS |
+|---|---|---|---|
+| DeepSeek-R1-Distill-1.5B Q4 | 42.7 tok/s | 145.9 tok/s | 1347 MB |
+| Qwen2.5-0.5B-Instruct Q4 | **86.8 tok/s** | 185.2 tok/s | 622 MB |
+
+0.5B 是 1.5B 的 **2 倍速度 + 一半内存**——这正是降级策略成立的依据：
+高负载/低电量/长会话时切小模型，质量换延迟。

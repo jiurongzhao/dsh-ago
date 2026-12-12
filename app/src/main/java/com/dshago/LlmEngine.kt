@@ -260,6 +260,8 @@ object LlmEngine {
                 return json("ok" to false, "error" to "健康检查超时（见 llm/server.log）")
             }
             val pid = pidOf(proc)
+            degraded = false
+            clearDegraded()
             this.pid = pid
             startedAt = System.currentTimeMillis()
             lastActivityAt = startedAt
