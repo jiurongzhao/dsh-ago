@@ -186,3 +186,11 @@ CI 现在固定用「完整 runtime」给 jniLibs 提供 node/依赖库，再按
 
 长期更合适的宿主是对象存储 + CDN（OSS/CDN），成本按流量计、无需运维；
 `runtime_url` 是普通输入，换宿主不用改代码。
+
+
+## nginx 镜像 + 多来源回退 真机验证（2026-12-12 21:14）
+
+- 服务器：`dnf install nginx`，配置 `/var/www/dshago` 静态托管（80 端口，已备份原配置）
+- 手机侧实测：~3 MB/s，与之前的 `python -m http.server` 持平（瓶颈在带宽）
+- 清单已带双来源（镜像 slim + GitHub 完整，各带自己的 sha256）
+- 首启：下载 152 MB / 52 s → 解压 1.3 s → 健康检查通过 → WebView（系统分配端口 46573）

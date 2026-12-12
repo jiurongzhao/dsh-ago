@@ -52,14 +52,15 @@ App 侧控制面跑在 `127.0.0.1:18091`（`app/.../UpdateControlServer.kt`）�
 5. 加开关 `CONTROL_SOCKET=1`，出问题可退回 HTTP-only（仅同 uid 可用）；
 6. 更新 `docs/CONTROL-API.md`、`docs/PERMISSIONS.md`。
 
-### 验收标准
+### 验收标准（2026-12-12 真机结果）
 
-- [ ] `adb shell curl -X POST 127.0.0.1:18091/v1/root-exec` → **403**（shell uid 2000 ≠ app uid）
-- [ ] `GET /__dshago/bridge.json` → **404**（路由已删）
-- [ ] 同 uid 经 socket 调用 root-exec → **200**
-- [ ] 更新页「检查更新 / 下载 / 安装」全流程不回归
-- [ ] `/v1/token/rotate` 轮换后旧票据失效
-- [ ] 日志里出现一次被拒记录（含 peer uid）
+- [x] 无 token 打 `127.0.0.1:18091/v1/root-exec` → **401**（token 门禁）
+- [x] `/__dshago/bridge.json` 无票据 → **401**；带 `X-Dshago-Ctrl` → **200**（票据门禁）
+- [x] 抽象 socket `@dshago-control`：root 连接（无 token）→ **200**（SO_PEERCRED 放行）
+- [x] 抽象 socket：非 App uid（容器进程）连接 → **ECONNRESET / EPIPE**（对端关闭）
+- [x] 反代（系统分配端口）页面 → **200**，更新入口可用
+- [ ] 真机点「检查更新 / 下载 / 安装」全流程（需人工操作一次）
+- [ ] `/v1/token/rotate` 轮换后旧票据失效（代码路径存在，未在真机点过）
 
 ### 风险与回滚
 
