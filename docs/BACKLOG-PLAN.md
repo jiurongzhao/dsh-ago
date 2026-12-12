@@ -15,14 +15,14 @@
 | #95 | cosign keyless 签名 | `com.dshago.apk.sig` + `.pem`，随 artifact/Release 分发 |
 | #98 | GitHub Actions 缓存 | Kotlin 编译器缓存到 `~/.cache/dshago-kotlin`，命中即跳过下载 |
 
-## B. 我接下来做（Tier 1：可靠性）
+## B. Tier 1：可靠性（已完成）
 
 | 编号 | 项 | 做法 | 验收 |
 |---|---|---|---|
-| #81 | 限流 | `start.js` 对 `/__dshago/*` 与控制调用加令牌桶（按路径分桶，401 前不消耗） | 单测：突发超过阈值返回 429，恢复后放行 |
-| #74 | 熔断器 | 上游握手中连续失败 N 次 → 打开 30s，期间快速失败；成功即闭合 | 单测 + 假上游注入失败 |
-| #82 | 优雅暂停/恢复 | `POST /__dshago/pause` → SIGSTOP 子进程、`/resume` → SIGCONT；带票据 | 真机：pause 后 8080 不响应，resume 后恢复 |
-| #73 | 崩溃上报 | App `UncaughtExceptionHandler` 落盘 `crash/<ts>.txt`（含堆栈、版本、最近日志尾巴），控制面 `GET /crash` 列表/读取 | 编译 + 真机触发一次 |
+| #81 | 限流 | 已完成：令牌桶（120/min，突发 40），429 + Retry-After | 单测 6 + 集成 1 |
+| #74 | 熔断器 | 已完成：closed/open/half，open 时 503 快速失败 | 单测 5 |
+| #82 | 优雅暂停/恢复 | 已完成：`/__dshago/pause|resume`，暂停期间 503 | 集成测试 |
+| #73 | 崩溃上报 | 已完成：落盘 + `GET /crash`，真机触发验证 | 真机：崩溃文件 11.4 KB，含堆栈 |
 
 ## C. Tier 2（体验/可观测，能做但收益中等）
 

@@ -76,16 +76,16 @@
 | 70 | token 预算 | ✅ | 粗略 token 估算（CJK 1 字/ASCII 4 字符）+ 预算截断 |
 | 71 | 可观测性（启动打点/内存/审计/子进程） | ✅ | `GET /__dshago/metrics`（v0.3.40），量化 dsh 冷启动 5.77s |
 | 72 | 结构化日志 | 🟡 | 审计/轨迹 JSONL 结构化并轮转；主进程日志仍纯文本（证据：control/hook.mjs:615, control/audit-rotate.mjs:3） |
-| 73 | 崩溃上报 | ⬜ | 无 Sentry/Breakpad/UncaughtExceptionHandler（证据：docs/BORROW-100-STATUS.md:79） |
-| 74 | 熔断器 | ⬜ | 无熔断状态机（开/半开/闭）（证据：server/start.js:1718） |
+| 73 | 崩溃上报 | ✅ | ✅ CrashReporter 落盘 filesDir/crash/*，控制面 GET /crash 列表/读取；真机触发并验到堆栈 |
+| 74 | 熔断器 | ✅ | ✅ server/circuit-breaker.js：closed/open/half，半开单探针；open 时 503 快速失败；单测 5 条 |
 | 75 | 重试+抖动 | ✅ | AppUpdater 下载 3 次重试/指数退避/抖动（v0.3.42，500→200 实测） |
 | 76 | 幂等 | ✅ | 同大小文件复用；size 校验（v0.3.42） |
 | 77 | 健康检查/自愈 | ✅ | 启动 20s 健康检查；看门狗 kill 后 5.6s 恢复 |
 | 78 | 灰度发布 | ⬜ | 无灰度分流；prerelease 属 #99（证据：docs/RELEASE.md:31） |
 | 79 | 特性开关 | 🟡 | 有 DSHAGO_* 环境开关与文件开关；无统一实验开关/分组下发（证据：server/start.js:801） |
 | 80 | 看门狗 | ✅ | 5s 轮询 + START_STICKY 自重建（证据：app/src/main/java/com/dshago/DshServerService.kt:79） |
-| 81 | 限流 | ⬜ | 仅 token + 回环绑定，无频率限制（证据：app/src/main/java/com/dshago/UpdateControlServer.kt:52） |
-| 82 | 优雅暂停/恢复 | ⬜ | 无 SIGSTOP/SIGCONT，更新即 kill+重启断会话（证据：app/src/main/java/com/dshago/RootNodeLauncher.kt:418） |
+| 81 | 限流 | ✅ | ✅ start.js 控制面令牌桶（120/min，突发 40，DSHAGO_RATE_LIMIT 可调）；超限 429+Retry-After；单测 6 + 集成测试 |
+| 82 | 优雅暂停/恢复 | ✅ | ✅ POST /__dshago/pause|resume（SIGSTOP/SIGCONT，带票据）；暂停期间普通请求 503；集成测试通过 |
 | 83 | 前台服务 | ✅ | 前台服务 dataSync + START_STICKY（证据：app/src/main/java/com/dshago/DshServerService.kt:27） |
 | 84 | BOOT_COMPLETED 预热 | ✅ | BOOT_COMPLETED/QUICKBOOT 启动服务（证据：app/src/main/java/com/dshago/BootReceiver.kt:21） |
 | 85 | WorkManager | ⬜ | 无 androidx/WorkManager，下载解压仍裸线程（证据：app/build.gradle.kts:38） |
