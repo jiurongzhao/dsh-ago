@@ -3,9 +3,7 @@ package com.dshago
 import android.content.Context
 import android.net.LocalServerSocket
 import android.net.LocalSocket
-import android.net.LocalSocketAddress
 import android.os.Process
-import android.system.Os
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
@@ -64,10 +62,14 @@ object UpdateControlServer {
     private const val TOKEN_HEADER = "X-DSHAGO-TOKEN"
 
     /**
-     * 本机 Unix socket 文件名（P0-1）。放在 App 私有 filesDir 下：其它 App 连目录都进不去；
-     * 再加一层 `SO_PEERCRED` 校验，防同 uid 之外的进程（含 root 之外的调试进程）误连。
+     * 本机 Unix socket 名（P0-1），**抽象命名空间**。
+     *
+     * Android 没有公开的「文件系统命名空间」服务端 API（`LocalServerSocket(String)` 只走抽象
+     * 命名空间，也没有 `LocalServerSocket(LocalSocketAddress)` 构造器），所以这里用抽象名，
+     * 由 `SO_PEERCRED` 做真正的门禁：非本 App uid、非 root 的连接一律拒绝。
+     * 抽象 socket 没有路径权限，反代侧连接时需要 `\0` 前缀（bridge 的 unix 字段里带上）。
      */
-    private const val UNIX_SOCKET_NAME = "control.sock"
+    private const val UNIX_SOCKET_NAME = "dshago-control"
 
     /** 请求行/头/体的上限：控制服务的请求都很小，超限直接拒绝（防内存被撑爆）。 */
     private const val MAX_LINE_BYTES = 8 * 1024
@@ -210,25 +212,13 @@ object UpdateControlServer {
     }
 
     /**
-     * 绑定本机 Unix socket（P0-1）。
+     * 绑定本机 Unix socket（P0-1，抽象命名空间）。
      *
      * 为什么要有它：TCP 18091 上的 token 必须交给页面，而页面与同机任意进程同处一个信任域，
      * HTTP 层没有身份可用。Unix socket 能拿到对端 uid，才谈得上「只有页面能调」。
-     *
-     * 路径选 filesDir（0700），其它 App 连目录都进不去；再加 SO_PEERCRED 做第二道。
      */
-    private fun bindUnix(ctx: Context): LocalServerSocket? = try {
-        val file = File(ctx.filesDir, UNIX_SOCKET_NAME)
-        // 上次进程被强杀时 socket 文件会残留，先清掉再绑，避免 EADDRINUSE。
-        runCatching { if (file.exists()) file.delete() }
-        // 注意：LocalServerSocket(String) 默认落在「抽象命名空间」（ss 里显示为
-        // @/data/.../control.sock），既没有文件权限、Node 也无法按路径连接。
-        // 必须显式声明 FILESYSTEM 命名空间，才会真的在 filesDir 下建 socket 文件。
-        val address = LocalSocketAddress(file.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM)
-        val server = LocalServerSocket(address)
-        // filesDir 已只有本 App 可进，这里再把 socket 收到 0600（0x180），缩小可达面。
-        runCatching { Os.chmod(file.absolutePath, 0x180) }
-        server
+    private fun bindUnix(@Suppress("UNUSED_PARAMETER") ctx: Context): LocalServerSocket? = try {
+        LocalServerSocket(UNIX_SOCKET_NAME)
     } catch (t: Throwable) {
         log("Unix 控制 socket 启动失败：${t.javaClass.simpleName}: ${t.message}")
         null
@@ -298,8 +288,9 @@ object UpdateControlServer {
     private fun writeBridge(ctx: Context) {
         if (port <= 0 || token.isEmpty()) return
         val doc = JSONObject().put("port", port).put("token", token)
-        // 带上 Unix socket 路径：反代可改走 socket（不进 TCP、不依赖 token），页面无需知道 token。
-        runCatching { doc.put("unix", File(ctx.filesDir, UNIX_SOCKET_NAME).absolutePath) }
+        // 带上 Unix socket 名（抽象命名空间，带 \0 前缀供 Node/uv 识别）：
+        // 反代可改走 socket——不进 TCP、不依赖 token，页面无需知道 token。
+        runCatching { doc.put("unix", "\u0000" + UNIX_SOCKET_NAME) }
         val text = doc.toString()
         val primary = File(ctx.filesDir, RuntimeUpdater.ACTIVE_DIR + File.separator + BRIDGE_FILE)
         if (writeTextQuiet(primary, text)) {

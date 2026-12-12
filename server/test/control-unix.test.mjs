@@ -15,7 +15,8 @@ const DSH_PORT = Number(process.env.UDS_DSH_PORT ?? 17074);
 const TICKET = 'e'.repeat(32);
 
 const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dshago-uds-'));
-const sockPath = path.join(stateDir, 'control.sock');
+// 与 App 侧一致：抽象命名空间（\0 前缀），Node/uv 用同一约定连接
+const sockPath = `\0dshago-uds-${process.pid}`;
 const seen = { paths: [], tokens: [] };
 
 // 假控制服务：只回一行 JSON，按请求头判断是否被塞了 token

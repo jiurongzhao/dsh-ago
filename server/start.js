@@ -2024,7 +2024,11 @@ function readBridgeFile() {
   const tokenOk = typeof token === 'string' && /^[0-9a-f]{16,128}$/i.test(token);
   if (!portOk || !tokenOk) return null;
   const rawUnix = typeof doc.unix === 'string' ? doc.unix : '';
-  const unixOk = rawUnix.startsWith('/') && rawUnix.length <= 256 && !rawUnix.includes('\0');
+  // 两种形态：'/path'（文件系统命名空间）或 '\0name'（Linux 抽象命名空间，App 用这种）。
+  const abstract = rawUnix.startsWith('\0');
+  const unixOk = (abstract || rawUnix.startsWith('/'))
+    && rawUnix.length <= 256
+    && (abstract ? rawUnix.indexOf('\0', 1) === -1 : !rawUnix.includes('\0'));
   return unixOk ? { port, token, unix: rawUnix } : { port, token };
 }
 
