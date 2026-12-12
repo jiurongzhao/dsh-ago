@@ -171,12 +171,22 @@ static int daemon_main(const char *rootfs, const char *sock, int uid){
     struct sockaddr_un a={0}; a.sun_family=AF_UNIX; strncpy(a.sun_path,sock,sizeof(a.sun_path)-1);
     unlink(sock);
     if(bind(s,(struct sockaddr*)&a,sizeof a)<0){perror("bind");return 1;}
-    chmod(sock,0666); listen(s,64);
+    /* 只允许属主（App uid）连接：原先 0666 让同机任意 App 连上即拿到 root shell。
+       socket 由 root 创建，必须先 chown 给 App uid，否则 0600 会把 App 自己也挡在外面。 */
+    if(chown(sock,(uid_t)uid,(gid_t)-1)<0){ perror("chown sock"); }
+    chmod(sock,0600); listen(s,64);
     /* 自守护：脱离调用者会话，避免被 Magisk su / 服务脚本清理 */
     if(fork()>0) _exit(0);
     setsid();
     for(;;){
         int c=accept(s,NULL,NULL); if(c<0) continue;
+        {
+            struct ucred cred; socklen_t cl=sizeof cred;
+            if(getsockopt(c,SOL_SOCKET,SO_PEERCRED,&cred,&cl)<0 ||
+               !(cred.uid==0 || (int)cred.uid==(int)uid)){
+                close(c); continue;
+            }
+        }
         uint32_t len=0;
         if(rd(c,&len,4)<0 || len>65535){ close(c); continue; }
         char *cmd=malloc(len+1);

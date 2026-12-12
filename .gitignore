@@ -1,4 +1,5 @@
-node_modules/
+# 依赖目录一律不入库（含 node_modules.bak24 这类备份副本；历史上因只写了 node_modules/ 而漏进来 64MB）
+node_modules*/
 .gradle/
 .toolchain-dl/
 logs/

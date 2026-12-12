@@ -158,10 +158,10 @@ build-tools/34.0.0/d8 --release --lib android.jar --output dex/ \
 ```
 
 ```bash
-# keytool
+# keytool（口令不要写进仓库；下面的 $KS_PASS 由你自己 export）
 keytool -genkeypair -v -keystore /home/sfghhb/dshago.keystore -alias dshago \
   -keyalg RSA -keysize 2048 -validity 10000 \
-  -storepass dshago123 -keypass dshago123 \
+  -storepass "$KS_PASS" -keypass "$KS_PASS" \
   -dname "CN=DSH AGO, OU=Dev, O=DSH, L=Cloud, ST=Cloud, C=CN"
 ```
 ```
@@ -172,7 +172,7 @@ Generating 2,048 bit RSA key pair and self-signed certificate (SHA256withRSA) wi
 ```bash
 # apksigner
 build-tools/34.0.0/apksigner sign --ks /home/sfghhb/dshago.keystore \
-  --ks-key-alias dshago --ks-pass pass:dshago123 --key-pass pass:dshago123 \
+  --ks-key-alias dshago --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" \
   --out com.dshago.apk unsigned.apk
 build-tools/34.0.0/apksigner verify --verbose com.dshago.apk
 ```
@@ -181,6 +181,10 @@ Verifies
 Verified using v3 scheme (APK Signature Scheme v3): true
 Number of signers: 1
 ```
+
+> ⚠️ 旧版本本节曾把签名口令明文写在文档里（该口令已随公开仓库泄露）。**若你用过这枚 keystore，
+> 请重新生成并换掉**：`keytool -genkeypair ... -storepass "$KS_PASS"`，口令只经环境变量传入，
+> 不要提交、不要写进任何脚本或文档。
 
 最终产物：
 

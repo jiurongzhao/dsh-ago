@@ -1648,25 +1648,41 @@ function whenTokenReady() {
   });
 }
 function scanToken(text) {
-  const m = /[?&]token=([A-Za-z0-9_\-]+)/.exec(text);
-  if (m && m[1] && upstreamToken === null) {
-    upstreamToken = m[1];
+  // 取文本里「最后一个」token：stdout 是流式的，缓冲窗口里可能同时残留旧 token，
+  // 只取第一个会在 token 轮换后把旧值又写回去。
+  const re = /[?&]token=([A-Za-z0-9_\-]+)/g;
+  let m, token = null;
+  while ((m = re.exec(text)) !== null) token = m[1];
+  if (!token) return;
+  if (upstreamToken === null) {
+    upstreamToken = token;
     for (const waiter of tokenWaiters) waiter(upstreamToken);
     tokenWaiters = [];
     BOOT_MARKS.upstreamReadyAt = Date.now();
     console.log('[start] 已捕获 dsh 鉴权 token');
-  } else if (m && m[1] && upstreamToken !== m[1]) {
+  } else if (upstreamToken !== token) {
     // dsh 重启后 token 轮换：旧会话 cookie 已失效。清掉缓存的 cookie 并允许立即重握手，
     // 否则反代会一直拿旧 cookie 请求，dsh 返回 200 登录页而不是 401，浏览器就停在登录界面。
-    upstreamToken = m[1];
+    upstreamToken = token;
     sessionCookie = null;
     sessionRetryAt = 0;
     console.log('[start] dsh token 轮换，重置反代会话 cookie（将重新握手）');
     ensureSessionCookie(true).catch(() => {});
   }
 }
-dshChild.stdout.on('data', (chunk) => { const text = chunk.toString(); scanToken(text); process.stdout.write(text); });
-dshChild.stderr.on('data', (chunk) => { const text = chunk.toString(); scanToken(text); process.stderr.write(text); });
+
+// token 可能被 stdout 分片切开（单 chunk 扫描会永远抓不到），因此保留跨 chunk 缓冲。
+// 缓冲在空白处截断，保证窗口里不会出现半截 token。
+let tokenScanBuf = '';
+function scanChunk(text) {
+  const buf = tokenScanBuf + text;
+  scanToken(buf);
+  const keep = buf.slice(-1024);
+  const cut = keep.search(/\s/);
+  tokenScanBuf = cut >= 0 ? keep.slice(cut) : keep;
+}
+dshChild.stdout.on('data', (chunk) => { const text = chunk.toString(); scanChunk(text); process.stdout.write(text); });
+dshChild.stderr.on('data', (chunk) => { const text = chunk.toString(); scanChunk(text); process.stderr.write(text); });
 
 dshChild.on('error', (error) => {
   console.error('DSH 子进程启动失败：', error.message);

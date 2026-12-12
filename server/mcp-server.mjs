@@ -339,9 +339,18 @@ const CACHEABLE = new Set(['dshago_capabilities', 'dshago_metrics', 'repo_map', 
 const queryCache = new Map()
 
 function cacheKey(name, args) {
-  const norm = JSON.stringify(args ?? {}, Object.keys(args ?? {}).sort())
+  const norm = stableStringify(args ?? {})
     .toLowerCase().replace(/\s+/g, ' ').trim()
   return `${name}|${norm}`
+}
+
+// 递归稳定序列化：JSON.stringify 的 replacer 数组只在顶层生效，嵌套对象会被裁成 {}，
+// 导致不同入参命中同一个缓存键（60s 内返回错结果）。这里按 key 排序递归展开。
+function stableStringify(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null'
+  if (Array.isArray(value)) return `[${value.map((v) => stableStringify(v)).join(',')}]`
+  const keys = Object.keys(value).sort()
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(value[k])}`).join(',')}}`
 }
 function cacheGet(key) {
   const hit = queryCache.get(key)

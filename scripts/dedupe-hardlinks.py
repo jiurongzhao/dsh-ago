@@ -40,10 +40,20 @@ def main():
             keep = ps[0]
             for dup in ps[1:]:
                 if not dry:
+                    # 先建硬链接再原子替换：原先「unlink 后 link」在 link 失败时（跨挂载点、
+                    # 权限、配额）会直接丢文件且无回滚。
+                    tmp = f"{dup}.dedupe-{os.getpid()}"
                     try:
-                        os.unlink(dup)
-                        os.link(keep, dup)
+                        if os.path.lexists(tmp):
+                            os.unlink(tmp)
+                        os.link(keep, tmp)
+                        os.replace(tmp, dup)
                     except OSError:
+                        try:
+                            if os.path.lexists(tmp):
+                                os.unlink(tmp)
+                        except OSError:
+                            pass
                         continue
                 links += 1
                 files += 1

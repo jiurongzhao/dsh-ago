@@ -43,8 +43,15 @@ RES_DIR="$APP_DIR/src/main/res"
 ANDROID_JAR="$SDK/platforms/android-34/android.jar"
 BT="$SDK/build-tools/34.0.0"
 KEYSTORE="${KEYSTORE:-/home/sfghhb/dshago.keystore}"
-KS_PASS="dshago123"
+# 口令不入库：由环境变量传入（旧版本这里硬编码了 dshago123，已随公开仓库泄露，请轮换 keystore）
+KS_PASS="${KS_PASS:-}"
 KS_ALIAS="dshago"
+
+if [ -z "$KS_PASS" ]; then
+  echo "错误：KS_PASS 未设置。签名口令不再写入仓库，请先 export KS_PASS=... 再运行。" >&2
+  echo "（若沿用旧 keystore，口令已泄露，务必重新生成：keytool -genkeypair ...）" >&2
+  exit 2
+fi
 
 echo "==> 清理并创建构建目录: $BUILD_DIR"
 rm -rf "$BUILD_DIR"

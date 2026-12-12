@@ -571,8 +571,10 @@ object KernelUpdater {
         for (i in 0 until n) {
             val x = pa.getOrNull(i)
             val y = pb.getOrNull(i)
-            if (x == null) return -1
-            if (y == null) return 1
+            // 预发布段必须比同版本正式版小：1.2.3-alpha < 1.2.3。
+            // 原先 x==null 一律判 -1，会把 1.2.3-alpha 当成比 1.2.3 新。
+            if (x == null) return if (hasPrerelease(pb, i)) 1 else -1
+            if (y == null) return if (hasPrerelease(pa, i)) -1 else 1
             val nx = x.all { it.isDigit() }
             val ny = y.all { it.isDigit() }
             val r = if (nx && ny) {
@@ -587,4 +589,8 @@ object KernelUpdater {
 
     private fun splitVersion(v: String?): List<String> =
         (v ?: "").split(Regex("[^0-9A-Za-z]+")).filter { it.isNotBlank() }
+
+    /** from 之后是否还有非纯数字段（即预发布标记，如 alpha/beta/rc）。 */
+    private fun hasPrerelease(parts: List<String>, from: Int): Boolean =
+        parts.drop(from).any { p -> p.any { !it.isDigit() } }
 }

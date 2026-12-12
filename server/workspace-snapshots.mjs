@@ -8,13 +8,30 @@
  */
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, lstatSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { join, relative, resolve } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 import { dirname } from 'node:path'
 
 const DEFAULT_HOME = process.env.DSH_HOME || join(dirname(new URL(import.meta.url).pathname), '..', '..', 'dsh-home')
 
 function sha256(file) {
   return createHash('sha256').update(readFileSync(file)).digest('hex').slice(0, 16)
+}
+
+/**
+ * 解析快照目录并做路径校验。
+ * 快照 id 来自 MCP 工具参数（snapshot_diff / snapshot_restore），必须当作不可信输入：
+ * - 只允许 [A-Za-z0-9_-]（create 生成的 id 就是这个字符集）；
+ * - 解析后必须仍在本店 snapshots/ 下，挡住 ../ 与绝对路径。
+ */
+function snapshotDir(store, id) {
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(id)) {
+    throw new Error(`非法快照 id：${String(id)}`)
+  }
+  const dir = join(store.dir, id)
+  if (dir !== resolve(store.dir, id) || !dir.startsWith(store.dir + sep)) {
+    throw new Error(`非法快照 id：${String(id)}`)
+  }
+  return dir
 }
 
 function walk(root) {
@@ -74,7 +91,7 @@ export class WorkspaceSnapshots {
   }
 
   diff(id, target) {
-    const m = JSON.parse(readFileSync(join(this.dir, id, 'manifest.json'), 'utf8'))
+    const m = JSON.parse(readFileSync(join(snapshotDir(this, id), 'manifest.json'), 'utf8'))
     const before = new Map(m.files.map((f) => [f.rel, f]))
     const after = new Map(walk(resolve(target)).filter((f) => f.rel).map((f) => [f.rel, f]))
     const added = [...after.keys()].filter((k) => !before.has(k))
@@ -84,9 +101,10 @@ export class WorkspaceSnapshots {
   }
 
   restore(id, target, { overwrite = true } = {}) {
-    const src = join(this.dir, id, 'files')
+    const src = join(snapshotDir(this, id), 'files')
     if (!existsSync(src)) throw new Error(`快照不存在：${id}`)
     const dst = resolve(target)
+    if (dst === '/' || dst.length < 2) throw new Error('拒绝恢复到根目录')
     mkdirSync(dst, { recursive: true })
     cpSync(src, dst, { recursive: true, force: overwrite, errorOnExist: false })
     return { ok: true, id, restoredTo: dst }

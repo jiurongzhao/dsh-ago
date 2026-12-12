@@ -16,7 +16,11 @@ export const clamp01 = (v) => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) 
 export const estimateTokens = (s) => Math.ceil(String(s ?? '').length / 4);
 
 export function makeResult(status = 'partial', opts = {}) {
-  const cost = opts.cost ?? {};
+  // ok/fail/partial 把 tokens/ms 放在顶层传入（历史契约），这里同时兼容顶层与 cost 对象，
+  // 否则所有算子返回的 cost 会恒为 {tokens:0,ms:0}，FeedbackBus 的成本计量整体空转。
+  const cost = opts.cost ?? (opts.tokens !== undefined || opts.ms !== undefined
+    ? { tokens: opts.tokens, ms: opts.ms }
+    : {});
   return {
     status,
     score: opts.score === undefined || opts.score === null ? null : clamp01(opts.score),
@@ -31,6 +35,7 @@ export function ok(artifacts = {}, opts = {}) {
   return makeResult('ok', {
     score: opts.score ?? 1,
     confidence: opts.confidence ?? 1,
+    cost: opts.cost,
     tokens: opts.tokens ?? 0,
     ms: opts.ms ?? 0,
     artifacts,
@@ -42,6 +47,7 @@ export function fail(error, opts = {}) {
   return makeResult('fail', {
     score: opts.score ?? 0,
     confidence: opts.confidence ?? (error ? 1 : 0.5),
+    cost: opts.cost,
     tokens: opts.tokens ?? 0,
     ms: opts.ms ?? 0,
     artifacts: opts.artifacts ?? {},
@@ -53,6 +59,7 @@ export function partial(artifacts = {}, opts = {}) {
   return makeResult('partial', {
     score: opts.score ?? 0.5,
     confidence: opts.confidence ?? 0.5,
+    cost: opts.cost,
     tokens: opts.tokens ?? 0,
     ms: opts.ms ?? 0,
     artifacts,

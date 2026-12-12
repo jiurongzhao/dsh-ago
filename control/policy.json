@@ -105,7 +105,7 @@
           "module": "@deepseek-ai/dsh-tools",
           "export": "executeToolBatch",
           "action": "deny",
-          "pattern": "\\b(?:mkfs|insmod|reboot|shutdown)\\b|dd\\s+if=|\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\\s+\\/(?:\\s|[\"']|\\\\|$)|>>?\\s*[\"']?\\/(?:system|data\\/data)\\/|\\btee\\s+(?:-[a-zA-Z]+\\s+)*[\"']?\\/(?:system|data\\/data)\\/|\\b(?:touch|mkdir)\\s+(?:-[a-zA-Z]+\\s+)*[\"']?\\/(?:system|data\\/data)\\/|\\brm\\s+-[a-zA-Z]*[rf][a-zA-Z]*\\s+[\"']?\\/(?:system|data\\/data)\\/|\\b(?:chmod|chown|chgrp|chattr)\\b[^\"\\n]*[\"']?\\/(?:system|data\\/data)\\/|\\bmount\\s+-o\\s*remount"
+          "pattern": "\\b(?:mkfs|insmod|reboot|shutdown)\\b|dd\\s+if=|\\brm\\s+(?:-[a-zA-Z]+\\s+)+\\/(?:\\s|[\"']|\\\\|$)|>>?\\s*[\"']?\\/(?:system|data\\/data)\\/|\\btee\\s+(?:-[a-zA-Z]+\\s+)*[\"']?\\/(?:system|data\\/data)\\/|\\b(?:touch|mkdir)\\s+(?:-[a-zA-Z]+\\s+)*[\"']?\\/(?:system|data\\/data)\\/|\\brm\\s+(?:-[a-zA-Z]+\\s+)+[\"']?\\/(?:system|data\\/data)\\/|\\b(?:chmod|chown|chgrp|chattr)\\b[^\"\\n]*[\"']?\\/(?:system|data\\/data)\\/|\\bmount\\s+-o\\s*remount"
         },
         {
           "module": "@deepseek-ai/dsh-session-store",
@@ -183,7 +183,7 @@
           "module": "@deepseek-ai/dsh-tools",
           "export": "executeToolBatch",
           "action": "deny",
-          "pattern": "\\b(?:mkfs|insmod|reboot|shutdown)\\b|dd\\s+if=|\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\\s+\\/(?:\\s|[\"']|\\\\|$)|>>?\\s*[\"']?\\/(?:system|data\\/data)\\/|\\btee\\s+(?:-[a-zA-Z]+\\s+)*[\"']?\\/(?:system|data\\/data)\\/|\\b(?:touch|mkdir)\\s+(?:-[a-zA-Z]+\\s+)*[\"']?\\/(?:system|data\\/data)\\/|\\brm\\s+-[a-zA-Z]*[rf][a-zA-Z]*\\s+[\"']?\\/(?:system|data\\/data)\\/|\\b(?:chmod|chown|chgrp|chattr)\\b[^\"\\n]*[\"']?\\/(?:system|data\\/data)\\/|\\bmount\\s+-o\\s*remount"
+          "pattern": "\\b(?:mkfs|insmod|reboot|shutdown)\\b|dd\\s+if=|\\brm\\s+(?:-[a-zA-Z]+\\s+)+\\/(?:\\s|[\"']|\\\\|$)|>>?\\s*[\"']?\\/(?:system|data\\/data)\\/|\\btee\\s+(?:-[a-zA-Z]+\\s+)*[\"']?\\/(?:system|data\\/data)\\/|\\b(?:touch|mkdir)\\s+(?:-[a-zA-Z]+\\s+)*[\"']?\\/(?:system|data\\/data)\\/|\\brm\\s+(?:-[a-zA-Z]+\\s+)+[\"']?\\/(?:system|data\\/data)\\/|\\b(?:chmod|chown|chgrp|chattr)\\b[^\"\\n]*[\"']?\\/(?:system|data\\/data)\\/|\\bmount\\s+-o\\s*remount"
         },
         {
           "module": "@deepseek-ai/dsh-session-store",

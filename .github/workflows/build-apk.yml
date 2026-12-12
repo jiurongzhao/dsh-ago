@@ -99,6 +99,10 @@ jobs:
           else
             echo "SIGNED=debug-self-signed" >> "$GITHUB_ENV"
             echo "::warning::ANDROID_KEYSTORE_BASE64 not set - APK is self-signed (debug), not a release key"
+            if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+              echo "::error::tag 构建必须配置 ANDROID_KEYSTORE_BASE64，拒绝把 debug 自签包发成 Release"
+              exit 1
+            fi
           fi
 
       - name: Verify APK signature

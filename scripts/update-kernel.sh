@@ -270,14 +270,18 @@ url_list() {
 
 # 下载到 dest（断点续传到 dest.part，成功后原子改名）
 download_one() {
-  local url="$1" dest="$2" part="$2.part" attempt
+  local url="$1" dest="$2" part="$2.part" attempt rc
   for attempt in 1 2 3; do
     log "第 $attempt/3 次下载（curl -L -C - 断点续传）：$url"
     curl -L -C - --retry 2 --retry-delay 3 --connect-timeout 20 --max-time 7200 \
       -o "$part" \
       -w "  [curl] HTTP=%{http_code} 本次下载=%{size_download}B 用时=%{time_total}s\n" \
-      "$url" || log "  [curl] 退出码非 0（可能被中断，保留 .part 以便续传）"
-    if [ -s "$part" ]; then
+      "$url"
+    rc=$?
+    [ "$rc" -eq 0 ] || log "  [curl] 退出码 $rc（可能被中断，保留 .part 以便续传）"
+    # 只有 curl 成功才认这个文件：失败时 .part 往往非空（半截包），
+    # 原先「非空就 mv 成目标并视为成功」会把残缺 APK 当下载完成。
+    if [ "$rc" -eq 0 ] && [ -s "$part" ]; then
       mv -f "$part" "$dest" || return 1
       chmod 644 "$dest" 2>/dev/null || true
       log "下载结束：$dest（$(file_size "$dest") 字节）"
@@ -338,8 +342,8 @@ for f in "$prefs/${pkg}_preferences.xml" "$prefs/ChromePrefs.xml"; do
 done
 chown -R "$(stat -c %u "$data")":"$(stat -c %g "$data")" "$prefs" 2>/dev/null
 chmod 600 "$prefs/${pkg}_preferences.xml" "$prefs/ChromePrefs.xml" 2>/dev/null
-n1="$(grep -c first_run_flow "$prefs/${pkg}_preferences.xml" 2>/dev/null || echo 0)"
-n2="$(grep -c first_run_flow "$prefs/ChromePrefs.xml" 2>/dev/null || echo 0)"
+n1="$(grep -c first_run_flow "$prefs/${pkg}_preferences.xml" 2>/dev/null)"; n1="${n1:-0}"
+n2="$(grep -c first_run_flow "$prefs/ChromePrefs.xml" 2>/dev/null)"; n2="${n2:-0}"
 echo "$n1 $n2"
 [ "${n1:-0}" -ge 1 ] && [ "${n2:-0}" -ge 1 ]
 EOS

@@ -371,6 +371,10 @@ cmd_update() {
   local version="$1" dry_run="$2"
   init_log
   [ -n "$version" ] || fail "--to 需要指定版本号（或先跑 --check 查看最新版）"
+  # 版本号会拼进 vendor-<version> 目录名，并在清理时被 rm -rf，必须挡住 / 与 ..
+  case "$version" in
+    *[!0-9A-Za-z._+-]*) fail "--to 版本号非法：$version" ;;
+  esac
   log "目标版本：$version"
   [ "$dry_run" = "1" ] && log "模式：--dry-run（只下载+校验+解压，不切换）"
   if [ "$WITH_DEPS" = "1" ]; then
@@ -597,7 +601,6 @@ if [ "$MODE" = "update" ]; then
   if [ -z "$TARGET_VERSION" ]; then
     init_log
     log "未指定版本，解析版本序列最新版……"
-    local line
     line="$(query_check "$(local_version || echo '')")" || fail "查询 npm registry 失败"
     IFS=$'\t' read -r _LATEST MAX_VERSION _ALPHA _NEEDS <<< "$line"
     TARGET_VERSION="$MAX_VERSION"

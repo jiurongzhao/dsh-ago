@@ -268,7 +268,7 @@
     {
       "tool": "bash",
       "argPath": "command",
-      "pattern": "\\b(?:mkfs|insmod|reboot|shutdown)\\b|dd\\s+if=|\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\\s+/",
+      "pattern": "\\b(?:mkfs|insmod|reboot|shutdown)\\b|dd\\s+if=|\\brm\\s+(?:-[a-zA-Z]+\\s+)+[\"']?/",
       "action": "deny",
       "tiers": [
         "pro",
