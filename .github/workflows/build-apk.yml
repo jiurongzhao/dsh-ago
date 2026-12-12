@@ -93,7 +93,7 @@ jobs:
               done < soname-map.txt
               rm -f soname-map.txt
             fi
-            for f in *.so; do patchelf --set-rpath '\$ORIGIN' "$f" 2>/dev/null || true; done
+            for f in *.so; do patchelf --set-rpath '$ORIGIN' "$f" 2>/dev/null || true; done
             head -c 4 libnode.so | xxd | head -1 )
           du -sh app/src/main/jniLibs/arm64-v8a
 
