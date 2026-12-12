@@ -269,7 +269,11 @@ object FirstRunInitializer {
                 val prev = runtimePrev(ctx)
                 val bad = runtimeBad(ctx)
                 bad.deleteRecursively()
-                if (cur.exists() && cur.renameTo(bad) && prev.exists() && prev.renameTo(cur)) {
+                // 首次安装没有旧 runtime 可回滚：先把新目录挪走只会把 App 弄成「无 runtime」，
+                // 下次启动还得重解压。这种情况保留现状（失败可能只是 8080 被别的 App 占用）。
+                if (!prev.exists()) {
+                    log("无旧 runtime 可回滚（首次安装），保留当前目录")
+                } else if (cur.exists() && cur.renameTo(bad) && prev.renameTo(cur)) {
                     swapped = false
                     startService(ctx)
                     log("已回滚到旧 runtime，重启服务")
