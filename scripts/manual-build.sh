@@ -43,14 +43,15 @@ RES_DIR="$APP_DIR/src/main/res"
 ANDROID_JAR="$SDK/platforms/android-34/android.jar"
 BT="$SDK/build-tools/34.0.0"
 KEYSTORE="${KEYSTORE:-/home/sfghhb/dshago.keystore}"
-# 口令不入库：由环境变量传入（旧版本这里硬编码了 dshago123，已随公开仓库泄露，请轮换 keystore）
+# 口令不入库：由环境变量传入（旧版本这里硬编码了 dshago123，已随公开仓库泄露，请轮换 keystore）。
+# 不设 KS_PASS 时产出未签名 APK —— CI 会在后续步骤用 release/debug key 签名，
+# 本地手工构建则可用 apksigner 自己签（见 docs/MANUAL-BUILD.md）。
 KS_PASS="${KS_PASS:-}"
 KS_ALIAS="dshago"
 
 if [ -z "$KS_PASS" ]; then
-  echo "错误：KS_PASS 未设置。签名口令不再写入仓库，请先 export KS_PASS=... 再运行。" >&2
-  echo "（若沿用旧 keystore，口令已泄露，务必重新生成：keytool -genkeypair ...）" >&2
-  exit 2
+  echo "提示：KS_PASS 未设置，将产出【未签名】APK（CI 会在后续步骤签名）。" >&2
+  echo "      本地要签名：export KS_PASS=... 后重跑（口令不要写进仓库/文档）。" >&2
 fi
 
 echo "==> 清理并创建构建目录: $BUILD_DIR"
@@ -135,29 +136,35 @@ with zipfile.ZipFile(apk, 'a', compression=zipfile.ZIP_DEFLATED) as z:
 PYJNI
 
 # 7. keytool 生成签名用的 keystore（已存在则复用，保证可覆盖安装）
-echo "==> [7/8] keytool 生成 keystore"
-if [ ! -f "$KEYSTORE" ]; then
-  keytool -genkeypair -v \
-    -keystore "$KEYSTORE" \
-    -alias "$KS_ALIAS" \
-    -keyalg RSA -keysize 2048 -validity 10000 \
-    -storepass "$KS_PASS" -keypass "$KS_PASS" \
-    -dname "CN=DSH AGO, OU=Dev, O=DSH, L=Cloud, ST=Cloud, C=CN"
+if [ -n "$KS_PASS" ]; then
+  echo "==> [7/8] keytool 生成 keystore"
+  if [ ! -f "$KEYSTORE" ]; then
+    keytool -genkeypair -v \
+      -keystore "$KEYSTORE" \
+      -alias "$KS_ALIAS" \
+      -keyalg RSA -keysize 2048 -validity 10000 \
+      -storepass "$KS_PASS" -keypass "$KS_PASS" \
+      -dname "CN=DSH AGO, OU=Dev, O=DSH, L=Cloud, ST=Cloud, C=CN"
+  else
+    echo "复用已存在的 keystore: $KEYSTORE"
+  fi
+
+  # 8. apksigner 签名 + 校验
+  echo "==> [8/8] apksigner 签名 + verify"
+  "$BT/apksigner" sign \
+    --ks "$KEYSTORE" \
+    --ks-key-alias "$KS_ALIAS" \
+    --ks-pass "pass:$KS_PASS" \
+    --key-pass "pass:$KS_PASS" \
+    --out "$OUT_APK" \
+    "$BUILD_DIR/unsigned.apk"
+
+  "$BT/apksigner" verify --verbose "$OUT_APK"
 else
-  echo "复用已存在的 keystore: $KEYSTORE"
+  echo "==> [7–8/8] 跳过签名（KS_PASS 未设置），输出未签名 APK"
+  cp -f "$BUILD_DIR/unsigned.apk" "$OUT_APK"
+  echo "未签名产物：$OUT_APK"
 fi
-
-# 8. apksigner 签名 + 校验
-echo "==> [8/8] apksigner 签名 + verify"
-"$BT/apksigner" sign \
-  --ks "$KEYSTORE" \
-  --ks-key-alias "$KS_ALIAS" \
-  --ks-pass "pass:$KS_PASS" \
-  --key-pass "pass:$KS_PASS" \
-  --out "$OUT_APK" \
-  "$BUILD_DIR/unsigned.apk"
-
-"$BT/apksigner" verify --verbose "$OUT_APK"
 
 echo "==> 完成: $OUT_APK"
 ls -la "$OUT_APK"

@@ -98,11 +98,22 @@ jobs:
             echo "SIGNED=release-keystore" >> "$GITHUB_ENV"
           else
             echo "SIGNED=debug-self-signed" >> "$GITHUB_ENV"
-            echo "::warning::ANDROID_KEYSTORE_BASE64 not set - APK is self-signed (debug), not a release key"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 not set - 用临时 debug key 自签，仅供测试"
             if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
               echo "::error::tag 构建必须配置 ANDROID_KEYSTORE_BASE64，拒绝把 debug 自签包发成 Release"
               exit 1
             fi
+            # manual-build.sh 在未设 KS_PASS 时只产出未签名 APK，这里补一个临时调试签名，
+            # 否则后面的 apksigner verify 会失败、artifact 也装不上。
+            KS="$RUNNER_TEMP/debug.keystore"
+            keytool -genkeypair -keystore "$KS" -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+            "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign \
+              --ks "$KS" --ks-key-alias androiddebugkey \
+              --ks-pass pass:android --key-pass pass:android \
+              --out "$OUT_APK.signed" "$OUT_APK"
+            mv -f "$OUT_APK.signed" "$OUT_APK"
           fi
 
       - name: Verify APK signature
