@@ -1,0 +1,82 @@
+name: Build llama.cpp (Android arm64)
+
+# 给云手机用的 llama.cpp 静态构建（geek 路线的推理内核）。
+# 只产出诊断/实验用二进制，不进 release；产物会被下载到真机验证。
+#
+# 关键点：
+#   - NDK 交叉编译 arm64-v8a，静态链接（单文件便于丢 /data/local/tmp 跑）
+#   - 开启 dotprod/i8mm 内核（8 GB 设备上 Q4 的最优路径）
+#   - 保留 llama-cli / llama-server / llama-bench 三个可执行
+
+on:
+  workflow_dispatch:
+    inputs:
+      llama_ref:
+        description: 'llama.cpp tag/commit'
+        required: true
+        default: 'b7000'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platforms;android-34 build-tools;34.0.0 ndk;27.2.12479018
+
+      - name: Clone llama.cpp
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "${{ inputs.llama_ref }}" https://github.com/ggml-org/llama.cpp /tmp/llama || \
+          git clone --depth 1 https://github.com/ggml-org/llama.cpp /tmp/llama
+          cd /tmp/llama && git log --oneline -1
+
+      - name: CMake configure (arm64 static)
+        run: |
+          set -euo pipefail
+          NDK="${ANDROID_HOME}/ndk/27.2.12479018"
+          cmake -S /tmp/llama -B /tmp/build \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DGGML_CPU_ARM_ARCH=armv8.6-a+dotprod+i8mm \
+            -DGGML_NATIVE=OFF \
+            -DGGML_OPENMP=OFF \
+            -DGGML_LLAMAFILE=OFF \
+            -DLLAMA_CURL=OFF \
+            -DLLAMA_BUILD_TESTS=OFF \
+            -DLLAMA_BUILD_EXAMPLES=ON \
+            -DLLAMA_BUILD_SERVER=ON
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          cmake --build /tmp/build --target llama-cli llama-server llama-bench -j "$(nproc)"
+          find /tmp/build -maxdepth 3 -type f -name 'llama-*' -executable | head -20
+          file /tmp/build/bin/llama-cli || true
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/out
+          cp /tmp/build/bin/llama-cli /tmp/build/bin/llama-server /tmp/build/bin/llama-bench /tmp/out/ 2>/dev/null || true
+          cd /tmp/out && sha256sum * > SHA256SUMS.txt && ls -lh
+          tar czf /tmp/llama-android-arm64.tar.gz -C /tmp/out .
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: llama-android-arm64
+          path: /tmp/llama-android-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
