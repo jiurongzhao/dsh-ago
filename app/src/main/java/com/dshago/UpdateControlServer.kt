@@ -261,7 +261,7 @@ object UpdateControlServer {
                 writeJson(out, 400, errorJson("bad request"))
                 return
             }
-            route(request, out, ctx)
+            route(request, out, ctx, trustedPeer = true)
         } catch (t: Throwable) {
             log("Unix 控制连接异常：${t.javaClass.simpleName}: ${t.message}")
         } finally {
@@ -662,7 +662,7 @@ object UpdateControlServer {
         }
     }
 
-    private fun route(request: HttpRequest, out: OutputStream, ctx: Context) {
+    private fun route(request: HttpRequest, out: OutputStream, ctx: Context, trustedPeer: Boolean = false) {
         val path = request.target.substringBefore('?')
 
         // CORS 预检：不要求 token（浏览器预检请求不会带自定义头），直接放行。
@@ -671,7 +671,10 @@ object UpdateControlServer {
             return
         }
 
-        if (!isAuthorized(request)) {
+        // trustedPeer = 该请求来自本机 Unix socket，且 accept 时已用 SO_PEERCRED 校验过
+        // 对端 uid（本 App 或 root）。这条通道是「进程内可信」的，不再要求 token ——
+        // 否则反代的 /__dshago/ctl/* 还得把 token 交给页面，等于白做。
+        if (!trustedPeer && !isAuthorized(request)) {
             writeJson(out, 401, errorJson("unauthorized"))
             return
         }
