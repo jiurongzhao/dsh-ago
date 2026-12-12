@@ -1,0 +1,65 @@
+# 云手机本地推理调参与实测（llama.cpp）
+
+> 设备：8 GB RAM / 16 核（仅 cpu0–7 在线，3.0 GHz）/ i8mm+dotprod+bf16+sve2 /
+> ext4 NVMe（顺序 160 MB/s、4 路并行 220 MB/s）/ 无 GPU/NPU / 无温度传感器
+> 模型：DeepSeek-R1-Distill-Qwen-1.5B Q4_K_M（1.04 GiB，社区 GGUF，先用它验证工具链）
+> 构建：llama.cpp `0528f5a`，NDK r27，arm64-v8a，`GGML_CPU_ARM_ARCH=armv8.6-a+dotprod+i8mm`，静态
+
+## 基线
+
+| 配置 | pp128 (tok/s) | tg64 (tok/s) |
+|---|---|---|
+| 默认（t=8, auto/mmap） | 182 | 39.5 |
+
+## 线程数
+
+| 线程 | pp128 | tg64 |
+|---|---|---|
+| 2 | 61.6 | 17.8 |
+| 4 | 122.5 | 31.1 |
+| 6 | 166.1 | **39.9** |
+| 8 | **182.1** | 39.5 |
+
+结论：**decode 在 6 线程饱和，prefill 仍随线程增长** → 服务端用 `-t 6`（留 2 核给 DSH/RPC），
+若只跑 prefill 密集场景用 8。
+
+## 加载模式（t=6）
+
+| 模式 | pp128 | tg64 |
+|---|---|---|
+| auto（mmap） | 171.2 | 40.9 |
+| mlock | 171.9 | 40.3 |
+| mmap+mlock | 157.5 | 39.3 |
+| none（全量读入） | 169.4 | 41.8 |
+| **dio（O_DIRECT）** | **174.6** | **41.8** |
+
+结论：模型能进内存时 **dio 最优**；mmap+mlock 反而最差（page cache 与 mlock 互相干扰）。
+
+## 批大小与优先级（t=6, dio）
+
+| 参数 | pp128 | tg64 |
+|---|---|---|
+| ub=128 | 177.1 | 42.5 |
+| ub=256 | 179.7 | 42.4 |
+| **ub=512** | 177.8 | **43.1** |
+| ub=1024 | 180.5 | 41.1 |
+| prio=0 | – | 41.4 |
+| **prio=2** | – | **44.6** |
+| prio=3 | – | 44.4 |
+
+## 本机最优配置
+
+```
+llama-server -m <main.gguf> -t 6 -lm dio -ub 512 --prio 2 \
+             --spec-draft-model <draft.gguf> -cd 256
+```
+
+实测：tg **44.6 tok/s**（较默认 +13%），pp ~178 tok/s。
+
+## 下一步
+
+1. 投机解码：草稿模型 Qwen2.5-0.5B（与 1.5B 同 tokenizer 家族），只支持在 `llama-server` 侧；
+2. 官方权重重转 GGUF（`deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B` safetensors → f16 → Q4_K_M），
+   替换社区包并做 sha256 签名；
+3. 接进 APK：`libllama_server.so` 走 jniLibs、动态端口发现、DSH provider 指向本地；
+4. 7B / V2-Lite 只在这台机器上做「流式可行性」实验，不作为默认档。
