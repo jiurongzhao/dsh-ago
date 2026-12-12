@@ -242,7 +242,7 @@ object RootNodeLauncher {
         val cmd = "cd $DIR && " +
             "N=./bin/node; [ -x \"\$N\" ] || N=./node; " +
             "DSH_VENDOR=$DIR/vendor-current/node_modules/@deepseek-ai/dsh " +
-            "DSH_ROOT=$DIR DSH_STATE=$DIR DSH_HOME=$homeDir DSHAGO_ROOT_STATE=$rootState " +
+            "DSH_ROOT=$DIR DSH_STATE=$DIR DSH_HOME=$homeDir DSHAGO_ROOT_STATE=$rootState DSHAGO_PORT_AUTO=1 " +
             "nohup \"\$N\" server/start.js --port $DSH_PORT --proxy-port $PROXY_PORT " +
             "--control-ticket ${ControlTicket.value} " +
             ">> $DIR/dsh.log 2>&1 & echo \$! > $DIR/dsh.pid; sleep 1; cat $DIR/dsh.pid 2>/dev/null"
@@ -307,6 +307,8 @@ object RootNodeLauncher {
         // `[deep] cgroup skipped: root not granted`；LD_PRELOAD/seccomp/rlimit 不依赖 root 照常。
         // （只读 root 缓存，零 su、零弹窗、不探测。）
         env["DSHAGO_ROOT_STATE"] = RootBootstrap.cachedStateName(ctx)
+        // 8080 被别的 App 占用时让 start.js 自己改绑系统分配的端口（空闲时仍用 8080）
+        env["DSHAGO_PORT_AUTO"] = "1"
         if (cert.isFile) env["SSL_CERT_FILE"] = cert.absolutePath
         pb.redirectErrorStream(true)
         pb.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile))

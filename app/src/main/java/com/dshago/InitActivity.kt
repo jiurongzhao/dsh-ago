@@ -192,7 +192,7 @@ class InitActivity : Activity() {
      * 必须在后台线程调用（网络操作），同 [FirstRunInitializer] 的探活方式。
      */
     private fun probeReady(timeoutMs: Int): Boolean = runCatching {
-        val conn = URL("http://127.0.0.1:8080/").openConnection() as HttpURLConnection
+        val conn = URL("${ProxyPort.baseUrl(this)}/").openConnection() as HttpURLConnection
         conn.connectTimeout = timeoutMs
         conn.readTimeout = timeoutMs
         conn.requestMethod = "GET"

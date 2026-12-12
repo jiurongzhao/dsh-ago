@@ -266,17 +266,20 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (ready) {
                     hint.visibility = android.view.View.GONE
-                    web.loadUrl(URL_WITH_TICKET)
+                    web.loadUrl(urlWithTicket())
                 } else {
                     hint.text = "启动超时：请检查是否已登录/网络权限，点此重试"
                     hint.setOnClickListener {
                         hint.visibility = android.view.View.GONE
-                        web.loadUrl(URL_WITH_TICKET)
+                        web.loadUrl(urlWithTicket())
                     }
                 }
             }
         }.start()
     }
+
+    /** 反代实际端口（可能是系统分配的）+ 控制面票据。 */
+    private fun urlWithTicket(): String = ProxyPort.baseUrl(this) + ControlTicket.query()
 
     /** 不拦截按键：交给 Chromium/WebView（外接键盘的 Ctrl/Cmd 由前端 JS 处理）。 */
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean = super.onKeyDown(keyCode, event)
@@ -299,6 +302,6 @@ class MainActivity : Activity() {
          * 页面地址 + 控制面票据（P0-1）：插件把 `ctrl` 放到 `X-Dshago-Ctrl` 头里，
          * 反代据此区分「页面」与「同机其它进程」。
          */
-        val URL_WITH_TICKET: String get() = URL + ControlTicket.query()
+
     }
 }

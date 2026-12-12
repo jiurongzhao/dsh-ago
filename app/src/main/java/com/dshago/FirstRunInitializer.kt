@@ -188,7 +188,7 @@ object FirstRunInitializer {
             // 已有初始化线程在跑：不再重复解压，只等待服务就绪
             log("已有初始化线程在跑，仅等待服务就绪")
             onProgress("初始化进行中，等待服务就绪…", 80)
-            val ready = waitReady(MAX_READY_MS)
+            val ready = waitReady(ctx, MAX_READY_MS)
             if (ready) onProgress("服务已就绪", 100)
             return Result(ready, "init-in-progress")
         }
@@ -206,7 +206,7 @@ object FirstRunInitializer {
                 }
 
                 onProgress("正在等待服务就绪…", 88)
-                val started = waitReady(MAX_READY_MS)
+                val started = waitReady(ctx, MAX_READY_MS)
                 if (started) {
                     onProgress("服务已就绪", 100)
                     log("服务就绪：$PROXY_URL")
@@ -341,7 +341,7 @@ object FirstRunInitializer {
 
         // ③.5 健康检查 + 自动回滚：新 runtime 起不来则换回 runtime.prev
         if (swapped && started) {
-            val healthy = waitReady(HEALTH_TIMEOUT_MS)
+            val healthy = waitReady(ctx, HEALTH_TIMEOUT_MS)
             if (!healthy) {
                 log("新 runtime 健康检查失败，开始回滚")
                 onProgress("运行环境启动失败，正在回滚…", 76)
@@ -432,10 +432,10 @@ object FirstRunInitializer {
     }
 
     /** 轮询 8080 直到返回 2xx/3xx（token 重定向也算就绪），超时返回 false。 */
-    private fun waitReady(timeoutMs: Long): Boolean {
+    private fun waitReady(ctx: Context, timeoutMs: Long): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
-            val code = probe()
+            val code = probe(ctx)
             if (code in 200..399) return true
             // node 已经退出（端口冲突、缺库、崩溃）时没必要再等满 20s
             if (RootNodeLauncher.childDead()) {
@@ -448,8 +448,8 @@ object FirstRunInitializer {
     }
 
     /** 探测 8080；连接失败返回 0。 */
-    private fun probe(): Int = runCatching {
-        val conn = URL(PROXY_URL).openConnection() as HttpURLConnection
+    private fun probe(ctx: Context): Int = runCatching {
+        val conn = URL("${ProxyPort.baseUrl(ctx)}/").openConnection() as HttpURLConnection
         conn.connectTimeout = 2000
         conn.readTimeout = 2000
         conn.requestMethod = "GET"

@@ -80,8 +80,18 @@ function argString(name, envName) {
   }
   return envName ? process.env[envName] : undefined;
 }
+/** 同 argValue，但允许 0（0 = 让系统分配，避免和别的 App 抢固定端口）。 */
+function argValueOrZero(name, fallback) {
+  const index = process.argv.indexOf(name);
+  if (index < 0) return fallback;
+  const raw = process.argv[index + 1];
+  const value = Number.parseInt(raw ?? '', 10);
+  return Number.isInteger(value) && value >= 0 ? value : fallback;
+}
 const DSH_PORT = argValue('--port', 7070);
-const PROXY_PORT = argValue('--proxy-port', 8080);
+const PROXY_PORT = argValueOrZero('--proxy-port', 8080);
+// 实际监听端口：--proxy-port 0 时由内核分配，listen 后才知道；所有 authority/URL 都跟随它。
+let ACTUAL_PROXY_PORT = PROXY_PORT;
 // 控制面票据（P0-1）：App 每次启动生成、注入 WebView；未传时门禁关闭以保持兼容。
 const CONTROL_TICKET = argString('--control-ticket', 'DSHAGO_CONTROL_TICKET');
 // 应急回退开关：线上发现更新入口被 401 打挂时，DSHAGO_CONTROL_TICKET_OFF=1 立刻恢复旧行为，
@@ -1721,7 +1731,7 @@ dshChild.on('exit', (code, signal) => {
 const SESSION_COOKIE_PREFIX = 'dsh-auth-';
 // dsh 的 cookie 名是 `dsh-auth-` + base64url(sha256(authority))，authority 来自 Host 头
 // （HTTP 下是 host:port）。所以握手和转发都必须用浏览器看到的那个 authority，cookie 才对得上。
-const PROXY_AUTHORITY = `127.0.0.1:${PROXY_PORT}`;
+let PROXY_AUTHORITY = `127.0.0.1:${PROXY_PORT}`;
 const HANDSHAKE_TIMEOUT = 5000;
 // 只透传端到端头；逐跳头必须自己重建（HTTP 转发、WS 升级两套头不能混用）。
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
@@ -2564,7 +2574,7 @@ function serveMetrics(req, res) {
     uptimeSec: Math.round(process.uptime()),
     node: process.version,
     platform: process.platform,
-    ports: { dsh: DSH_PORT, proxy: PROXY_PORT },
+    ports: { dsh: DSH_PORT, proxy: ACTUAL_PROXY_PORT },
     tier: MEMBRANE_TIER,
     rootState: ROOT_STATE || null,
     dsh: {
@@ -2610,7 +2620,7 @@ if (CONTROL_TICKET_OFF) {
 proxyServer = http.createServer((req, res) => {
   let url;
   try {
-    url = new URL(req.url, `http://${HOST}:${PROXY_PORT}`);
+    url = new URL(req.url, `http://${HOST}:${ACTUAL_PROXY_PORT}`);
   } catch (error) {
     res.writeHead(400);
     res.end('Bad Request');
@@ -2707,10 +2717,35 @@ proxyServer.on('upgrade', (req, socket, head) => {
     })
     .catch(() => { if (!socket.destroyed) socket.destroy(); });
 });
-proxyServer.listen(PROXY_PORT, HOST, () => {
+function onProxyListening() {
+  const actual = proxyServer.address()?.port ?? PROXY_PORT;
+  ACTUAL_PROXY_PORT = actual;
+  PROXY_AUTHORITY = `127.0.0.1:${actual}`;
   BOOT_MARKS.proxyListeningAt = Date.now();
-  console.log(`反向代理已监听 http://${HOST}:${PROXY_PORT}`);
+  BOOT_MARKS.proxyPort = actual;
+  // 端口发现文件：App 读它拼 WebView URL / 做健康检查，不再假设 8080。
+  try {
+    const stateDir = process.env.DSH_STATE || DSH_ROOT;
+    fs.writeFileSync(path.join(stateDir, 'proxy-port.json'),
+      JSON.stringify({ port: actual, pid: process.pid, at: Date.now() }));
+  } catch (error) {
+    console.warn(`[start] 写 proxy-port.json 失败：${error.message}`);
+  }
+  console.log(`反向代理已监听 http://${HOST}:${actual}${PROXY_PORT === 0 ? '（系统分配）' : ''}`);
+}
+proxyServer.on('error', (error) => {
+  if (error && error.code === 'EADDRINUSE' && String(process.env.DSHAGO_PORT_AUTO ?? '') === '1') {
+    console.warn(`[start] 端口 ${PROXY_PORT} 被占用，改为系统分配端口重试`);
+    proxyServer.listen(0, HOST);
+    return;
+  }
+  console.error(`[start] 反向代理监听失败：${error && error.message}`);
+  shutdown(1);
 });
+// 用 once('listening') 而不是 listen 的回调：EADDRINUSE 重试时回调会被保留，
+// 成功后会触发两次（真机上日志里出现过两条“已监听”）。
+proxyServer.once('listening', onProxyListening);
+proxyServer.listen(PROXY_PORT, HOST);
 
 function shutdown(exitCode = 0) {
   if (shuttingDown) return;
