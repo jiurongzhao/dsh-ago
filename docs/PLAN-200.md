@@ -181,3 +181,10 @@ HF 上 `mamba-gpt-*` 多为 Mistral 融合版，选型必须看 `arch` 元数据
 八种混合方案（级联 H1/投机 H2/prefill-decode 分离 H3/RPC H4/状态漫游 H5/语义缓存 H6/网关 H7/灰度 H8），
 12-factor 映射到我们已有设施，深入融合 Agent：mini 网关 + 预算控制器 + 状态漫游 + 团队任务 SJF 调度 + 影子流量。
 落地五阶段（P1 网关雏形 → P2 级联全链路 → P3 缓存/状态 → P4 长文档卸载 → P5 影子+A/B）。
+
+
+## Wave 10 回填（补丁子智能体结果，实测否决两个直觉优化）
+
+- **B1 top-k→quickselect：否决**。上游已是 partial_sort/分桶；目标同款 aarch64 实测 quickselect 慢 3.7–4.1×（572.6µs vs 140.3µs @k=40, n=128256）。
+- **A4 掩码先于 softmax：上游已实现**（grammar_first，标注 slower）——真正的 25–30% 开销来自拒绝重采样时的全词表掩码，属更大改动（A1 位集掩码仍开放）。
+- **P3 schema→grammar LRU 缓存：已交付**（tools/llama/patches/0001，90 行，64 项 mutex LRU），编译+测试全过；已接入 llama-build CI 自动打补丁。

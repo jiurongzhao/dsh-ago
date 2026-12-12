@@ -39,6 +39,17 @@ jobs:
           git clone --depth 1 https://github.com/ggml-org/llama.cpp /tmp/llama
           cd /tmp/llama && git log --oneline -1
 
+      - name: Apply local patches
+        run: |
+          set -euo pipefail
+          if ls "$GITHUB_WORKSPACE/tools/llama/patches/"*.patch >/dev/null 2>&1; then
+            for p in "$GITHUB_WORKSPACE"/tools/llama/patches/*.patch; do
+              echo "apply $p"
+              git -C /tmp/llama apply --whitespace=nowarn "$p"
+            done
+            git -C /tmp/llama diff --stat
+          fi
+
       - name: CMake configure (arm64 static)
         run: |
           set -euo pipefail

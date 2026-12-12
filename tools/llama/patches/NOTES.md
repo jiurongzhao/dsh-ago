@@ -2,7 +2,7 @@
 
 - 上游基线：llama.cpp master a96a04d（http://39.106.131.12/llamacpp-master.tgz，41304815 字节）
 - 目标设备：Android 10 云手机，纯 CPU ARM（i8mm/dotprod），llama.cpp 静态构建；约束解码 21.4 vs 自由解码 30.2 tok/s
-- 本目录交付：`0002-json-schema-grammar-lru-cache.patch`（唯一代码补丁）+ 本 NOTES.md
+- 本目录交付：`0001-json-schema-grammar-lru-cache.patch`（唯一代码补丁）+ 本 NOTES.md
 - 原则：不改变任何输出概率分布；不动 kernel；每个补丁尽量 <200 行；编译不过不交付
 
 ---
@@ -49,7 +49,7 @@
 
 **25–30% 差距的真实来源与后续方向（超出本批最小补丁范围）：** 约束解码的额外成本 ≈ P(拒绝) × (全量掩码 + 第二次全链采样)。严格 schema（const/enum/必填键）拒绝率高时该成本显著。真正有效且行为不变的方向是：重采样路径上把允许集 compact 后再跑链（掩码计算无法省，但链的 O(n_vocab) 变 O(允许集)）；需处理 n_probs 上报、min_keep 类采样器边界，属于更大改动，建议单独立项。
 
-## P3 json_schema→grammar LRU 缓存 —— 已实现（0002 补丁）
+## P3 json_schema→grammar LRU 缓存 —— 已实现（0001 补丁）
 
 **上游现状：** 无缓存。每次请求重新编译：
 - 主聊天路径：`common/chat.cpp` L1896–1897 `json_schema_to_grammar(json::parse(inputs.json_schema))`；
@@ -72,6 +72,13 @@
 
 ## 编译与测试验证
 
-- 环境：Android 云手机 proot Ubuntu 26.04 aarch64，g++ 15.2.0，cmake 4.2.3，8 GiB RAM。
+- 环境：Android 云手机 proot Ubuntu 26.04 aarch64，g++ 15.2.0，cmake 4.2.3，8 GiB RAM，16 核。
 - 命令：`cmake -B build -DLLAMA_CURL=OFF -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release && cmake --build build --target llama-server test-sampling test-json-schema-to-grammar -j4`
-- 结果与运行测试见交付报告（补丁树 = 基线 + 仅 0002 补丁）。
+- 结果：**构建通过（exit 0）**；强制重编译 `src/llama-sampler.cpp`、`common/json-schema-to-grammar.cpp` 后重链同样通过，`build/bin/llama-server` 时间戳晚于全部改动源文件。
+- 测试运行：
+  - `./build/bin/test-sampling` → 全部队列用例 **OK**（exit 0）；其内建 perf 显示 `llama_sampler_init_top_k (40) = 147.8 µs/iter`。
+  - `./build/bin/test-json-schema-to-grammar` → **exit 0**（含 expected-failure 用例全部符合预期）。
+  - 缓存路径直测（`/tmp/test_schema_cache.cpp`，链接本构建 libllama-common.so）：命中返回相同 grammar、100 个不同 schema 触发淘汰后重算结果一致、失败转换不被缓存且每次都抛异常、force_gbnf 进 key —— 全部通过。
+  - 真实 API 基准（链接本构建 `libllama.so`，n=128256，k=40）：`llama_sampler top_k = 130.7 µs/op`，与微基准 partial_sort 140.3 µs 一致，佐证微基准代表性。
+- 补丁完整性：`0001-json-schema-grammar-lru-cache.patch`（90 行）在基线干净副本上 `git apply --check` 通过、应用后与交付树逐字节一致。
+- 交付树 = 基线 a96a04d + 仅 0001 补丁（未动 sampler、未动 kernel）。
