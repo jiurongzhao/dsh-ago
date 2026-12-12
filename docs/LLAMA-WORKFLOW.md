@@ -146,3 +146,22 @@ oneOf 与 flat 成本相当（23.1 vs 22.4），但正确性更高 → 应选 on
 - #188 提示模板缓存（前缀缓存 712/729 命中）
 - #189 schema 压缩（−30%）
 - #190 few-shot 裁剪（收益小，默认不用示例）
+
+## 8. 延迟分解（#180）
+
+`GET /llm/bench?n=64` 会跑一次固定短生成，返回拆开的延迟：
+
+```json
+{"ok":true,"ttftMs":210,"promptMs":186,"decodeMs":853,"predictedN":36,
+ "promptTokPerSec":144.9,"decodeTokPerSec":41.0,"model":"model.gguf"}
+```
+
+同一进程连续两次：
+
+| 次数 | TTFT | prompt | decode | 说明 |
+|---|---|---|---|---|
+| 首次 | 210 ms | 186 ms (144.9 tok/s) | 41.0 tok/s | 冷前缀 |
+| 二次 | **49 ms** | 26 ms | 41.4 tok/s | 命中前缀缓存 |
+
+TTFT 的组成清晰可见：**prompt（可被缓存）+ 首 token（decode 速度的倒数）**。
+这就是为什么 system prompt 稳定 + slot 复用能把首次 210 ms 压到 49 ms。

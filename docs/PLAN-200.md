@@ -51,7 +51,7 @@
 | #177 超时取消 | start 40s 健康检查超时、stop 3s 强杀 | ✅ 已实现 |
 | #178 背压 | 已在跑时 /llm/start 返回 already | ✅ |
 | #179 灰度AB | `/llm/start?model=` | ✅ 0.5B 86.8 vs 1.5B 42.7 tok/s |
-| #180 延迟分解 | TTFT/生成/传输埋点 | ⬜ |
+| #180 延迟分解 | `GET /llm/bench` | ✅ 真机 TTFT 210→49ms（缓存） |
 
 ### Wave 3：量化组合定档
 
