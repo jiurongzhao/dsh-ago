@@ -82,3 +82,18 @@ POST /__dshago/ctl/<path>   → 同上，body 原样透传
 | `method_not_allowed` | 方法不支持（405） |
 | `not_supported` | 当前包/环境不支持（capabilities=false） |
 | `internal` | 服务端异常（500） |
+
+## App 侧编译校验（无需 Android SDK）
+
+改完 `app/` 下的 Kotlin 后，本机可以直接确认「能编过」，不必等 CI：
+
+```bash
+bash scripts/check-app-compile.sh      # 依赖见脚本头注释，全部来自 Maven Central
+```
+
+它会生成 `R` 的编译期桩（只覆盖源码用到的 8 个资源 ID），用 kotlinc 1.9.22 +
+API 34 框架 jar 编译 `app/src/main/java/com/dshago/*.kt`，通过时打印 class 数。
+
+> 2026-12-12 首次跑就抓到一处真错误：Kotlin 支持嵌套块注释，注释里写
+> `/__dshago/*` 会开出第二个 `/*` 直到文件尾都不闭合，报「unclosed comment」。
+> 现已把注释里的 `/*` 改成 `…`。

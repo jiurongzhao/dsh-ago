@@ -263,7 +263,7 @@ object RootNodeLauncher {
             "server/start.js",
             "--port", DSH_PORT.toString(),
             "--proxy-port", PROXY_PORT.toString(),
-            // 控制面票据（P0-1）：反代用它对 /__dshago/* 做鉴权；页面侧通过 ?ctrl= 携带。
+            // 控制面票据（P0-1）：反代用它对 /__dshago/… 做鉴权；页面侧通过 ?ctrl= 携带。
             "--control-ticket", ControlTicket.value,
         )
         pb.directory(runtimeDir)

@@ -11,8 +11,9 @@
 
 **进度（2026-12-12）**：反代侧票据门禁 + 插件请求头 + App 侧票据生成/透传已落地，
 App 侧 Unix socket + `SO_PEERCRED` 已落地，反代新增 `/__dshago/ctl/*` 走 socket 转发（不带 token）。
-测试：门禁单测 7、集成 8、Unix 转发 7、冒烟 11，全过。
-剩余：真机验证（`adb shell` 打 18091 与 8080 应 401）、把 bridge 的 token 从「页面可见」降级为「仅兜底」。
+测试：门禁单测 7、集成 8、Unix 转发 7、回退开关 2、冒烟 11，全过；
+Kotlin 全量编译校验通过（`scripts/check-app-compile.sh`，99 个 class）。
+剩余：真机运行验证（需要带 runtime 资产的完整 APK，仓库里没有那 249 MB 资产）。
 
 ### 背景
 

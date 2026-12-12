@@ -84,7 +84,10 @@ const DSH_PORT = argValue('--port', 7070);
 const PROXY_PORT = argValue('--proxy-port', 8080);
 // 控制面票据（P0-1）：App 每次启动生成、注入 WebView；未传时门禁关闭以保持兼容。
 const CONTROL_TICKET = argString('--control-ticket', 'DSHAGO_CONTROL_TICKET');
-const ctrlGate = makeCtrlGate(CONTROL_TICKET);
+// 应急回退开关：线上发现更新入口被 401 打挂时，DSHAGO_CONTROL_TICKET_OFF=1 立刻恢复旧行为，
+// 不需要回滚 APK（App 默认会传 --control-ticket，代码里没法"不传"）。
+const CONTROL_TICKET_OFF = String(process.env.DSHAGO_CONTROL_TICKET_OFF ?? '') === '1';
+const ctrlGate = makeCtrlGate(CONTROL_TICKET_OFF ? undefined : CONTROL_TICKET);
 // 注意：旧的 --term-port（自研 PTY 的 8081）已随注入式终端一起删除。
 // 老脚本仍会传这个参数，argValue 只认已知参数名，未知参数被静默忽略。
 const HOST = '127.0.0.1';
@@ -2595,6 +2598,9 @@ if (ctrlGate.enabled) {
 } else {
   console.warn(`[start] 控制面票据鉴权未启用（${ctrlGate.reason}）：/__dshago/* 对本机所有进程开放`);
   console.warn('[start] 收紧方法：App 启动 server 时传 --control-ticket <随机串>（或环境变量 DSHAGO_CONTROL_TICKET）');
+}
+if (CONTROL_TICKET_OFF) {
+  console.warn('[start] DSHAGO_CONTROL_TICKET_OFF=1：控制面门禁被强制关闭（应急回退，用完请移除）');
 }
 
 proxyServer = http.createServer((req, res) => {
