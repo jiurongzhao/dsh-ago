@@ -129,3 +129,18 @@ PPL 流水线结果 → #49/#50/#51/#65/#66/#73/#75 已完成：
 - CPU 训练极慢，**先做 T1 测速**，若每 epoch 超过 24h 则降级为「只做小样本 overfit 验证」；
 - 训练不改变「语法靠 GBNF、语义靠 SFT」的既有结论；
 - 任何训练产物都必须过 PPL + 工具集两关才允许替换线上档。
+
+
+## Wave 8：线性注意力/SSM 对照（新增，纯 CPU）
+
+Mamba 系没有 KV cache（状态大小与上下文无关），与我们的 Transformer 形成互补视角。
+llama.cpp 本构建支持 `MAMBA/MAMBA2/JAMBA/RWKV6`（Zamba2 未见支持）。
+
+| 实验 | 对象 | 借什么 | 验收 |
+|---|---|---|---|
+| M1 线性注意力可行性 | `Severian/Jamba-900M-GGUF` Q4（~0.6 GB） | 常量内存 + chunked scan 的 CPU 表现 | 真机 tok/s + 1k/8k/32k 上下文内存曲线 |
+| M2 敏感张量保护（mmix 参数） | 我们的 1.5B | SSM 社区经验：小张量/时间常数类必须保高精度 | mmix 阈值扫描（0.5k/1k/4k 元素），量化后 PPL 对比 |
+| M3 状态快照复用 | 若 M1 成立 | Mamba state 只有几十 MB，可存多会话 | 恢复后 TTFT 对比 |
+
+注意：Falcon-Mamba/Codestral-Mamba 的 tokenizer 与 Qwen 系不同，**不能做我们的投机草稿**；
+HF 上 `mamba-gpt-*` 多为 Mistral 融合版，选型必须看 `arch` 元数据。
