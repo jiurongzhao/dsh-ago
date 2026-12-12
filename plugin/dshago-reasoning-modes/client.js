@@ -124,9 +124,23 @@ window.__ModuleLoader__.load({
       return payload;
     }
 
+    /**
+     * 控制面票据：App 启动时把 `?ctrl=<票据>` 注入 WebView URL，反代用它对
+     * `/__dshago/*` 做鉴权（区分页面与同机其它进程）。没有票据时返回空对象，
+     * 反代侧门禁未启用时也不受影响。
+     */
+    function ctrlHeaders() {
+      try {
+        const ticket = new URLSearchParams(window.location.search).get('ctrl');
+        return ticket ? { 'x-dshago-ctrl': ticket } : {};
+      } catch (error) {
+        return {};
+      }
+    }
+
     /** Read the stored tier (GET /__dshago/mode). */
     async function readMode() {
-      return parseModeResponse(await fetch(MODE_PATH, { cache: 'no-store', credentials: 'omit' }));
+      return parseModeResponse(await fetch(MODE_PATH, { cache: 'no-store', credentials: 'omit', headers: ctrlHeaders() }));
     }
 
     /** Store a tier (POST /__dshago/mode) and return the persisted row. */
@@ -135,7 +149,7 @@ window.__ModuleLoader__.load({
         method: 'POST',
         cache: 'no-store',
         credentials: 'omit',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...ctrlHeaders() },
         body: JSON.stringify({ tier }),
       }));
     }

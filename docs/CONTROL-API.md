@@ -3,6 +3,18 @@
 > 端口：`files/runtime/dshago-bridge.json` 的 `port`（当前 18091）；鉴权头 `X-DSHAGO-TOKEN: <token>`。
 > 反代 8080 亦转发 `/__dshago/*`（浏览器同源，无需自定义头）。旧路径保持兼容，新路径 `/v1/*`。
 
+## 反代侧 `/__dshago/*` 的票据鉴权（P0-1）
+
+`/__dshago/*` 是同源路由，但 HTTP 层分不出「页面」和「同机其它进程」：任意本机 App 都能读
+`bridge.json` 拿到控制令牌，再打 `/v1/root-exec` 拿 root。因此反代加了一道票据门禁：
+
+- App 启动时生成一次性票据（`ControlTicket.kt`），以 `--control-ticket` 传给 `server/start.js`；
+- 票据同时拼进 WebView 的 URL（`?ctrl=…`），页面插件把它放进 `X-Dshago-Ctrl` 请求头；
+- 反代对除 `/__dshago/metrics` 外的所有 `/__dshago/*` 做常量时间比较，失败返回 **401**；
+- 未传 `--control-ticket` 时门禁关闭（打印一条告警），保持旧行为 —— 所以它可以单独上线。
+
+验证：`server/test/control-gate.test.mjs`（真起 start.js，8 条断言）。
+
 ## 通用约定
 
 - 响应 JSON，`Content-Type: application/json`；

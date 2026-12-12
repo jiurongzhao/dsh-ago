@@ -218,6 +218,7 @@ object RootNodeLauncher {
             "DSH_VENDOR=$DIR/vendor-current/node_modules/@deepseek-ai/dsh " +
             "DSH_ROOT=$DIR DSH_STATE=$DIR DSH_HOME=$homeDir DSHAGO_ROOT_STATE=$rootState " +
             "nohup \"\$N\" server/start.js --port $DSH_PORT --proxy-port $PROXY_PORT " +
+            "--control-ticket ${ControlTicket.value} " +
             ">> $DIR/dsh.log 2>&1 & echo \$! > $DIR/dsh.pid; sleep 1; cat $DIR/dsh.pid 2>/dev/null"
         val pid = RootBootstrap.runAsRootOut(ctx, cmd, LAUNCH_TIMEOUT_MS)
         if (pid.isBlank()) {
@@ -262,6 +263,8 @@ object RootNodeLauncher {
             "server/start.js",
             "--port", DSH_PORT.toString(),
             "--proxy-port", PROXY_PORT.toString(),
+            // 控制面票据（P0-1）：反代用它对 /__dshago/* 做鉴权；页面侧通过 ?ctrl= 携带。
+            "--control-ticket", ControlTicket.value,
         )
         pb.directory(runtimeDir)
         val env = pb.environment()

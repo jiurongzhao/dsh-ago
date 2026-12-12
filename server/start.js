@@ -27,6 +27,7 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const { spawn, spawnSync } = require('child_process');
 const httpProxy = require('http-proxy');
+const { makeCtrlGate } = require('./control-auth.js');
 
 // 注意：dsh 的入口是 <包目录>/lib/bin.js，所以默认值必须指到 dsh 包本身，
 // 而不是 @deepseek-ai 这一层的父目录（子智能体复查时发现的真实缺陷）。
@@ -70,8 +71,20 @@ function argValue(name, fallback) {
   const value = Number.parseInt(raw ?? '', 10);
   return Number.isInteger(value) && value > 0 ? value : fallback;
 }
+/** 从 argv 读字符串值 `--name value`，缺省读环境变量（不把秘密写进命令行时用后者）。 */
+function argString(name, envName) {
+  const index = process.argv.indexOf(name);
+  if (index >= 0) {
+    const raw = process.argv[index + 1];
+    if (typeof raw === 'string' && raw && !raw.startsWith('--')) return raw;
+  }
+  return envName ? process.env[envName] : undefined;
+}
 const DSH_PORT = argValue('--port', 7070);
 const PROXY_PORT = argValue('--proxy-port', 8080);
+// 控制面票据（P0-1）：App 每次启动生成、注入 WebView；未传时门禁关闭以保持兼容。
+const CONTROL_TICKET = argString('--control-ticket', 'DSHAGO_CONTROL_TICKET');
+const ctrlGate = makeCtrlGate(CONTROL_TICKET);
 // 注意：旧的 --term-port（自研 PTY 的 8081）已随注入式终端一起删除。
 // 老脚本仍会传这个参数，argValue 只认已知参数名，未知参数被静默忽略。
 const HOST = '127.0.0.1';
@@ -2492,6 +2505,32 @@ function serveMetrics(req, res) {
   sendModeJson(res, 200, body);
 }
 
+// ------------------------------------------------- 控制面票据门禁（P0-1）
+// /__dshago/* 不依赖上游、却能读 App 控制令牌（bridge.json）、执行命令（operator）、
+// 改会话策略（tier）。HTTP 上没有身份可用，因此要求页面带一个只有 App 知道的票据。
+// metrics 是只读健康检查，保持开放；其余一律要票据（未配置票据时 gate 恒真，见 control-auth.js）。
+function isControlPath(pathname) {
+  if (!pathname.startsWith('/__dshago/')) return false;
+  return pathname !== '/__dshago/metrics';
+}
+function denyControl(req, res, url) {
+  const body = JSON.stringify({ ok: false, error: 'control plane requires ticket' });
+  res.writeHead(401, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+  console.warn(`[start] 控制面 401：${req.method} ${url.pathname}（缺少或错误的控制票据）`);
+}
+
+if (ctrlGate.enabled) {
+  console.log('[start] 控制面票据鉴权已启用：/__dshago/* 需 X-Dshago-Ctrl 头或 ?ctrl=');
+} else {
+  console.warn(`[start] 控制面票据鉴权未启用（${ctrlGate.reason}）：/__dshago/* 对本机所有进程开放`);
+  console.warn('[start] 收紧方法：App 启动 server 时传 --control-ticket <随机串>（或环境变量 DSHAGO_CONTROL_TICKET）');
+}
+
 proxyServer = http.createServer((req, res) => {
   let url;
   try {
@@ -2499,6 +2538,10 @@ proxyServer = http.createServer((req, res) => {
   } catch (error) {
     res.writeHead(400);
     res.end('Bad Request');
+    return;
+  }
+  if (isControlPath(url.pathname) && !ctrlGate.check(req, url)) {
+    denyControl(req, res, url);
     return;
   }
   // 推理模型档位：官方设置页选择器用同源请求读写，不依赖上游 dsh，也不碰 cookie 逻辑。

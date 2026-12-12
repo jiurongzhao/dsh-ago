@@ -267,12 +267,12 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (ready) {
                     hint.visibility = android.view.View.GONE
-                    web.loadUrl(URL)
+                    web.loadUrl(URL_WITH_TICKET)
                 } else {
                     hint.text = "启动超时：请检查是否已登录/网络权限，点此重试"
                     hint.setOnClickListener {
                         hint.visibility = android.view.View.GONE
-                        web.loadUrl(URL)
+                        web.loadUrl(URL_WITH_TICKET)
                     }
                 }
             }
@@ -295,5 +295,11 @@ class MainActivity : Activity() {
 
         /** 反向代理监听地址（server/start.js 的 8080）。 */
         const val URL = "http://127.0.0.1:8080"
+
+        /**
+         * 页面地址 + 控制面票据（P0-1）：插件把 `ctrl` 放到 `X-Dshago-Ctrl` 头里，
+         * 反代据此区分「页面」与「同机其它进程」。
+         */
+        val URL_WITH_TICKET: String get() = URL + ControlTicket.query()
     }
 }

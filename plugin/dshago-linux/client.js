@@ -7,6 +7,15 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const SLOT = 'settings.general.group.display.item';
     const PATH = '/__dshago/linux';
+    /** 控制面票据：App 注入的 `?ctrl=`，用于反代的 /__dshago/* 鉴权。 */
+    const ctrlHeaders = () => {
+      try {
+        const ticket = new URLSearchParams(window.location.search).get('ctrl');
+        return ticket ? { 'x-dshago-ctrl': ticket } : {};
+      } catch (error) {
+        return {};
+      }
+    };
     const CSS = [
       '.dshago-lx-row{display:flex;align-items:center;gap:16px;padding:16px 0;border-bottom:.5px solid var(--dsw-alias-border-l2)}',
       '.dshago-lx-text{display:flex;flex-direction:column;flex:1;gap:4px;min-width:0}',
@@ -21,11 +30,11 @@ window.__ModuleLoader__.load({
       const [msg, setMsg] = useState(null);
       useEffect(() => {
         let alive = true;
-        fetch(PATH).then((r) => r.json()).then((d) => { if (alive) setSt(d); }).catch(() => { if (alive) setSt({ ok: false }); });
+        fetch(PATH, { headers: ctrlHeaders() }).then((r) => r.json()).then((d) => { if (alive) setSt(d); }).catch(() => { if (alive) setSt({ ok: false }); });
         return () => { alive = false; };
       }, []);
       const reset = () => {
-        fetch(PATH, { method: 'POST' }).then((r) => r.json()).then(() => setMsg('已重置，下次启动 App 会重新解压')).catch(() => setMsg('重置失败'));
+        fetch(PATH, { method: 'POST', headers: ctrlHeaders() }).then((r) => r.json()).then(() => setMsg('已重置，下次启动 App 会重新解压')).catch(() => setMsg('重置失败'));
       };
       const desc = st === null ? '读取中…' : st.ready ? `已就绪（payload v${st.version || '?'}）` : '未就绪（启动 App 会自动解压）';
       return h(React.Fragment, null,
