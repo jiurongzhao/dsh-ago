@@ -46,14 +46,16 @@ jobs:
             --bundle --platform=node --format=esm --target=node22 \
             --loader:.node=file --external:'*.node' \
             --outfile=/tmp/bundle/bin.mjs --log-level=warning
-          printf '{"name":"@deepseek-ai/dsh","version":"0.0.0-probe","type":"module"}\n' > /tmp/bundle/package.json
-          ls -lh /tmp/bundle/bin.mjs
+          # bundle 会按 ../package.json 找自身版本号，所以放进 <pkg>/lib/ 布局
+          mkdir -p /tmp/pkg/lib && cp /tmp/bundle/bin.mjs /tmp/pkg/lib/bin.mjs
+          printf '{"name":"@deepseek-ai/dsh","version":"0.0.0-probe","type":"module"}\n' > /tmp/pkg/package.json
+          ls -lh /tmp/pkg/lib/bin.mjs
 
       - name: Run bundle (expect failures — that is the point)
         run: |
           set +e
           mkdir -p /tmp/home
-          timeout 60 node /tmp/bundle/bin.mjs web --port 0 --no-open --host 127.0.0.1 \
+          timeout 60 node /tmp/pkg/lib/bin.mjs web --port 0 --no-open --host 127.0.0.1 \
             > /tmp/run1.log 2>&1
           echo "exit=$?" | tee -a /tmp/run1.log
           head -30 /tmp/run1.log
