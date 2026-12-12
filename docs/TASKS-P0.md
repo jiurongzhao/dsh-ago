@@ -13,7 +13,10 @@
 App 侧 Unix socket + `SO_PEERCRED` 已落地，反代新增 `/__dshago/ctl/*` 走 socket 转发（不带 token）。
 测试：门禁单测 7、集成 8、Unix 转发 7、回退开关 2、冒烟 11，全过；
 Kotlin 全量编译校验通过（`scripts/check-app-compile.sh`，99 个 class）。
-剩余：真机运行验证（需要带 runtime 资产的完整 APK，仓库里没有那 249 MB 资产）。
+真机验证（2026-12-12，CI 出包 + `pm install`，设备 root）：门禁 401/200 生效；
+抽象 socket `@dshago-control` 可连；以 root 经 socket 调 `/status` 返回 200 JSON（无 token）。
+剩余：runtime 资产里的 start.js 是旧版（本次改动在仓库代码里），App 更新 runtime 后才会带上；
+另发现首启换入后 bridge 文件落在 `runtime.prev`（旧目录），需在下一次迭代修。
 
 ### 背景
 

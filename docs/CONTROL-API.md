@@ -20,10 +20,13 @@
 TCP 18091 上的 token 只能证明「调用方拿到过 bridge 文件」，证明不了 uid：同机任意 App 只要读到
 token 就能调 `/v1/root-exec`。因此 App 侧另开一条本机 Unix socket：
 
-- 路径：`<filesDir>/control.sock`（`filesDir` 是 0700，其它 App 进不去），再 `chmod 0600`；
+- 名称：抽象命名空间 `@dshago-control`（Android 没有公开的文件系统命名空间服务端 API，
+  `LocalServerSocket(String)` 只支持抽象命名空间；因此靠 `SO_PEERCRED` 而不是文件权限做门禁）；
 - 连接时读 `SO_PEERCRED`，**只放行本 App uid 与 root**，其余直接关闭并记一条日志；
 - 复用同一套 HTTP 解析与 `route()`，所以 `/v1/*`、`/status`、`/check`、`/apply` 都可用；
-- bridge 文件多一个 `unix` 字段（`{"port":…,"token":…,"unix":"/data/…/control.sock"}`）。
+- bridge 文件多一个 `unix` 字段（`{"port":…,"token":…,"unix":"\u0000dshago-control"}`，
+  前缀 `\0` 是 Linux 抽象 socket 在 Node/libuv 里的写法）；
+- 该通道上的请求视为「已授权」：对端 uid 在 accept 时已校验（本 App 或 root），不再要求 token。
 
 反代据此新增只读转发口：
 
