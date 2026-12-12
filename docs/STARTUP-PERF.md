@@ -124,3 +124,19 @@ esbuild @deepseek-ai/dsh/lib/bin.js --bundle --platform=node --format=esm \
 
 真正的瓶颈也不在解压：zstd 解压 1.4 s，而下载 184 MB 用了 61 s。
 所以优化方向是「更小的下载」或「更好的镜像」，而不是 bundle。
+
+### 这个结论在 CI 里可复现
+
+新增 `.github/workflows/bundle-probe.yml`（workflow_dispatch，只产诊断）：
+下载 runtime → esbuild 打单文件 → 真跑一次 → 上传日志。实测输出：
+
+```
+-rw-r--r-- 2.9M bin.mjs
+dsh: skipping profile bundle "@deepseek-ai/dsh-base": cannot resolve … from the dsh installation
+dsh: skipping profile bundle "@deepseek-ai/dsh-web-app": cannot resolve …
+dsh: fatal uncaught exception: Cannot find module 'node-addon-require-builtin'
+```
+
+即：官方的 esbuild 配置（`.node` loader + `external: ['*.node']`）是必要条件，
+但不是充分条件——DSH 的插件/profile 是**运行时按包名解析并读包内 yml/json 资产**的，
+单文件 bundle 必须额外提供桩包与资产目录，收益接近为零。
