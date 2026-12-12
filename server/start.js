@@ -88,7 +88,10 @@ function argValueOrZero(name, fallback) {
   const value = Number.parseInt(raw ?? '', 10);
   return Number.isInteger(value) && value >= 0 ? value : fallback;
 }
-const DSH_PORT = argValue('--port', 7070);
+// DSHAGO_PORT_AUTO=1（App 默认设置）时，上游 dsh 也用系统分配端口，避免和主实例抢 7070。
+const DSH_PORT = argValueOrZero('--port', String(process.env.DSHAGO_PORT_AUTO ?? '') === '1' ? 0 : 7070);
+// 上游 dsh 的实际端口：--port 0 时由 dsh 自己分配并打印，解析后回填。
+let ACTUAL_DSH_PORT = DSH_PORT;
 const PROXY_PORT = argValueOrZero('--proxy-port', 8080);
 // 实际监听端口：--proxy-port 0 时由内核分配，listen 后才知道；所有 authority/URL 都跟随它。
 let ACTUAL_PROXY_PORT = PROXY_PORT;
@@ -1674,6 +1677,13 @@ function whenTokenReady() {
   });
 }
 function scanToken(text) {
+  // --port 0：dsh 打印 `dsh web: http://127.0.0.1:<port>/?token=…`，端口要从这里回填。
+  const pm = /http:\/\/127\.0\.0\.1:(\d+)\/\?token=/.exec(text);
+  if (pm && pm[1] && Number(pm[1]) !== ACTUAL_DSH_PORT) {
+    ACTUAL_DSH_PORT = Number(pm[1]);
+    BOOT_MARKS.dshPort = ACTUAL_DSH_PORT;
+    console.log(`[start] 上游 dsh 实际端口：${ACTUAL_DSH_PORT}`);
+  }
   // 取文本里「最后一个」token：stdout 是流式的，缓冲窗口里可能同时残留旧 token，
   // 只取第一个会在 token 轮换后把旧值又写回去。
   const re = /[?&]token=([A-Za-z0-9_\-]+)/g;
@@ -1762,7 +1772,7 @@ function handshakeOnce() {
     const settle = (value) => { if (!settled) { settled = true; resolve(value); } };
     const request = http.request({
       host: webHost,
-      port: DSH_PORT,
+      port: ACTUAL_DSH_PORT,
       method: 'GET',
       path: `/?token=${encodeURIComponent(upstreamToken)}`,
       headers: { host: PROXY_AUTHORITY, accept: 'text/html,application/xhtml+xml', connection: 'close' },
@@ -1814,7 +1824,7 @@ async function fetchUpstreamRaw(pathname, method = 'GET') {
   return new Promise((resolve, reject) => {
     const req = http.request({
       host: webHost,
-      port: DSH_PORT,
+      port: ACTUAL_DSH_PORT,
       method,
       path: pathname,
       headers: {
@@ -1935,7 +1945,7 @@ function forwardHttp(req, res, targetUrl, attempt, cleanUrl) {
   const headers = forwardHeaders(req);
   const upstreamReq = http.request({
     host: webHost,
-    port: DSH_PORT,
+    port: ACTUAL_DSH_PORT,
     method: req.method,
     path: targetUrl,
     headers,
@@ -1991,7 +2001,7 @@ function forwardHttp(req, res, targetUrl, attempt, cleanUrl) {
 
 // WebSocket 升级仍交给 http-proxy（只需在调用前改好 Host / cookie 头）。
 proxy = httpProxy.createProxyServer({
-  target: `http://${webHost}:${DSH_PORT}`,
+  target: `http://${webHost}:${ACTUAL_DSH_PORT}`,
   ws: true
 });
 proxy.on('error', (error, req, res) => {
@@ -2574,7 +2584,7 @@ function serveMetrics(req, res) {
     uptimeSec: Math.round(process.uptime()),
     node: process.version,
     platform: process.platform,
-    ports: { dsh: DSH_PORT, proxy: ACTUAL_PROXY_PORT },
+    ports: { dsh: ACTUAL_DSH_PORT, proxy: ACTUAL_PROXY_PORT },
     tier: MEMBRANE_TIER,
     rootState: ROOT_STATE || null,
     dsh: {
@@ -2713,7 +2723,7 @@ proxyServer.on('upgrade', (req, socket, head) => {
     .then(async () => {
       await ensureSessionCookie();
       prepareUpgradeHeaders(req);
-      proxy.ws(req, socket, head);
+      proxy.ws(req, socket, head, { target: `http://${webHost}:${ACTUAL_DSH_PORT}` });
     })
     .catch(() => { if (!socket.destroyed) socket.destroy(); });
 });
