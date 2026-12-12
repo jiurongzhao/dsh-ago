@@ -2035,6 +2035,8 @@ const BRIDGE_FILE_NAME = 'dshago-bridge.json';
 const BRIDGE_ROUTE = '/__dshago/bridge.json';
 const BRIDGE_CTL_ROUTE = '/__dshago/ctl';
 const LINUX_ROUTE = '/__dshago/linux';
+const PAUSE_ROUTE = '/__dshago/pause';
+const RESUME_ROUTE = '/__dshago/resume';
 
 /**
  * 读 App 写的 bridge 文件并校验；合法返回 {port, token, unix?}，否则 null。
@@ -2061,6 +2063,38 @@ function readBridgeFile() {
     && rawUnix.length <= 256
     && (abstract ? rawUnix.indexOf('\0', 1) === -1 : !rawUnix.includes('\0'));
   return unixOk ? { port, token, unix: rawUnix } : { port, token };
+}
+
+/**
+ * /__dshago/pause 与 /__dshago/resume（#82）：整进程暂停/恢复 dsh 子进程。
+ *
+ * 用途：更新/备份前想让引擎停一下但不想杀掉会话时，SIGSTOP 冻结、SIGCONT 继续；
+ * 冻结期间上游不响应，本反代对普通请求直接 503（避免浏览器以为页面挂了）。
+ */
+let upstreamPaused = false;
+function servePause(req, res, url) {
+  if (req.method !== 'POST') {
+    res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8', Allow: 'POST' });
+    res.end(JSON.stringify({ ok: false, error: 'method not allowed' }));
+    return;
+  }
+  const pid = dshChild && dshChild.pid;
+  if (!pid) {
+    res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ ok: false, error: 'dsh child not running' }));
+    return;
+  }
+  const pause = url.pathname === PAUSE_ROUTE;
+  try {
+    process.kill(pid, pause ? 'SIGSTOP' : 'SIGCONT');
+    upstreamPaused = pause;
+    console.log(`[start] 引擎已${pause ? '暂停' : '恢复'}（pid=${pid}）`);
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ ok: true, paused: pause, pid }));
+  } catch (error) {
+    res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ ok: false, error: error.message }));
+  }
 }
 
 /**
@@ -2667,6 +2701,10 @@ proxyServer = http.createServer((req, res) => {
     denyControl(req, res, url);
     return;
   }
+  if (url.pathname === PAUSE_ROUTE || url.pathname === RESUME_ROUTE) {
+    servePause(req, res, url);
+    return;
+  }
   // 控制调用转发（P0-1）：有 Unix socket 时不经 TCP、不需要 token。
   if (url.pathname === BRIDGE_CTL_ROUTE || url.pathname.startsWith(`${BRIDGE_CTL_ROUTE}/`)) {
     serveControlProxy(req, res, url);
@@ -2711,6 +2749,13 @@ proxyServer = http.createServer((req, res) => {
     serveLinux(req, res);
     return;
   }
+  // 引擎被显式暂停时，普通请求直接 503（#82），不要让浏览器干等。
+  if (upstreamPaused) {
+    res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '5' });
+    res.end('engine paused\n');
+    return;
+  }
+
   // 熔断打开时直接 503，不必等握手超时（#74）；控制面路由在上面已经处理完。
   if (upstreamBreaker && url.pathname.startsWith('/__dshago/') === false) {
     if (!upstreamBreaker.allow()) {
