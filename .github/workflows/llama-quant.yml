@@ -1,0 +1,140 @@
+name: Build DeepSeek 1.5B GGUF (official → imatrix → quantize)
+
+# 官方权重的完整离线流水线（重计算放 CI，不再在手机上跑）：
+#   safetensors → F16 GGUF → imatrix 校准 → IQ4_XS / 混合精度 Q4_K_M
+# 产物发到 release `llm-deepseek-qwen1.5b`，手机按需下载。
+#
+# 为什么不用手机跑：设备 8 GB 内存，F16 3.4 GB + imatrix + 编译会触发 swap 抖动，
+# 整机卡死（实测过）。CI runner 内存充足，且可复现。
+
+on:
+  workflow_dispatch:
+    inputs:
+      chunks:
+        description: 'imatrix 校准块数'
+        required: false
+        default: '100'
+      model_repo:
+        description: 'HF 模型仓库'
+        required: false
+        default: 'deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B'
+
+permissions:
+  contents: write
+
+jobs:
+  quantize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install deps
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake build-essential python3-pip python3-venv
+          python3 -m venv .venv
+          . .venv/bin/activate
+          pip install -q --disable-pip-version-check --index-url https://download.pytorch.org/whl/cpu torch
+          pip install -q --disable-pip-version-check gguf transformers sentencepiece safetensors numpy
+
+      - name: Clone llama.cpp
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/ggml-org/llama.cpp /tmp/llama
+          cd /tmp/llama && git log --oneline -1
+
+      - name: Build host tools
+        run: |
+          set -euo pipefail
+          cmake -S /tmp/llama -B /tmp/build -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_NATIVE=ON -DGGML_OPENMP=ON -DLLAMA_CURL=OFF \
+            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF
+          cmake --build /tmp/build --target llama-imatrix llama-quantize -j "$(nproc)"
+
+      - name: Fetch official weights
+        run: |
+          set -euo pipefail
+          REPO="${{ inputs.model_repo }}"
+          mkdir -p /tmp/model
+          BASE=""
+          for candidate in "https://hf-mirror.com" "https://huggingface.co"; do
+            if curl -sSfI -m 20 "$candidate/$REPO/resolve/main/config.json" >/dev/null 2>&1; then BASE="$candidate"; break; fi
+          done
+          [ -n "$BASE" ] || { echo "无法访问 HF 镜像"; exit 1; }
+          echo "base=$BASE"
+          for f in config.json generation_config.json tokenizer.json tokenizer_config.json model.safetensors; do
+            curl -sSL --retry 3 -o "/tmp/model/$f" "$BASE/$REPO/resolve/main/$f"
+          done
+          ls -l /tmp/model
+          sha256sum /tmp/model/model.safetensors | tee /tmp/model/WEIGHTS.sha256
+
+      - name: Convert to F16 GGUF
+        run: |
+          set -euo pipefail
+          . .venv/bin/activate
+          export PYTHONPATH=/tmp/llama/gguf-py
+          python /tmp/llama/convert_hf_to_gguf.py /tmp/model --outfile /tmp/f16.gguf --outtype f16
+          ls -lh /tmp/f16.gguf
+
+      - name: Build imatrix calibration corpus
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          root = Path('.')
+          parts = []
+          for pat in ('docs/*.md', '*.md', 'server/*.js', 'scripts/*.sh'):
+              for f in sorted(root.glob(pat)):
+                  t = f.read_text(errors='ignore')
+                  if len(t) > 200: parts.append(t)
+          text = '\n\n'.join(parts)
+          while len(text) < 800_000: text += '\n\n' + text
+          Path('/tmp/calib.txt').write_text(text[:1_000_000])
+          print('calib chars:', len(text[:1_000_000]))
+          PY
+
+      - name: imatrix
+        run: |
+          set -euo pipefail
+          /tmp/build/bin/llama-imatrix -m /tmp/f16.gguf -f /tmp/calib.txt \
+            -o /tmp/imatrix.dat -c 512 -b 512 --chunks "${{ inputs.chunks }}" -t "$(nproc)"
+          ls -lh /tmp/imatrix.dat
+
+      - name: Quantize (mixed precision + IQ4_XS)
+        run: |
+          set -euo pipefail
+          Q=/tmp/build/bin/llama-quantize
+          # 混合精度：注意力 q8_0，FFN 走 Q4_K_M（实测速度无损、质量更稳）
+          $Q --imatrix /tmp/imatrix.dat \
+             --tensor-type attn_q=q8_0 --tensor-type attn_k=q8_0 \
+             --tensor-type attn_v=q8_0 --tensor-type attn_output=q8_0 \
+             /tmp/f16.gguf /tmp/model-mixq8-q4km.gguf Q4_K_M
+          # 同尺寸更高质量的 IQ4_XS（需要 imatrix）
+          $Q --imatrix /tmp/imatrix.dat /tmp/f16.gguf /tmp/model-iq4xs.gguf IQ4_XS
+          ls -lh /tmp/model-*.gguf
+          cd /tmp && sha256sum model-*.gguf > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Publish release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: llm-deepseek-qwen1.5b
+          name: DeepSeek-R1-Distill-Qwen-1.5B GGUF (official, self-quantized)
+          prerelease: true
+          files: |
+            /tmp/model-mixq8-q4km.gguf
+            /tmp/model-iq4xs.gguf
+            /tmp/SHA256SUMS.txt
+            /tmp/model/WEIGHTS.sha256
+          generate_release_notes: false
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: deepseek-1.5b-gguf
+          path: |
+            /tmp/model-*.gguf
+            /tmp/SHA256SUMS.txt
+            /tmp/model/WEIGHTS.sha256
+          retention-days: 14
