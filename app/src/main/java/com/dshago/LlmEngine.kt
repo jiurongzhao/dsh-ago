@@ -191,7 +191,7 @@ object LlmEngine {
                 port = 0
                 return json("ok" to false, "error" to "健康检查超时（见 llm/server.log）")
             }
-            val pid = processId(proc)
+            val pid = pidOf(proc)
             this.pid = pid
             startedAt = System.currentTimeMillis()
             lastActivityAt = startedAt
@@ -224,11 +224,6 @@ object LlmEngine {
         for ((k, v) in pairs) o.put(k, v)
         return o
     }
-
-    /** Android 的 java.lang.Process 没有 pid()（Java 9 API），用反射兜底。 */
-    private fun processId(p: Process): Long = runCatching {
-        Process::class.java.getMethod("pid").invoke(p) as Long
-    }.getOrDefault(0L)
 
     private fun waitHealthy(p: Int): Boolean {
         val deadline = System.currentTimeMillis() + HEALTH_TIMEOUT_MS

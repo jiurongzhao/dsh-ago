@@ -134,3 +134,20 @@ eval time = 1280.96 ms / 60 tokens (46.06 tokens per second)
 **TTFT 4245 ms → 206 ms（20.6×）**。DSH 每轮都带同一份 system prompt + 工具 schema，
 这个收益会直接体现在对话手感上；这也是 vLLM PagedAttention / SGLang RadixAttention
 那套「前缀共享」思想在单机上的最小可用版。
+
+## App uid 下的真实吞吐（#167 验证）
+
+同一模型（官方 Q4_K_M）、同一参数，唯一区别是运行身份：
+
+| 运行身份 | decode | prefill | 备注 |
+|---|---|---|---|
+| root（tsu，`--prio 2` 可用） | 44.4–44.6 tok/s | 178–192 tok/s | 之前所有数据 |
+| **App uid（`/llm/start` 拉起）** | **42.5–42.8 tok/s** | **145.9 tok/s** | `--prio` 被拒（EPERM），去掉后只差 ~4% |
+
+关键差异与修正：
+
+1. `--prio 2` 在 App uid 下 `Operation not permitted` → 已从启动参数移除；
+2. 默认按模型 131k 上下文分配 KV → 显式 `-c 8192` 限制内存；
+3. 加载模式用 `-lm dio`（root 下实测略优，App uid 下同样可用）。
+
+结论：**App uid 的代价主要在 prefill（−23%），decode 基本不掉（−4%）**。
