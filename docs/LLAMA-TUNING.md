@@ -83,3 +83,29 @@ llama-server -m <main.gguf> -t 6 -lm dio -ub 512 --prio 2 \
 - 想再快只剩两条：更激进的量化（IQ4_XS 同尺寸更高质量、或 Q3/IQ3 换速度）
   与**任务相关**的投机解码；
 - 7B/V2-Lite 在这台机器上只适合做流式可行性实验。
+
+## 官方权重重转与量化（2026-12-12）
+
+- 权重：`deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B` 官方 `model.safetensors`
+  （3,554,214,621 B，与服务端下载件 sha256 一致）
+- 转换：llama.cpp `convert_hf_to_gguf.py`（commit 0528f5a）→ F16 GGUF 3.4 GB
+- 量化：设备上 `llama-quantize ... Q4_K_M` → **1059.89 MiB（5.0031 BPW）**，耗时 33.9 s
+- 产物 sha256：`912da40122087b5fe040845df47da84600327d47293cc7718b932e96b4df63c1`（1117320576 B）
+
+| 模型 | prefill | decode |
+|---|---|---|
+| 官方重转 Q4_K_M | 182.8 tok/s | 44.4 tok/s |
+| 社区 Q4_K_M | 177.8 tok/s | 43.1 tok/s |
+
+两者同尺寸同架构，速度一致（差异在测量噪声内），但官方路线**可复现、可签名**。
+
+生成冒烟（`llama-server` + `/v1/chat/completions`）：
+
+```
+reasoning_content: 首先，我需要明确问题：1加1等于几？…
+content: **解答：** 1 + 1 = \boxed{2}
+eval time = 1280.96 ms / 60 tokens (46.06 tokens per second)
+```
+
+注意：R1-Distill 的输出在 `reasoning_content`（思考）与 `content`（答案）两个字段，
+接入 DSH 时要在 provider 层把两者按需拼接或分流。
