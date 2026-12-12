@@ -29,6 +29,8 @@ on:
 
 permissions:
   contents: read
+  id-token: write        # cosign keyless + attestation 都要 OIDC
+  attestations: write    # actions/attest-build-provenance
 
 jobs:
   build-apk:
@@ -47,16 +49,30 @@ jobs:
         with:
           packages: platforms;android-34 build-tools;34.0.0 ndk;27.2.12479018
 
-      - name: Download Kotlin compiler 1.9.22
+      - name: Cache Kotlin compiler (#98)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/dshago-kotlin
+          key: kotlin-compiler-1.9.22-${{ runner.os }}
+
+      - name: Install Kotlin compiler 1.9.22 (cached, #98)
         run: |
           set -euo pipefail
-          curl -sSL -o "$RUNNER_TEMP/kotlin-compiler-1.9.22.zip" \
-            "https://github.com/JetBrains/kotlin/releases/download/v1.9.22/kotlin-compiler-1.9.22.zip"
-          python3 - "$RUNNER_TEMP/kotlin-compiler-1.9.22.zip" "$RUNNER_TEMP" <<'PY'
+          CACHE="$HOME/.cache/dshago-kotlin"
+          if [ -x "$CACHE/kotlinc/bin/kotlinc" ]; then
+            echo "命中缓存：$CACHE"
+          else
+            mkdir -p "$CACHE"
+            curl -sSL -o "$RUNNER_TEMP/kotlin.zip" \
+              "https://github.com/JetBrains/kotlin/releases/download/v1.9.22/kotlin-compiler-1.9.22.zip"
+            python3 - "$RUNNER_TEMP/kotlin.zip" "$CACHE" <<'PY'
           import sys, zipfile
           zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
           PY
-          chmod +x "$RUNNER_TEMP/kotlinc/bin/"*
+            chmod +x "$CACHE/kotlinc/bin/"*
+          fi
+          mkdir -p "$RUNNER_TEMP"
+          ln -sfn "$CACHE/kotlinc" "$RUNNER_TEMP/kotlinc"
           "$RUNNER_TEMP/kotlinc/bin/kotlinc" -version
 
       - name: Download runtime.tar.zst asset
@@ -179,11 +195,43 @@ jobs:
           ls -la "$OUT_APK"
           echo "signing: ${SIGNED:-unknown}"
 
+      - name: SBOM (#96)
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: spdx-json
+          output-file: ${{ runner.temp }}/sbom.spdx.json
+          artifact-name: sbom-spdx
+          upload-artifact: false
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+        with:
+          cosign-release: 'v2.4.1'
+
+      - name: Sign APK digest (keyless, #95)
+        run: |
+          set -euo pipefail
+          cosign sign-blob --yes \
+            --output-signature "$RUNNER_TEMP/com.dshago.apk.sig" \
+            --output-certificate "$RUNNER_TEMP/com.dshago.apk.pem" \
+            "$OUT_APK"
+          ls -l "$RUNNER_TEMP"/com.dshago.apk.*
+
+      - name: Build provenance (#94)
+        uses: actions/attest-build-provenance@v1
+        with:
+          subject-path: ${{ env.OUT_APK }}
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: com.dshago-apk
-          path: ${{ env.OUT_APK }}
+          path: |
+            ${{ env.OUT_APK }}
+            ${{ runner.temp }}/com.dshago.apk.sig
+            ${{ runner.temp }}/com.dshago.apk.pem
+            ${{ runner.temp }}/sbom.spdx.json
           if-no-files-found: error
           retention-days: 7
 
@@ -204,5 +252,9 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           name: DSH AGO ${{ github.ref_name }}
-          files: dist/com.dshago.apk
+          files: |
+            dist/com.dshago.apk
+            dist/com.dshago.apk.sig
+            dist/com.dshago.apk.pem
+            dist/sbom.spdx.json
           generate_release_notes: false
