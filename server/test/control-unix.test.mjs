@@ -120,6 +120,12 @@ try {
   check('路径到达 App 侧', seen.paths.some((p) => p && p.endsWith('/status')), JSON.stringify(seen.paths));
 
   // 未编码的 ../ 会被 URL 解析器归一掉，因此不会进入 ctl 转发分支（上游 404）
+  // 请求合并（#46）：5 个并发相同 GET 只应打上游一次
+  const before = seen.paths.filter((p) => p === '/status').length;
+  await Promise.all(Array.from({ length: 5 }, () => request('/__dshago/ctl/status', { 'x-dshago-ctrl': TICKET })));
+  const after = seen.paths.filter((p) => p === '/status').length;
+  check('5 个并发 GET 合并为 1 次上游请求', after - before === 1, `upstream=${after - before}`);
+
   const norm = await request('/__dshago/ctl/../etc/passwd', { 'x-dshago-ctrl': TICKET });
   check('归一化后的 ../ 不会被转发到 App', norm.status === 404 && !seen.paths.some((p) => p && p.includes('passwd')), `status=${norm.status}`);
 

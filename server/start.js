@@ -31,6 +31,8 @@ const { makeCtrlGate } = require('./control-auth.js');
 const rateLimit = require('./rate-limit.js');
 const circuitBreaker = require('./circuit-breaker.js');
 const featureFlags = require('./flags.js');
+const { createSingleFlight } = require('./single-flight.js');
+const controlSingleFlight = createSingleFlight();
 const structuredLog = require('./structured-log.js');
 
 // 统一开关（#79）：先解析，再按开关启用结构化日志（#72）与其它特性。
@@ -112,6 +114,13 @@ const ctrlGate = makeCtrlGate(CONTROL_TICKET_OFF ? undefined : CONTROL_TICKET);
 // 控制面限流（#81）：默认 120 次/分钟、突发 40；DSHAGO_RATE_LIMIT=0 关闭。
 const controlLimiter = rateLimit.fromEnv({ DSHAGO_RATE_LIMIT: String(FLAGS['rate-limit']) });
 // 上游熔断（#74）：连续失败后快速失败，避免每个请求都等握手超时。
+// 上游连接复用（#38）：显式 keep-alive agent，替代 Node 默认的 no-keepAlive。
+const upstreamAgent = new http.Agent({
+  keepAlive: true,
+  maxSockets: Math.max(1, FLAGS['keepalive']),
+  maxFreeSockets: Math.max(1, Math.min(8, FLAGS['keepalive'])),
+  timeout: 30_000,
+});
 const upstreamBreaker = FLAGS['breaker']
   ? circuitBreaker.createBreaker({ failuresToOpen: FLAGS['breaker-threshold'], openMs: FLAGS['breaker-open-ms'] })
   : null;
@@ -1788,6 +1797,7 @@ function handshakeOnce() {
     let settled = false;
     const settle = (value) => { if (!settled) { settled = true; resolve(value); } };
     const request = http.request({
+      agent: upstreamAgent,
       host: webHost,
       port: ACTUAL_DSH_PORT,
       method: 'GET',
@@ -1841,6 +1851,7 @@ async function fetchUpstreamRaw(pathname, method = 'GET') {
   await ensureSessionCookie(false)
   return new Promise((resolve, reject) => {
     const req = http.request({
+      agent: upstreamAgent,
       host: webHost,
       port: ACTUAL_DSH_PORT,
       method,
@@ -1962,6 +1973,7 @@ function relayResponse(res, upstreamRes) {
 function forwardHttp(req, res, targetUrl, attempt, cleanUrl) {
   const headers = forwardHeaders(req);
   const upstreamReq = http.request({
+    agent: upstreamAgent,
     host: webHost,
     port: ACTUAL_DSH_PORT,
     method: req.method,
@@ -2112,6 +2124,28 @@ function servePause(req, res, url) {
  * 有 Unix socket 时走 socketPath —— 对端 uid 由 App 用 SO_PEERCRED 校验，反代本身就以 App uid
  * 运行，因此不需要把 token 交给页面；没有 socket 时退回 TCP + token（保持旧行为）。
  */
+/** 读取控制面 GET 响应到内存（合并请求需要可重放；上限 1MB，超限拒绝）。 */
+function fetchControlBuffered(options) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ ...options, agent: undefined }, (up) => {
+      const chunks = [];
+      let size = 0;
+      up.on('data', (chunk) => {
+        size += chunk.length;
+        if (size > 1024 * 1024) {
+          up.destroy(new Error('control response too large'));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      up.on('end', () => resolve({ status: up.statusCode || 502, headers: up.headers, body: Buffer.concat(chunks) }));
+      up.on('error', reject);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
 function serveControlProxy(req, res, url) {
   const bridge = readBridgeFile();
   if (!bridge) {
@@ -2145,6 +2179,27 @@ function serveControlProxy(req, res, url) {
   };
   if (bridge.unix) options.socketPath = bridge.unix;
   else { options.host = '127.0.0.1'; options.port = bridge.port; }
+
+  // 只读 GET 做请求合并（#46）：同一 path+query 的在飞请求只打上游一次。
+  if (req.method === 'GET') {
+    const key = `${target}${search}`;
+    controlSingleFlight
+      .run(key, () => fetchControlBuffered(options))
+      .then((result) => {
+        res.writeHead(result.status, result.headers);
+        res.end(result.body);
+      })
+      .catch((error) => {
+        const body = JSON.stringify({ ok: false, error: `control upstream error: ${error.code || error.message}` });
+        res.writeHead(502, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(body),
+          'Cache-Control': 'no-store',
+        });
+        res.end(body);
+      });
+    return;
+  }
 
   const upstream = http.request(options, (up) => {
     res.writeHead(up.statusCode || 502, up.headers);
@@ -2862,6 +2917,7 @@ function shutdown(exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   if (proxyServer) proxyServer.close();
+  try { upstreamAgent.destroy(); } catch { /* ignore */ }
   if (proxy) proxy.close();
   if (dshChild && !dshChild.killed) dshChild.kill('SIGTERM');
   // FUSE 视图：先 SIGTERM 守护进程（其信号处理器会 umount2(MNT_DETACH)），再兜底 umount。
