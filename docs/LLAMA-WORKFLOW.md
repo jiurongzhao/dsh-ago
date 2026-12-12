@@ -45,3 +45,43 @@ DSH 每轮都带同一份 system prompt + 工具 schema，这个收益直接体�
 - 每轮复用同一 slot（`--cache-idle-slots`），system prompt 前缀不变以命中缓存；
 - 工具清单变化时清 slot / 换 grammar；
 - 输出仍要过一遍 JSON schema 校验（语法合法 ≠ 语义正确），失败一次就回退到「文本解释 + 人工工具选择」。
+
+## 4. JSON Schema 约束（比手写 GBNF 更适合 DSH）
+
+这份构建的 `llama-server` 支持：
+
+- 服务级默认：`-j/--json-schema <schema>` 或 `--json-schema-file <file>`；
+- **每请求覆盖**：`/completion` body 里带 `json_schema` 字段（实测生效，适合按工具动态换 schema）。
+
+实测（同一模板、5 个工具调用 prompt）：
+
+| 方式 | schema 合法率 |
+|---|---|
+| 无约束 | 0/5（输出散文） |
+| 手写 GBNF（扁平、枚举工具名） | 5/5 |
+| **JSON Schema（`enum` 工具名 + 固定参数）** | **5/5** |
+
+注意：`/v1/chat/completions` 不识别 `grammar`/`json_schema`（传了返回空），必须走 `/completion` + 手工模板。
+
+### 代价：约束解码慢约 30%
+
+固定 5 个 prompt，按服务端 timings 归一：
+
+| 方式 | decode tok/s |
+|---|---|
+| 无约束 | 30.4 |
+| 加 JSON Schema | 21.4 |
+
+（1.5B 小模型上 grammar 的逐 token 掩码开销占比高；schema 越复杂越慢。
+用「枚举 + 扁平参数」的小 schema 可以少付这个税。）
+
+**净收益判断**：小模型无约束时工具调用合法率接近 0，一次重试的成本远超 30%，
+所以约束解码在工具调用路径上**净赚**；自由文本对话路径则不该开。
+
+### 集成约定
+
+1. provider 层用 `/completion` + Qwen 模板 + 每请求 `json_schema`；
+2. schema 由 DSH 的工具定义**自动生成**（它们本来就是 JSON Schema），不手写 GBNF；
+3. 每个工具的参数用 `oneOf` 绑定，避免「read_file 却带 cmd 参数」这类语义错配；
+4. 输出再做一次语义校验（schema 合法 ≠ 参数正确），失败回退文本解释；
+5. 已知边界：`ignore_eos=true` + schema 会 400，不要这么调。
