@@ -49,3 +49,29 @@ CI 新增 `runtime_mode=download`：APK 5.6 MB，assets 只有 `runtime-source.j
 
 代价：APK 从 5.6 MB（纯下载模式）涨到 113 MB，因为 node(48 MB)+icudata(32 MB)
 等库改为 STORED 放进 `lib/`。想两头兼顾只能后续把 runtime 里的 node/lib 去掉。
+
+
+## 首启下载的实测链路（2026-12-12）
+
+各来源从这台云手机实测的速度：
+
+| 来源 | 速度 | 182 MB 耗时 |
+|---|---|---|
+| github.com 直连 | ~20 KB/s | 2.5 小时 |
+| ghfast.top 代理 | ~67 KB/s | 45 分钟 |
+| **自建 SWAS 镜像（39.106.131.12:80）** | **~3.0 MB/s** | **约 60 秒** |
+
+做法：让云服务器（同一台 frps，cn-beijing）去 GitHub 拉（服务器侧 3.77 MB/s），
+再用 `python3 -m http.server 80` 静态托管（80 端口本来就在防火墙白名单里）；
+CI 用 `runtime_url` 输入把地址写进 `runtime-source.json`。
+
+首启实测（download 模式 + jniLibs）：
+
+- 下载 182 MB：60 s（sha256 校验通过）
+- 解压：~10 s，且**跳过 `bin/node` 与 `lib/`**（已在 jniLibs）——解压后 runtime 594 MB，
+  比不跳过少写 ~96 MB
+- node 启动失败：`EADDRINUSE 127.0.0.1:8080`（本机 8080 被 Cortex 终端占用，环境冲突）
+- 快速失败生效：node 退出后 **1 s** 判定失败，不再等 20 s
+
+> 注意：服务器上现在是临时的 `python3 -m http.server`（无 TLS、单线程）。
+> 长期应换 nginx 或对象存储 + CDN；`runtime_url` 已经是可配置项，换地址不用改代码。
