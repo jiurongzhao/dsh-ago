@@ -12,6 +12,10 @@ on:
         description: '下载 runtime.tar.zst 的 tag（release asset）'
         required: true
         default: 'v0.2.17'
+      runtime_mode:
+        description: 'bundled=打进 APK；download=APK 只带来源清单，首启下载'
+        required: false
+        default: 'bundled'
   workflow_call:
     inputs:
       runtime_tag:
@@ -55,13 +59,29 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ inputs.runtime_tag || 'v0.2.17' }}"
+          MODE="${{ inputs.runtime_mode || 'bundled' }}"
           URL="https://github.com/jiurongzhao/dsh-ago/releases/download/${TAG}/runtime.tar.zst"
-          echo "runtime_tag=$TAG"
-          echo "url=$URL"
+          echo "runtime_tag=$TAG mode=$MODE"
           mkdir -p app/src/main/assets
-          curl -sSL -o app/src/main/assets/runtime.tar.zst "$URL"
-          ls -la app/src/main/assets/runtime.tar.zst
-          sha256sum app/src/main/assets/runtime.tar.zst
+          if [ "$MODE" = "download" ]; then
+            # 下载模式：APK 不带 runtime，只带一份来源清单；App 首启按它下载+校验。
+            curl -sSL -o "$RUNNER_TEMP/runtime.tar.zst" "$URL"
+            SHA="$(sha256sum "$RUNNER_TEMP/runtime.tar.zst" | cut -d' ' -f1)"
+            printf '{"url":"%s","sha256":"%s"}\n' "$URL" "$SHA" > app/src/main/assets/runtime-source.json
+            cat app/src/main/assets/runtime-source.json
+          else
+            curl -sSL -o app/src/main/assets/runtime.tar.zst "$URL"
+            ls -la app/src/main/assets/runtime.tar.zst
+            sha256sum app/src/main/assets/runtime.tar.zst
+            cp app/src/main/assets/runtime.tar.zst "$RUNNER_TEMP/runtime.tar.zst"
+          fi
+          # node 二进制与共享库放进 jniLibs：安装时由 PackageManager 解压到 nativeLibraryDir，
+          # 首启不用再解压这几百 MB 里最可执行的一部分（$ORIGIN 依赖同目录的库）。
+          mkdir -p "$RUNNER_TEMP/rt" app/src/main/jniLibs/arm64-v8a
+          zstd -d -c "$RUNNER_TEMP/runtime.tar.zst" | tar -x -C "$RUNNER_TEMP/rt" bin/node lib
+          cp "$RUNNER_TEMP/rt/bin/node" app/src/main/jniLibs/arm64-v8a/libnode.so
+          cp -r "$RUNNER_TEMP/rt/lib/." app/src/main/jniLibs/arm64-v8a/
+          ls -la app/src/main/jniLibs/arm64-v8a | head -8
 
       - name: Build APK (scripts/manual-build.sh)
         run: |

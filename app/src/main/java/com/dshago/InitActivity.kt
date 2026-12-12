@@ -41,9 +41,6 @@ class InitActivity : Activity() {
         // 2026-12-10 修正：**启动页不再调用 su、不再预申请任何权限**（避免开机连弹 Magisk 框）。
         // 只标记「新流程开始」（清 attempted），root/权限改为功能真正需要时按需触发。
         PermissionGate.onFlowStart(this)
-        // 内嵌 Linux payload 解压（version 变更时重解压，rootfast/tune 依赖它）
-        Thread { runCatching { LinuxEnvironment.ensure(this) } }.start()
-
         // 本机更新控制服务（127.0.0.1 + token，供设置页插件检查/更新运行环境与内核）。
         // 幂等，内部自己 catch，失败只记日志，绝不能影响启动流程。
         runCatching { UpdateControlServer.start(this) }
@@ -171,6 +168,9 @@ class InitActivity : Activity() {
     }
 
     private fun onInitDone(result: FirstRunInitializer.Result) {
+        // Linux payload 解压推迟到启动流程结束之后：它只在「Linux 环境 / rootfast」功能里用到，
+        // 不该和 runtime 解压抢 I/O（真机实测并发时会把首启拖长）。失败只记日志。
+        Thread { runCatching { LinuxEnvironment.ensure(this) } }.start()
         if (result.started) {
             Log.i(FirstRunInitializer.TAG, "[init] 就绪，进入 WebView")
             keepServerAlive()
@@ -262,8 +262,6 @@ class InitActivity : Activity() {
     override fun onResume() {
         super.onResume()
         PermissionGate.onFlowStart(this)
-        // 内嵌 Linux payload 解压（version 变更时重解压，rootfast/tune 依赖它）
-        Thread { runCatching { LinuxEnvironment.ensure(this) } }.start()
     }
 
     private fun toast(msg: String) {

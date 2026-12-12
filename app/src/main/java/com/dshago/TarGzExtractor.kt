@@ -523,11 +523,29 @@ object TarGzExtractor {
         targetDir: String,
         onProgress: ((extractedEntries: Int, totalBytes: Long) -> Unit)? = null,
     ): Stats {
+        // 见下方 extractAutoFile：下载模式下从缓存文件解压，不再走 assets。
+        return extractAutoStream(ctx.assets.open(assetPath), targetDir, onProgress)
+    }
+
+    /** [extractAuto] 的文件版：下载到本地的 runtime 包（下载模式首启用）。 */
+    fun extractAutoFile(
+        file: File,
+        targetDir: String,
+        onProgress: ((extractedEntries: Int, totalBytes: Long) -> Unit)? = null,
+    ): Stats = java.io.FileInputStream(file).use { raw ->
+        extractAutoStream(raw, targetDir, onProgress)
+    }
+
+    private fun extractAutoStream(
+        raw: java.io.InputStream,
+        targetDir: String,
+        onProgress: ((extractedEntries: Int, totalBytes: Long) -> Unit)? = null,
+    ): Stats {
         val root = File(targetDir).canonicalFile
         if (!root.exists()) root.mkdirs()
         val stats = Stats()
-        ctx.assets.open(assetPath).use { raw ->
-            val pb = java.io.PushbackInputStream(raw, 4)
+        raw.use {
+            val pb = java.io.PushbackInputStream(it, 4)
             val head = ByteArray(4)
             val n = readFully(pb, head, 0, 4)
             if (n > 0) pb.unread(head, 0, n)

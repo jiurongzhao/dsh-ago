@@ -4,8 +4,10 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /**
  * 首次启动自动初始化（「装完即用」）。
@@ -125,6 +127,58 @@ object FirstRunInitializer {
     }.getOrDefault(false)
 
     /**
+     * 下载模式（对应 OBB/扩展包思路的侧载版）：assets 里只有 runtime-source.json，
+     * 首启按清单把 runtime 下到 filesDir，sha256 校验通过后解压。
+     */
+    private fun downloadRuntime(
+        ctx: Context,
+        src: RuntimeSource.Source,
+        dest: File,
+        onProgress: (String, Int) -> Unit,
+    ): Boolean = runCatching {
+        if (dest.exists()) dest.delete()
+        val conn = (URL(src.url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 20_000
+            readTimeout = 120_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "dshago-android")
+        }
+        val total = conn.contentLengthLong
+        val md = MessageDigest.getInstance("SHA-256")
+        conn.inputStream.use { input ->
+            FileOutputStream(dest).use { out ->
+                val buf = ByteArray(1 shl 16)
+                var read = 0L
+                var lastReport = 0L
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    md.update(buf, 0, n)
+                    read += n
+                    if (read - lastReport >= 4L shl 20) {
+                        lastReport = read
+                        val pct = if (total > 0) (10 + (read * 55 / total).toInt()).coerceIn(10, 65) else 20
+                        onProgress("正在下载运行环境… ${read / 1048576} MB", pct)
+                    }
+                }
+            }
+        }
+        runCatching { conn.disconnect() }
+        val got = md.digest().joinToString("") { "%02x".format(it) }
+        if (src.sha256.isNotEmpty() && !got.equals(src.sha256, ignoreCase = true)) {
+            log("runtime 下载校验失败：got=$got want=${src.sha256}")
+            dest.delete()
+            return@runCatching false
+        }
+        log("runtime 下载完成：${dest.length()} 字节（sha256=$got）")
+        true
+    }.getOrElse {
+        log("runtime 下载失败：${it.message}")
+        false
+    }
+
+    /**
      * 主入口。阻塞执行（调用方务必放到后台线程），通过 [onProgress] 回报进度。
      *
      * @return started=true 表示 8080 已就绪，可以切 WebView；false 表示需要兜底交互。
@@ -200,12 +254,32 @@ object FirstRunInitializer {
 
         val hasZst = hasTarZst(ctx)
         val hasGz = hasTarGz(ctx)
-        val embedded = hasEmbeddedRuntime(ctx) || hasGz || hasZst
+        var embedded = hasEmbeddedRuntime(ctx) || hasGz || hasZst
+        // 下载模式：assets 无 runtime，按 runtime-source.json 拉取（OBB 式扩展包）
+        var downloaded: File? = null
+        if (!embedded) {
+            val src = RuntimeSource.fromAssets(ctx)
+            if (src != null) {
+                onProgress("正在下载运行环境…", 8)
+                val dl = File(ctx.filesDir, "runtime.download")
+                if (downloadRuntime(ctx, src, dl, onProgress)) {
+                    downloaded = dl
+                    embedded = true
+                } else {
+                    return "download-failed"
+                }
+            }
+        }
         if (embedded) {
             onProgress("正在解压运行环境…", 12)
             val local = runtimeNext(ctx).also { it.deleteRecursively() }
             val zstUsable = hasZst && TarGzExtractor.isZstdDecoderAvailable()
             when {
+                downloaded != null -> {
+                    log("解压已下载的 runtime：${downloaded.length()} 字节")
+                    TarGzExtractor.extractAutoFile(downloaded, local.absolutePath)
+                    log("解压完成：${local.absolutePath}")
+                }
                 zstUsable -> extractRuntimeAsset(ctx, local, "runtime.tar.zst", "zstd", onProgress)
                 hasGz -> {
                     if (hasZst) {
@@ -228,6 +302,8 @@ object FirstRunInitializer {
         } else {
             log("assets 无内置 runtime（占位），跳过解压")
         }
+
+        downloaded?.let { runCatching { it.delete() } }
 
         // ①.5 事务式换入：staging → runtime（旧目录 → runtime.prev 保留回滚）
         var swapped = false
@@ -357,6 +433,11 @@ object FirstRunInitializer {
         while (System.currentTimeMillis() < deadline) {
             val code = probe()
             if (code in 200..399) return true
+            // node 已经退出（端口冲突、缺库、崩溃）时没必要再等满 20s
+            if (RootNodeLauncher.childDead()) {
+                log("node 子进程已退出，健康检查提前失败")
+                return false
+            }
             Thread.sleep(POLL_MS)
         }
         return false

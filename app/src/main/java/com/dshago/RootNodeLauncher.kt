@@ -47,6 +47,13 @@ object RootNodeLauncher {
     @Volatile
     private var restarting = false
 
+    /** 最近一次 exec 出来的 node 子进程；用于健康检查「进程已退出就快速失败」。 */
+    @Volatile
+    private var childProcess: Process? = null
+
+    /** 最近启动的 node 是否已经退出（没启动过返回 false，交给 8080 探测判断）。 */
+    fun childDead(): Boolean = childProcess?.let { !it.isAlive } ?: false
+
     /**
      * 是否有 root：读 [RootBootstrap] 的持久化缓存（零 su）。
      *
@@ -256,7 +263,10 @@ object RootNodeLauncher {
      * 真机跑得通的就是这条路径（见 [launchNoRoot]）；应用内更新只是把目录换成切换后的新版本目录。
      */
     private fun startFrom(ctx: Context, runtimeDir: File): Boolean {
-        val node = nodeBin(runtimeDir)
+        // 优先用安装时由系统解压到 nativeLibraryDir 的 node（jniLibs 里的 libnode.so）：
+        // 它在只读目录里、权限由 PackageManager 保证，省掉首启解压 49 MB。
+        val nativeNode = runCatching { File(ctx.applicationInfo.nativeLibraryDir, "libnode.so") }.getOrNull()
+        val node = if (nativeNode != null && nativeNode.isFile) nativeNode else nodeBin(runtimeDir)
         if (node == null) {
             Log.w(TAG, "[init] 未找到 node 二进制（${runtimeDir.absolutePath}）")
             return false
@@ -303,6 +313,7 @@ object RootNodeLauncher {
 
         return try {
             val proc = pb.start()
+            childProcess = proc
             // 记录子进程 pid 到 pid 文件，供 isRunning() 精确校验（避免 8080 未绑定前的重复拉起）。
             runCatching {
                 val pid = pidOf(proc)

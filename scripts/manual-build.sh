@@ -127,7 +127,8 @@ with zipfile.ZipFile(apk, 'a', compression=zipfile.ZIP_DEFLATED) as z:
             if not os.path.isdir(d):
                 continue
             for name in sorted(os.listdir(d)):
-                if not name.endswith('.so'):
+                # 保留全部文件：node 的 DT_NEEDED 依赖 libz.so.1 / libcrypto.so.3 这类带版本号的名字
+                if name.startswith('.') or name.endswith('.mk'):
                     continue
                 src = os.path.join(d, name)
                 arc = 'lib/%s/%s' % (abi, name)
