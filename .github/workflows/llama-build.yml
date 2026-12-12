@@ -17,7 +17,7 @@ on:
         default: 'b7000'
 
 permissions:
-  contents: read
+  contents: write   # 需要建 release 发布二进制（公开资产，服务器可匿名下载）
 
 jobs:
   build:
@@ -61,7 +61,7 @@ jobs:
       - name: Build
         run: |
           set -euo pipefail
-          cmake --build /tmp/build --target llama-cli llama-server llama-bench -j "$(nproc)"
+          cmake --build /tmp/build --target llama-cli llama-server llama-bench llama-quantize -j "$(nproc)"
           find /tmp/build -maxdepth 3 -type f -name 'llama-*' -executable | head -20
           file /tmp/build/bin/llama-cli || true
 
@@ -69,14 +69,23 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/out
-          cp /tmp/build/bin/llama-cli /tmp/build/bin/llama-server /tmp/build/bin/llama-bench /tmp/out/ 2>/dev/null || true
+          cp /tmp/build/bin/llama-cli /tmp/build/bin/llama-server /tmp/build/bin/llama-bench /tmp/build/bin/llama-quantize /tmp/out/ 2>/dev/null || true
           cd /tmp/out && sha256sum * > SHA256SUMS.txt && ls -lh
           tar czf /tmp/llama-android-arm64.tar.gz -C /tmp/out .
 
-      - name: Upload
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: llama-android-arm64
           path: /tmp/llama-android-arm64.tar.gz
           if-no-files-found: error
           retention-days: 7
+
+      - name: Publish as release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: llama-android-latest
+          name: llama.cpp Android arm64 (rolling)
+          prerelease: true
+          files: /tmp/llama-android-arm64.tar.gz
+          generate_release_notes: false
