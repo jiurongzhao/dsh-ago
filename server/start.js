@@ -29,6 +29,7 @@ const { spawn, spawnSync } = require('child_process');
 const httpProxy = require('http-proxy');
 const { makeCtrlGate } = require('./control-auth.js');
 const rateLimit = require('./rate-limit.js');
+const circuitBreaker = require('./circuit-breaker.js');
 
 // 注意：dsh 的入口是 <包目录>/lib/bin.js，所以默认值必须指到 dsh 包本身，
 // 而不是 @deepseek-ai 这一层的父目录（子智能体复查时发现的真实缺陷）。
@@ -104,6 +105,8 @@ const CONTROL_TICKET_OFF = String(process.env.DSHAGO_CONTROL_TICKET_OFF ?? '') =
 const ctrlGate = makeCtrlGate(CONTROL_TICKET_OFF ? undefined : CONTROL_TICKET);
 // 控制面限流（#81）：默认 120 次/分钟、突发 40；DSHAGO_RATE_LIMIT=0 关闭。
 const controlLimiter = rateLimit.fromEnv();
+// 上游熔断（#74）：连续失败后快速失败，避免每个请求都等握手超时。
+const upstreamBreaker = circuitBreaker.fromEnv();
 // 注意：旧的 --term-port（自研 PTY 的 8081）已随注入式终端一起删除。
 // 老脚本仍会传这个参数，argValue 只认已知参数名，未知参数被静默忽略。
 const HOST = '127.0.0.1';
@@ -1786,10 +1789,11 @@ function handshakeOnce() {
     }, (response) => {
       const cookie = extractSessionCookie(response.headers['set-cookie']);
       response.resume(); // 303 无 body，也要排空
+      if (upstreamBreaker && response.statusCode < 500) upstreamBreaker.onSuccess();
       settle({ cookie, status: response.statusCode });
     });
     request.on('timeout', () => request.destroy(new Error('handshake timeout')));
-    request.on('error', () => settle(null));
+    request.on('error', () => { if (upstreamBreaker) upstreamBreaker.onFailure(); settle(null); });
     request.end();
   });
 }
@@ -2012,6 +2016,7 @@ proxy = httpProxy.createProxyServer({
 });
 proxy.on('error', (error, req, res) => {
   if (!CLIENT_ABORT_CODES.has(error.code)) console.error('反向代理错误：', error.message);
+  if (upstreamBreaker && !CLIENT_ABORT_CODES.has(error.code)) upstreamBreaker.onFailure();
   if (res && res.writeHead && !res.headersSent) {
     res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Bad Gateway');
@@ -2706,6 +2711,20 @@ proxyServer = http.createServer((req, res) => {
     serveLinux(req, res);
     return;
   }
+  // 熔断打开时直接 503，不必等握手超时（#74）；控制面路由在上面已经处理完。
+  if (upstreamBreaker && url.pathname.startsWith('/__dshago/') === false) {
+    if (!upstreamBreaker.allow()) {
+      const retry = upstreamBreaker.retryAfterSec();
+      res.writeHead(503, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Retry-After': String(retry),
+        'Cache-Control': 'no-store',
+      });
+      res.end(`upstream unavailable (circuit open), retry in ${retry}s\n`);
+      return;
+    }
+  }
+
   // cleanUrl：不含 token 的原始路径，供内部重试使用。
   const cleanParams = new URLSearchParams(url.search);
   cleanParams.delete('token');
