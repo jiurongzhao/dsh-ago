@@ -691,6 +691,19 @@ object UpdateControlServer {
             writeJson(out, 200, LlmEngine.bench(ctx, prompt, n.coerceIn(1, 512)))
             return
         }
+        if (path == "/llm/gateway/stats") {
+            writeJson(out, 200, LlmGateway.stats())
+            return
+        }
+        if (path == "/llm/gateway/v1/chat/completions") {
+            if (request.method != "POST") { writeJson(out, 405, errorJson("method not allowed")); return }
+            val body = runCatching { org.json.JSONObject(String(request.body, Charsets.UTF_8)) }.getOrNull()
+                ?: return writeJson(out, 400, errorJson("bad json"))
+            val res = LlmGateway.route(ctx, body)
+            LlmGateway.logDecision(request.body.size)
+            writeJson(out, 200, res)
+            return
+        }
         if (path == "/llm/metrics") {
             writeJson(out, 200, LlmEngine.metrics(ctx))
             return
@@ -719,6 +732,12 @@ object UpdateControlServer {
                 warnMb = if (o.has("rssWarnMb")) o.optLong("rssWarnMb") else null,
                 fallback = if (o.has("fallbackModel")) o.getString("fallbackModel") else null,
             )
+            if (o.has("cloudUrl") || o.has("cloudKey")) {
+                val prefs = ctx.getSharedPreferences("dshago", Context.MODE_PRIVATE).edit()
+                if (o.has("cloudUrl")) prefs.putString("llm.cloud.url", o.optString("cloudUrl"))
+                if (o.has("cloudKey")) prefs.putString("llm.cloud.key", o.optString("cloudKey"))
+                prefs.apply()
+            }
             writeJson(out, 200, res)
             return
         }
