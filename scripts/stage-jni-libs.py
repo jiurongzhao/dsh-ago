@@ -40,7 +40,7 @@ def main() -> int:
     print(f'libnode.so  {os.path.getsize(node)/1048576:.1f} MB')
 
     total = os.path.getsize(node)
-    copied, missing = [], []
+    copied, missing, rename = [], [], {}
     # 传递依赖：node → 各 .so 的 DT_NEEDED 也要带上（例如 libicuuc → libicudata）
     pending = [(name, node) for name in sorted(needed_libs(node))]
     seen = set()
@@ -53,7 +53,11 @@ def main() -> int:
         if not os.path.isfile(src):
             missing.append(name)
             continue
-        dst = os.path.join(out, name)
+        # Android 只解压 lib*.so：libz.so.1 / libicudata.so.79 会被丢掉，
+        # 因此统一改名为 lib<name>.so，并记录映射交给 patchelf 改写 DT_NEEDED。
+        safe = name if name.endswith('.so') else name.split('.so')[0] + '.so'
+        rename[name] = safe
+        dst = os.path.join(out, safe)
         shutil.copy2(src, dst)  # 跟随符号链接，按 soname 保存
         size = os.path.getsize(dst)
         total += size
@@ -63,6 +67,12 @@ def main() -> int:
         print(line)
     if missing:
         print('未找到（跳过）：' + ', '.join(missing), file=sys.stderr)
+    # 写出 soname 映射，CI 用 patchelf 把二进制里的 DT_NEEDED 改到新名字
+    with open(os.path.join(out, 'soname-map.txt'), 'w') as fh:
+        for old, new in rename.items():
+            if old != new:
+                fh.write(f'{old} {new}\n')
+    print('soname 重命名：', ', '.join(f'{o}->{n}' for o, n in rename.items() if o != n) or '无')
     print(f'合计 {total/1048576:.1f} MB')
     return 0
 

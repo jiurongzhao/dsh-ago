@@ -83,6 +83,18 @@ jobs:
           mkdir -p app/src/main/jniLibs/arm64-v8a
           cp app/src/main/jniLibs/libzstddsh.so app/src/main/jniLibs/arm64-v8a/ 2>/dev/null || true
           python3 scripts/stage-jni-libs.py "$RUNNER_TEMP/rt" app/src/main/jniLibs/arm64-v8a
+          # Android 只解压 lib*.so，带版本号的 soname 已被脚本改名；这里用 patchelf 把
+          # 二进制里的 DT_NEEDED 与 RUNPATH 一并改到新名字，保证 $ORIGIN 能解析。
+          command -v patchelf >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq patchelf; }
+          ( cd app/src/main/jniLibs/arm64-v8a
+            if [ -f soname-map.txt ]; then
+              while read -r old new; do
+                for f in *.so; do patchelf --replace-needed "$old" "$new" "$f" 2>/dev/null || true; done
+              done < soname-map.txt
+              rm -f soname-map.txt
+            fi
+            for f in *.so; do patchelf --set-rpath '\$ORIGIN' "$f" 2>/dev/null || true; done
+            head -c 4 libnode.so | xxd | head -1 )
           du -sh app/src/main/jniLibs/arm64-v8a
 
       - name: Build APK (scripts/manual-build.sh)
