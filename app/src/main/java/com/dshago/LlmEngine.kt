@@ -222,6 +222,40 @@ object LlmEngine {
         }.getOrElse { e -> json("ok" to false, "error" to (e.message ?: e.javaClass.simpleName)) }
     }
 
+    /**
+     * 预读模型到 page cache（#24/#34）。
+     *
+     * 实测冷加载 12.6s、热加载 6.9s（1.14 GB 模型），提前顺序读一遍能省掉
+     * 首问前那 ~5.7s 的磁盘等待。App 启动后后台跑，不阻塞主线程。
+     */
+    fun prewarm(ctx: Context): JSONObject {
+        val f = model(ctx)
+        if (!f.isFile) return json("ok" to false, "error" to "模型不存在")
+        val t0 = System.currentTimeMillis()
+        val bytes = runCatching {
+            var total = 0L
+            f.inputStream().use { input ->
+                val buf = ByteArray(1 shl 20)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n
+                }
+            }
+            total
+        }.getOrElse { e -> return json("ok" to false, "error" to (e.message ?: "read failed")) }
+        return json("ok" to true, "bytes" to bytes, "ms" to (System.currentTimeMillis() - t0), "model" to currentModel)
+    }
+
+    /** 后台预读（幂等，不阻塞调用方）。 */
+    fun prewarmAsync(ctx: Context) {
+        if (process?.isAlive == true) return
+        Thread({
+            val r = prewarm(ctx)
+            Log.i(TAG, "预读完成：${r.optString("model")} ${r.optLong("bytes") / 1048576}MB in ${r.optLong("ms")}ms")
+        }, "dshago-llm-prewarm").apply { isDaemon = true; start() }
+    }
+
     /** 运行期调参（#173/#175 测试与运维用）。 */
     fun configure(idleMs: Long?, warnMb: Long?, fallback: String?): JSONObject {
         if (idleMs != null && idleMs >= 0) idleUnloadMs = idleMs

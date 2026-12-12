@@ -45,6 +45,7 @@ class InitActivity : Activity() {
         // 幂等，内部自己 catch，失败只记日志，绝不能影响启动流程。
         runCatching { CrashReporter.install(this) }
         runCatching { LlmEngine.installWatchdog(this) }
+        runCatching { LlmEngine.prewarmAsync(this) }
         runCatching { UpdateControlServer.start(this) }
         // 反代端口可能由系统分配（8080 被占用时），健康检查要能找到它
         runCatching { RuntimeUpdater.bind(this) }

@@ -679,6 +679,10 @@ object UpdateControlServer {
             return
         }
 
+        if (path == "/llm/prewarm") {
+            writeJson(out, 200, LlmEngine.prewarm(ctx))
+            return
+        }
         if (path == "/llm/bench") {
             val q = request.target.substringAfter("?", "")
             val prompt = Regex("prompt=([^&]*)").find(q)?.groupValues?.get(1)

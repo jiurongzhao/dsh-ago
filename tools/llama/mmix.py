@@ -36,17 +36,42 @@ BPW = {
 TIERS = [("q4_K", "q6_K", 2.0), ("q6_K", "q8_0", 1.5)]
 
 
+# 真实 imatrix（llama-imatrix 新格式）是 GGUF，每条权重被拆成带后缀的几条：
+#   blk.0.attn_k.weight.in_sum / .in_sum2 / .counts / .stats
+# 重要性取「均方激活」= mean(in_sum2) / counts（llama.cpp 内部同口径）。
+IMATRIX_SUFFIXES = (".in_sum2", ".in_sum", ".counts", ".stats", ".out_sum2", ".out_sum")
+
+
 def load_imatrix(path: str) -> dict[str, float]:
-    """读取 imatrix（GGUF 或 legacy 二进制），返回 {tensor: 平均重要性}。"""
+    """读取 imatrix（GGUF 新格式或 legacy 二进制），返回 {tensor: 重要性}。"""
     scores: dict[str, float] = {}
     try:
         reader = GGUFReader(path)
+        parts: dict[str, dict[str, np.ndarray]] = {}
         for t in reader.tensors:
-            data = np.asarray(t.data)
+            data = np.asarray(t.data, dtype=np.float64)
             if data.size == 0:
                 continue
-            # 每列（或每行）一个重要性值，取均值作为该张量代理
-            scores[t.name] = float(np.mean(np.abs(data)))
+            name = t.name
+            base = name
+            kind = None
+            for suf in IMATRIX_SUFFIXES:
+                if name.endswith(suf):
+                    base = name[: -len(suf)]
+                    kind = suf.lstrip(".")
+                    break
+            parts.setdefault(base, {})[kind or "raw"] = data
+        for base, kinds in parts.items():
+            count = float(kinds["counts"].ravel()[0]) if "counts" in kinds and kinds["counts"].size else 1.0
+            if "in_sum2" in kinds:
+                score = float(np.mean(kinds["in_sum2"])) / max(count, 1.0)
+            elif "in_sum" in kinds:
+                score = float(np.mean(np.abs(kinds["in_sum"]))) / max(count, 1.0)
+            else:
+                raw = kinds.get("raw")
+                score = float(np.mean(np.abs(raw))) if raw is not None else 0.0
+            if score > 0:
+                scores[base] = score
         return scores
     except Exception:
         pass
@@ -97,8 +122,11 @@ def main() -> int:
         print("imatrix 为空或无法解析", file=sys.stderr)
         return 1
 
-    # 只考虑 2D 权重（跳过 norm/bias 等小张量，它们默认 f32/f16）
-    cand = {n: e for n, e in elems.items() if e >= 1024 and n in imp}
+    # 只考虑可量化的权重：跳过 norm/bias（llama.cpp 对它们有专门处理，
+    # 用 --tensor-type-file 覆盖容易让量化器行为异常）
+    import re as _re
+    skip = _re.compile(r"(norm|bias|rope|rotary)", _re.IGNORECASE)
+    cand = {n: e for n, e in elems.items() if e >= 1024 and n in imp and not skip.search(n)}
     if not cand:
         print("没有可分配的张量", file=sys.stderr)
         print(f"model tensors={len(elems)} imatrix entries={len(imp)}", file=sys.stderr)
@@ -142,7 +170,7 @@ def main() -> int:
         _, n, hi, cost = best
         types[n] = hi
         used_mb += cost
-        log.append({"tensor": n, "to": hi, "cost_mb": round(cost, 2), "score": round(scores[n], 4)})
+        log.append({"tensor": n, "to": hi, "cost_mb": round(cost, 3), "score": round(scores[n], 4)})
 
     with open(args.out, "w") as f:
         for n in sorted(types):
@@ -151,7 +179,9 @@ def main() -> int:
     report = {
         "budget_mb": args.budget_mb,
         "used_mb": round(used_mb, 2),
-        "upgraded": len(log),
+        # upgraded = 最终类型高于 base 的张量个数；steps = 升级动作次数（同一张量可升两档）
+        "upgraded": sum(1 for v in types.values() if v != args.base),
+        "steps": len(log),
         "tensors": len(types),
         "detail": log,
     }
