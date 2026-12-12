@@ -188,3 +188,10 @@ HF 上 `mamba-gpt-*` 多为 Mistral 融合版，选型必须看 `arch` 元数据
 - **B1 top-k→quickselect：否决**。上游已是 partial_sort/分桶；目标同款 aarch64 实测 quickselect 慢 3.7–4.1×（572.6µs vs 140.3µs @k=40, n=128256）。
 - **A4 掩码先于 softmax：上游已实现**（grammar_first，标注 slower）——真正的 25–30% 开销来自拒绝重采样时的全词表掩码，属更大改动（A1 位集掩码仍开放）。
 - **P3 schema→grammar LRU 缓存：已交付**（tools/llama/patches/0001，90 行，64 项 mutex LRU），编译+测试全过；已接入 llama-build CI 自动打补丁。
+
+
+## 夜间进度（03:26）
+
+- ✅ HYBRID-CLOUD P1 mini 网关：`/llm/gateway/v1/chat/completions` + `/llm/gateway/stats` + 云配置（代码+编译 115 class，提交 8bb3483）
+- ⚠️ Track B 冒烟发现：Jamba-900M（Severian 转换版）`/v1/chat/completions` 输出 `</!-->` 垃圾——社区 GGUF 的 chat template 元数据缺失/不对；改用官方 ai21labs/AI21-Jamba-Reasoning-3B-GGUF（1843MB，下载中）作为 Track B 主候选，并统一「先用模板元数据校验再用」的流程
+- ⏳ Qwen3.5-4B UD（2.9GB）+ MTP（2.3GB）下载中
