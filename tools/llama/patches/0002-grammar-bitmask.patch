@@ -1,0 +1,784 @@
+diff --git a/src/llama-grammar.cpp b/src/llama-grammar.cpp
+index db00050..771e2fa 100644
+--- a/src/llama-grammar.cpp
++++ b/src/llama-grammar.cpp
+@@ -7,10 +7,14 @@
+ #include <cmath>
+ #include <algorithm>
+ #include <cstdint>
++#include <cstdlib>
++#include <cstring>
+ #include <limits>
++#include <mutex>
+ #include <set>
+ #include <numeric>
+ #include <stdexcept>
++#include <unordered_map>
+ 
+ #define MAX_REPETITION_THRESHOLD 2000
+ #define GRAMMAR_RECURSIVE_LIMIT 256
+@@ -1452,6 +1456,516 @@ llama_grammar_candidates llama_grammar_reject_candidates_for_stack(
+     return llama_grammar_reject_candidates(rules, llama_grammar_stacks{ stack }, candidates);
+ }
+ 
++//
++// A1: state-based byte bitmask acceleration for constraint decoding.
++//
++// The reference mask computation (llama_grammar_apply_impl_reference) simulates
++// the grammar pushdown automaton separately for every token of the vocabulary
++// (O(V * S * R) per step). The bitmask fast path keeps that reference
++// simulation as the final gate, but pre-filters candidates with a lazily
++// compiled byte-level automaton:
++//
++//   state = (current stack set)               -- one row per distinct set
++//   row.allowed[8]                            -- 256-bit mask of leading bytes
++//                                                that some stack can continue with
++//   row.next[256]                             -- lazy transitions: the stack set
++//                                                after consuming that byte as one
++//                                                code point, resolved (via the
++//                                                existing stack simulation) on
++//                                                first use and memoized
++//
++// Multi-byte UTF-8 sequences are walked with a rolling assembler state (value,
++// n_remain) that mirrors llama_grammar_decode_utf8 exactly, including its
++// lenient treatment of continuation bytes within a piece, and validates
++// continuation bytes of a cross-piece partial sequence exactly like the
++// reference. The walk rejects a token only when it can prove that no
++// continuation exists (an exact match of the reference semantics, byte for
++// byte). When exactly one stack matches at every consumed code point, the walk
++// follows the same single stack path the reference would narrow to, and the
++// terminal acceptance (trailing partial sequence, empty stacks) is decided by
++// bitmask_terminal_accept. When several stacks match a code point, the union
++// of their continuations is a superset of the reference's per-stack narrowing,
++// so such tokens are re-checked by the reference simulation; the mask output
++// is therefore identical to the reference by construction.
++//
++// The automaton is a pure function of the stack set, so rows and transitions
++// are memoized across steps (the same grammar position recurs while repeating).
++// The table is bounded: on overflow, new states resolve to state 0, a pass-all
++// state, so the fast path degrades to reference-only filtering and never
++// rejects a token the reference would accept.
++//
++// Fast path requirements (checked in llama_grammar_apply_impl):
++//   - no token rules in the grammar (stack tops are always char classes and no
++//     token can be opaque)
++//   - not awaiting a trigger
++//   - LLAMA_GRAMMAR_BITMASK != "0"
++// If LLAMA_GRAMMAR_BITMASK_VERIFY is "1", every application also runs the
++// reference simulation on a copy and aborts if the masks ever disagree.
++
++namespace {
++
++constexpr int32_t BITMASK_MAX_STATES      = 2048;
++constexpr int32_t BITMASK_STATE_PASS_ALL  = 0;   // state 0: accepts any continuation
++constexpr int32_t BITMASK_NEXT_DEAD       = -1;
++constexpr int32_t BITMASK_NEXT_DIRTY      = -2;  // transition valid, not resolved yet
++constexpr size_t  BITMASK_MAX_COMPLETIONS = 65536;
++constexpr int32_t BITMASK_STATE_INDEX_MASK    = 0x0FFF; // state ids fit 11 bits (max 2048)
++constexpr int32_t BITMASK_TRANSITION_AMBIGUOUS = 0x1000; // more than one stack matched the code point
++
++// same table as the leading-byte lookup in llama_grammar_decode_utf8
++static const int32_t bitmask_utf8_lookup[16] = { 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 2, 2, 3, 4 };
++
++static bool bitmask_env_flag(const char * name, bool default_on) {
++    const char * env = std::getenv(name);
++    if (env == nullptr) {
++        return default_on;
++    }
++    if (strcmp(env, "0") == 0 || strcmp(env, "false") == 0 || strcmp(env, "off") == 0) {
++        return false;
++    }
++    return true;
++}
++
++static void bitmask_canonicalize(llama_grammar_stacks & stacks) {
++    std::sort(stacks.begin(), stacks.end(),
++        [](const llama_grammar_stack & a, const llama_grammar_stack & b) {
++            return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
++        });
++    stacks.erase(std::unique(stacks.begin(), stacks.end()), stacks.end());
++}
++
++static uint64_t bitmask_hash_stacks(const llama_grammar_stacks & stacks) {
++    uint64_t h = 1469598103934665603ULL; // FNV-1a 64 offset basis
++    for (const auto & stack : stacks) {
++        h ^= (uint64_t) stack.size();
++        h *= 1099511628211ULL;
++        for (const auto * pos : stack) {
++            h ^= (uint64_t)(uintptr_t) pos;
++            h *= 1099511628211ULL;
++        }
++        h ^= 0xFF51AFD7ED558CCDULL; // stack separator
++    }
++    h *= 1099511628211ULL;
++    return h;
++}
++
++// true if the char class starting at pos contains some code point in [lo, hi]
++// (an exact counterpart of llama_grammar_match_char, extended to intervals)
++static bool bitmask_class_intersects(const llama_grammar_element * pos, uint64_t lo, uint64_t hi) {
++    // pos points to the first element of a char class (CHAR, CHAR_NOT or CHAR_ANY)
++    GGML_ASSERT(pos->type == LLAMA_GRETYPE_CHAR || pos->type == LLAMA_GRETYPE_CHAR_NOT || pos->type == LLAMA_GRETYPE_CHAR_ANY);
++
++    if (pos->type == LLAMA_GRETYPE_CHAR_ANY) {
++        return true;
++    }
++
++    const bool is_positive = pos->type == LLAMA_GRETYPE_CHAR;
++
++    // collect the individual ranges (a CHAR_NOT class matches the complement);
++    // classes are short in practice, avoid allocating in the hot path
++    std::pair<uint64_t, uint64_t> scratch[32];
++    std::vector<std::pair<uint64_t, uint64_t>> ranges_heap;
++    std::pair<uint64_t, uint64_t> * ranges = scratch;
++    size_t n_ranges = 0;
++    do {
++        uint64_t a = pos->value;
++        uint64_t b = pos->value;
++        if (pos[1].type == LLAMA_GRETYPE_CHAR_RNG_UPPER) {
++            b = pos[1].value;
++            pos += 2;
++        } else {
++            pos += 1;
++        }
++        if (n_ranges < 32) {
++            ranges[n_ranges++] = { a, b };
++        } else {
++            if (ranges_heap.empty()) {
++                ranges_heap.assign(ranges, ranges + n_ranges);
++            }
++            ranges_heap.emplace_back(a, b);
++            n_ranges++;
++        }
++    } while (pos->type == LLAMA_GRETYPE_CHAR_ALT);
++    const size_t count = n_ranges;
++    if (!ranges_heap.empty()) {
++        ranges = ranges_heap.data();
++    }
++
++    if (is_positive) {
++        for (size_t i = 0; i < count; i++) {
++            const auto [a, b] = ranges[i];
++            if (a <= hi && lo <= b) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    // negative class: [lo, hi] intersects the complement of union(ranges) iff
++    // union(ranges) does not cover [lo, hi] completely
++    std::sort(ranges, ranges + count);
++    uint64_t covered_upto = lo;
++    for (size_t i = 0; i < count; i++) {
++        const auto [a, b] = ranges[i];
++        if (a > covered_upto) {
++            return true; // gap before a
++        }
++        if (b != UINT64_MAX && b + 1 > covered_upto) {
++            covered_upto = b + 1;
++        }
++        if (covered_upto > hi) {
++            return false; // fully covered
++        }
++    }
++    return covered_upto <= hi; // uncovered suffix
++}
++
++// true if some stack accepts the exact code point cp (allocation-free)
++static bool bitmask_stacks_accept_cp(const llama_grammar_stacks & stacks, uint64_t cp) {
++    for (const auto & stack : stacks) {
++        if (stack.empty()) {
++            continue; // an empty stack only accepts an empty continuation
++        }
++        const llama_grammar_element * pos = stack.back();
++        if (pos->type == LLAMA_GRETYPE_TOKEN || pos->type == LLAMA_GRETYPE_TOKEN_NOT) {
++            // unreachable when the fast path is enabled (no token rules), but
++            // over-approximate here rather than ever rejecting
++            return true;
++        }
++        if (llama_grammar_match_char(pos, (uint32_t) cp).first) {
++            return true;
++        }
++    }
++    return false;
++}
++
++// true if some stack can accept a code point in [lo, hi]
++static bool bitmask_stacks_accept_range(const llama_grammar_stacks & stacks, uint64_t lo, uint64_t hi) {
++    for (const auto & stack : stacks) {
++        if (stack.empty()) {
++            continue; // an empty stack only accepts an empty continuation
++        }
++        const llama_grammar_element * pos = stack.back();
++        if (pos->type == LLAMA_GRETYPE_TOKEN || pos->type == LLAMA_GRETYPE_TOKEN_NOT) {
++            // unreachable when the fast path is enabled (no token rules), but
++            // over-approximate here rather than ever rejecting
++            return true;
++        }
++        if (bitmask_class_intersects(pos, lo, hi)) {
++            return true;
++        }
++    }
++    return false;
++}
++
++// advance all stacks by the code point cp (union of survivors), canonicalized;
++// the same per-code-point computation as llama_grammar_reject_step's "next".
++// Returns the survivor set and the number of stacks that matched cp: a single
++// match means the union equals the reference's per-stack narrowing exactly.
++static std::pair<llama_grammar_stacks, int32_t> bitmask_accept_cp(
++        const llama_grammar_rules & rules,
++        const llama_grammar_stacks & stacks,
++        const uint32_t               cp) {
++    llama_grammar_stacks out;
++    out.reserve(stacks.size());
++    int32_t n_matched = 0;
++    for (const auto & stack : stacks) {
++        if (stack.empty()) {
++            continue;
++        }
++        const llama_grammar_element * pos = stack.back();
++        if (pos->type == LLAMA_GRETYPE_TOKEN || pos->type == LLAMA_GRETYPE_TOKEN_NOT) {
++            continue; // same as llama_grammar_accept_chr
++        }
++        const auto match = llama_grammar_match_char(pos, cp);
++        if (!match.first) {
++            continue;
++        }
++        n_matched++;
++        llama_grammar_stack next_stack(stack.begin(), stack.end() - 1);
++        if (!llama_grammar_is_end_of_sequence(match.second)) {
++            next_stack.push_back(match.second);
++        }
++        llama_grammar_advance_stack(rules, next_stack, out);
++    }
++    bitmask_canonicalize(out);
++    return { std::move(out), n_matched };
++}
++
++// build the leading-byte mask of a fresh (stack-set) state
++static void bitmask_build_mask(const llama_grammar_stacks & stacks, uint32_t * allowed, int16_t * next) {
++    for (int b = 0; b < 256; b++) {
++        const int32_t len = bitmask_utf8_lookup[b >> 4];
++        if (len == 0) {
++            continue; // 0x80..0xBF: invalid leading byte in the reference decode
++        }
++        const int32_t  n = len - 1;
++        const uint32_t v = (uint32_t) b & ((1u << (8 - len)) - 1);
++        bool ok;
++        if (n == 0) {
++            // 7-bit: the byte is the code point
++            ok = bitmask_stacks_accept_range(stacks, v, v);
++        } else {
++            // multi-byte lead: some completion of the remaining bytes must be
++            // acceptable; the reference decode accepts any continuation byte
++            // within a piece, so the completed code point ranges over
++            // [v << 6n, v << 6n | 2^(6n)-1]
++            const uint64_t lo = (uint64_t) v << (6 * n);
++            const uint64_t hi = lo | ((1ULL << (6 * n)) - 1);
++            ok = bitmask_stacks_accept_range(stacks, lo, hi);
++        }
++        if (ok) {
++            allowed[b >> 5] |= 1u << (b & 31);
++            next[b] = BITMASK_NEXT_DIRTY;
++        }
++    }
++}
++
++// fetch (or create) the state for a stack set; requires cache.mtx to be held
++static int32_t bitmask_get_state_locked(llama_grammar_bitmask_cache & cache, const llama_grammar_stacks & stacks) {
++    llama_grammar_stacks canon = stacks;
++    bitmask_canonicalize(canon);
++
++    const uint64_t h = bitmask_hash_stacks(canon);
++    auto it = cache.by_hash.find(h);
++    if (it != cache.by_hash.end()) {
++        for (const int32_t idx : it->second) {
++            if (cache.states[idx].stacks == canon) {
++                return idx;
++            }
++        }
++    }
++
++    if ((int32_t) cache.states.size() >= BITMASK_MAX_STATES) {
++        // bounded table: degrade to pass-all instead of growing unboundedly
++        return BITMASK_STATE_PASS_ALL;
++    }
++
++    const int32_t idx = (int32_t) cache.states.size();
++
++    llama_grammar_bitmask_cache::state s;
++    s.stacks = std::move(canon);
++    std::memset(s.allowed, 0, sizeof(s.allowed));
++    for (int b = 0; b < 256; b++) {
++        s.next[b] = BITMASK_NEXT_DEAD;
++    }
++    bitmask_build_mask(s.stacks, s.allowed, s.next);
++
++    cache.by_hash[h].push_back(idx);
++    cache.states.push_back(std::move(s));
++    return idx;
++}
++
++static int32_t bitmask_get_state(llama_grammar_bitmask_cache & cache, const llama_grammar_stacks & stacks) {
++    std::lock_guard<std::mutex> lock(cache.mtx);
++    return bitmask_get_state_locked(cache, stacks);
++}
++
++// resolve the leading-byte transition of `state` on `b` (b is a 7-bit byte,
++// consumed as the code point b), memoizing the result
++static int32_t bitmask_resolve_transition(llama_grammar_bitmask_cache & cache, const int32_t state, const uint8_t b) {
++    std::lock_guard<std::mutex> lock(cache.mtx);
++
++    const int16_t cached = cache.states[state].next[b];
++    if (cached != BITMASK_NEXT_DIRTY) {
++        return cached;
++    }
++
++    const auto [next_stacks, n_matched] = bitmask_accept_cp(*cache.rules, cache.states[state].stacks, b);
++    if (next_stacks.empty()) {
++        // cannot happen: the mask bit was set because some stack accepts b;
++        // stay safe anyway
++        cache.states[state].next[b] = BITMASK_NEXT_DEAD;
++        cache.states[state].allowed[b >> 5] &= ~(1u << (b & 31));
++        return BITMASK_NEXT_DEAD;
++    }
++
++    const int32_t next = bitmask_get_state_locked(cache, next_stacks);
++    const int32_t encoded = next | (n_matched > 1 ? BITMASK_TRANSITION_AMBIGUOUS : 0);
++    cache.states[state].next[b] = (int16_t) encoded;
++    return encoded;
++}
++
++// resolve the transition that consumes the completed code point cp from
++// `state`, memoizing the result (encoded like bitmask_resolve_transition)
++static int32_t bitmask_resolve_completion(llama_grammar_bitmask_cache & cache, const int32_t state, const uint64_t cp) {
++    const uint64_t key = ((uint64_t)(uint32_t) state << 22) | cp; // cp <= 0x3FFFFF
++
++    std::lock_guard<std::mutex> lock(cache.mtx);
++    auto it = cache.completions.find(key);
++    if (it != cache.completions.end()) {
++        return it->second;
++    }
++
++    if (cache.completions.size() >= BITMASK_MAX_COMPLETIONS) {
++        cache.completions.clear();
++    }
++
++    const auto [next_stacks, n_matched] = bitmask_accept_cp(*cache.rules, cache.states[state].stacks, (uint32_t) cp);
++    if (next_stacks.empty()) {
++        // cannot happen: accept_range over the same stack set returned true,
++        // which means some stack matches the code point; degrade safely
++        return BITMASK_STATE_PASS_ALL;
++    }
++
++    const int32_t next = bitmask_get_state_locked(cache, next_stacks);
++    const int32_t encoded = next | (n_matched > 1 ? BITMASK_TRANSITION_AMBIGUOUS : 0);
++    cache.completions.emplace(key, encoded);
++    return encoded;
++}
++
++struct bitmask_walk_result {
++    bool     ok;        // the walk found no contradiction; acceptance is undecided
++    bool     exact;     // the walk followed a single stack path, so the terminal check decides
++    int32_t  state;     // automaton state at the end of the piece
++    uint64_t value;     // assembled value of the trailing partial sequence
++    int32_t  n_remain;  // remaining bytes of the trailing partial sequence
++};
++
++// Walk a token piece through the byte-level automaton, starting from the given
++// stack set and partial UTF-8 state. ok == false means no continuation of the
++// current grammar position can accept the piece (an exact match of the
++// reference rejection). When ok && exact, the walk followed the same single
++// stack path the reference would narrow to, and the terminal acceptance is
++// decided by bitmask_terminal_accept; otherwise (ok && !exact) the reference
++// gate must still decide.
++static bitmask_walk_result bitmask_walk(
++        llama_grammar_bitmask_cache & cache,
++        const int32_t                  state0,
++        const llama_partial_utf8       partial,
++        const std::string            & piece) {
++    bitmask_walk_result res{ false, false, 0, 0, 0 };
++
++    const uint8_t * bytes = reinterpret_cast<const uint8_t *>(piece.data());
++    const size_t    len   = piece.size();
++
++    int32_t  state    = state0;
++    uint64_t value    = partial.value;
++    int32_t  n_remain = partial.n_remain > 0 ? partial.n_remain : 0; // -1 decodes as fresh in the reference
++    bool exact = true;
++    bool strict = partial.n_remain > 0; // bytes completing a cross-piece partial are validated
++
++    for (size_t i = 0; i < len; i++) {
++        const uint8_t b = bytes[i];
++
++        if (b == 0) {
++            // an embedded 0 byte truncates the UTF-8 decode in the reference
++            // (C-string semantics); let the reference gate decide the piece
++            res.ok    = true;
++            res.exact = false;
++            return res;
++        }
++
++        if (n_remain > 0) {
++            if (strict && (b >> 6) != 2) {
++                // the reference validates every continuation byte of a
++                // cross-piece partial sequence: invalid means the whole piece
++                // is rejected
++                return res;
++            }
++            // mid-sequence: the reference decode accepts any byte here (lenient
++            // within a piece); only the assembled code point matters
++            value = (value << 6) | (b & 0x3Fu);
++            if (--n_remain > 0) {
++                continue;
++            }
++            if (state != BITMASK_STATE_PASS_ALL) {
++                if (!bitmask_stacks_accept_cp(cache.states[state].stacks, value)) {
++                    return res;
++                }
++                const int32_t encoded = bitmask_resolve_completion(cache, state, value);
++                if (encoded < 0) {
++                    return res;
++                }
++                if (encoded & BITMASK_TRANSITION_AMBIGUOUS) {
++                    exact = false;
++                }
++                state = encoded & BITMASK_STATE_INDEX_MASK;
++                if (state == BITMASK_STATE_PASS_ALL) {
++                    exact = false;
++                }
++            }
++            strict = false; // the initial partial is complete; the rest is lenient
++            continue;
++        }
++
++        const auto & st = cache.states[state];
++        if ((st.allowed[b >> 5] & (1u << (b & 31))) == 0) {
++            return res;
++        }
++
++        const int32_t len_b = bitmask_utf8_lookup[b >> 4];
++        if (len_b == 0) {
++            // only reachable in the pass-all state (its mask allows every
++            // byte); skip the byte and keep passing
++            continue;
++        } else if (len_b == 1) {
++            int32_t encoded = st.next[b];
++            if (encoded == BITMASK_NEXT_DIRTY) {
++                encoded = bitmask_resolve_transition(cache, state, b);
++            }
++            if (encoded < 0) {
++                return res;
++            }
++            if (encoded & BITMASK_TRANSITION_AMBIGUOUS) {
++                exact = false;
++            }
++            state = encoded & BITMASK_STATE_INDEX_MASK;
++            if (state == BITMASK_STATE_PASS_ALL) {
++                exact = false;
++            }
++        } else {
++            // enter a multi-byte sequence; the mask already proved that some
++            // completion exists, the exact code point is decided on the way out
++            value    = b & ((1u << (8 - len_b)) - 1);
++            n_remain = len_b - 1;
++        }
++    }
++
++    res.ok     = true;
++    res.exact  = exact;
++    res.state  = state;
++    res.value  = value;
++    res.n_remain = n_remain;
++    return res;
++}
++
++// terminal acceptance for an exact (single-path) walk: the piece was consumed
++// successfully; only a trailing partial sequence can still reject it
++static bool bitmask_terminal_accept(
++        const llama_grammar_stacks & end_stacks,
++        const uint64_t               value,
++        const int32_t                n_remain) {
++    if (n_remain > 0) {
++        const llama_partial_utf8 partial = { (uint32_t) value, n_remain };
++        for (const auto & stack : end_stacks) {
++            if (stack.empty()) {
++                continue; // an empty stack requires an empty continuation
++            }
++            if (llama_grammar_match_partial_char(stack.back(), partial)) {
++                return true;
++            }
++        }
++        return false;
++    }
++    return true;
++}
++
++} // namespace
++
++llama_grammar_bitmask_cache::llama_grammar_bitmask_cache(std::shared_ptr<const llama_grammar_rules> rules_) : rules(std::move(rules_)) {
++    // state 0: pass-all fallback — accepts every continuation and loops to
++    // itself, so once the bounded table overflows the fast path degrades to
++    // reference-only filtering without ever rejecting a token the reference
++    // would accept
++    state s;
++    for (int b = 0; b < 256; b++) {
++        s.allowed[b >> 5] |= 1u << (b & 31);
++        s.next[b] = BITMASK_STATE_PASS_ALL;
++    }
++    states.push_back(std::move(s));
++}
++
+ ////////////////////
+ 
+ struct llama_grammar * llama_grammar_init_impl(
+@@ -1532,9 +2046,12 @@ struct llama_grammar * llama_grammar_init_impl(
+     // Important: vec_rules has to be moved here, not copied, because stacks contains
+     // pointers to elements of vec_rules. If vec_rules were copied into llama_grammar
+     // then the pointers would be invalidated when the local vec_rules goes out of scope.
++    auto rules_ptr = std::make_shared<const llama_grammar_rules>(std::move(vec_rules));
++    auto bitmask_cache = std::make_shared<llama_grammar_bitmask_cache>(rules_ptr);
++
+     return new llama_grammar {
+         vocab,
+-        std::make_shared<const llama_grammar_rules>(std::move(vec_rules)),
++        std::move(rules_ptr),
+         std::move(stacks),
+         /* .partial_utf8 = */             {},
+         /* .lazy = */                     false,
+@@ -1544,6 +2061,7 @@ struct llama_grammar * llama_grammar_init_impl(
+         /* .trigger_tokens = */           {},
+         /* .trigger_patterns = */         {},
+         /* .opaque_tokens = */            std::move(opaque_tokens),
++        /* .bitmask_cache = */            std::move(bitmask_cache),
+     };
+ }
+ 
+@@ -1650,9 +2168,12 @@ struct llama_grammar * llama_grammar_init_impl(
+     // Important: vec_rules has to be moved here, not copied, because stacks contains
+     // pointers to elements of vec_rules. If vec_rules were copied into llama_grammar
+     // then the pointers would be invalidated when the local vec_rules goes out of scope.
++    auto rules_ptr = std::make_shared<const llama_grammar_rules>(std::move(vec_rules));
++    auto bitmask_cache = std::make_shared<llama_grammar_bitmask_cache>(rules_ptr);
++
+     return new llama_grammar {
+         vocab,
+-        std::make_shared<const llama_grammar_rules>(std::move(vec_rules)),
++        std::move(rules_ptr),
+         std::move(stacks),
+         /* .partial_utf8 = */             {},
+         /* .lazy = */                     lazy,
+@@ -1662,6 +2183,7 @@ struct llama_grammar * llama_grammar_init_impl(
+         std::move(vec_trigger_tokens),
+         std::move(vec_trigger_patterns),
+         std::move(opaque_tokens),
++        std::move(bitmask_cache),
+     };
+ }
+ 
+@@ -1677,7 +2199,10 @@ struct llama_grammar * llama_grammar_clone_impl(const struct llama_grammar & gra
+     return new llama_grammar(grammar);
+ }
+ 
+-void llama_grammar_apply_impl(const struct llama_grammar & grammar, llama_token_data_array * cur_p) {
++// reference implementation of the grammar mask: the original per-token stack
++// simulation, kept verbatim as the correctness baseline for the bitmask fast
++// path (and as the fallback whenever the fast path cannot be used)
++static void llama_grammar_apply_impl_reference(const struct llama_grammar & grammar, llama_token_data_array * cur_p) {
+     GGML_ASSERT(grammar.vocab != nullptr);
+ 
+     if (grammar.awaiting_trigger) {
+@@ -1721,6 +2246,119 @@ void llama_grammar_apply_impl(const struct llama_grammar & grammar, llama_token_
+     }
+ }
+ 
++// A1 fast path: byte-bitmask pre-filter over the whole vocabulary. Rejects a
++// token without the reference gate only when the walk proved that no
++// continuation exists, and accepts it without the reference gate only when the
++// walk followed a single stack path (bitmask_terminal_accept); everything else
++// goes through the reference gate. The resulting mask is therefore identical
++// to the reference mask.
++static void llama_grammar_apply_impl_bitmask(const struct llama_grammar & grammar, llama_token_data_array * cur_p) {
++    bool allow_eog = false;
++    for (const auto & stack : grammar.stacks) {
++        if (stack.empty()) {
++            allow_eog = true;
++            break;
++        }
++    }
++
++    auto & cache = *grammar.bitmask_cache;
++
++    // the automaton start state depends only on the current stack set, so it
++    // is computed once per application (not once per token)
++    const int32_t state0 = bitmask_get_state(cache, grammar.stacks);
++
++    // the survivors of the pre-filter are few, but reserve a sane amount
++    std::vector<std::pair<std::vector<uint32_t>, llama_partial_utf8>> candidates_decoded;
++    llama_grammar_candidates candidates_grammar;
++    candidates_decoded.reserve(64);
++    candidates_grammar.reserve(64);
++
++    for (size_t i = 0; i < cur_p->size; ++i) {
++        const llama_token id      = cur_p->data[i].id;
++        const std::string & piece = grammar.vocab->token_to_piece(id);
++
++        if (grammar.vocab->is_eog(id)) {
++            if (!allow_eog) {
++                cur_p->data[i].logit = -INFINITY;
++            }
++        } else if (piece.empty() || piece[0] == 0) {
++            cur_p->data[i].logit = -INFINITY;
++        } else {
++            const bitmask_walk_result wr = bitmask_walk(cache, state0, grammar.partial_utf8, piece);
++            if (!wr.ok) {
++                cur_p->data[i].logit = -INFINITY;
++                continue;
++            }
++            if (wr.exact) {
++                // single stack path: the walk consumed the piece exactly like
++                // the reference; only the trailing partial can still reject it
++                if (!bitmask_terminal_accept(cache.states[wr.state].stacks, wr.value, wr.n_remain)) {
++                    cur_p->data[i].logit = -INFINITY;
++                }
++                continue;
++            }
++            // over-approximated walk (multiple stacks matched some code point):
++            // the reference gate decides
++            candidates_decoded.push_back(llama_grammar_decode_utf8(piece, grammar.partial_utf8));
++            candidates_grammar.push_back({
++                    i, candidates_decoded.back().first.data(), candidates_decoded.back().second, id,
++                    /* .opaque = */ false /* no token rules when the fast path is enabled */ });
++        }
++    }
++
++    if (!candidates_grammar.empty()) {
++        const auto rejects = llama_grammar_reject_candidates(*grammar.rules, grammar.stacks, candidates_grammar);
++        for (const auto & reject : rejects) {
++            cur_p->data[reject.index].logit = -INFINITY;
++        }
++    }
++}
++
++void llama_grammar_apply_impl(const struct llama_grammar & grammar, llama_token_data_array * cur_p) {
++    GGML_ASSERT(grammar.vocab != nullptr);
++
++    if (grammar.awaiting_trigger) {
++        return;
++    }
++
++    // the fast path only covers grammars without token rules (stack tops are
++    // always char classes and no token can be opaque); everything else stays
++    // on the reference path
++    const bool use_bitmask =
++            grammar.bitmask_cache != nullptr &&
++            grammar.opaque_tokens.empty() &&
++            bitmask_env_flag("LLAMA_GRAMMAR_BITMASK", /* default_on */ true);
++
++    if (!use_bitmask) {
++        llama_grammar_apply_impl_reference(grammar, cur_p);
++        return;
++    }
++
++    if (bitmask_env_flag("LLAMA_GRAMMAR_BITMASK_VERIFY", /* default_on */ false)) {
++        // self-check: the fast path must produce exactly the reference mask
++        std::vector<llama_token_data> ref_data(cur_p->data, cur_p->data + cur_p->size);
++        llama_token_data_array ref_arr = { ref_data.data(), ref_data.size(), cur_p->selected, cur_p->sorted };
++        llama_grammar_apply_impl_reference(grammar, &ref_arr);
++        llama_grammar_apply_impl_bitmask(grammar, cur_p);
++        for (size_t i = 0; i < cur_p->size; i++) {
++            const bool ref_reject = ref_data[i].logit == -INFINITY;
++            const bool new_reject = cur_p->data[i].logit == -INFINITY;
++            if (ref_reject != new_reject) {
++                LLAMA_LOG_ERROR(
++                        "grammar bitmask mismatch for token %d (piece \"%s\"): reference %s, bitmask %s\n",
++                        (int) cur_p->data[i].id,
++                        grammar.vocab->token_to_piece(cur_p->data[i].id).c_str(),
++                        ref_reject ? "reject" : "accept",
++                        new_reject ? "reject" : "accept");
++                GGML_ABORT("grammar bitmask verify failed");
++            }
++        }
++        return;
++    }
++
++    llama_grammar_apply_impl_bitmask(grammar, cur_p);
++}
++
+ void llama_grammar_accept_impl(struct llama_grammar & grammar, llama_token token) {
+     GGML_ASSERT(grammar.vocab != nullptr);
+ 
+@@ -1857,4 +2495,3 @@ void llama_grammar_accept_token(struct llama_grammar & grammar, llama_token toke
+         throw std::runtime_error("Unexpected empty grammar stack after accepting piece: " + piece + " (" + std::to_string(token) + ")");
+     }
+ }
+-
+diff --git a/src/llama-grammar.h b/src/llama-grammar.h
+index fedc709..0019181 100644
+--- a/src/llama-grammar.h
++++ b/src/llama-grammar.h
+@@ -2,10 +2,14 @@
+ 
+ #include "llama.h"
+ 
++#include <cstdint>
++#include <deque>
+ #include <map>
+ #include <memory>
++#include <mutex>
+ #include <regex>
+ #include <string>
++#include <unordered_map>
+ #include <vector>
+ 
+ struct llama_vocab;
+@@ -137,6 +141,37 @@ struct llama_grammar_trigger_pattern {
+     size_t find(const std::string & input) const;
+ };
+ 
++// A1: state-based byte bitmask cache for constraint decoding.
++//
++// Lazily compiled byte-level automaton over the grammar's stack sets: each
++// distinct set of pushdown stacks is a state; every state carries a 256-bit
++// mask of leading bytes that some stack can continue with, and the transition
++// to the next stack set (consuming that byte as one code point) is resolved on
++// first use and memoized. The reference stack simulation
++// (llama_grammar_apply_impl_reference) remains the final gate, so the mask is
++// exact by construction. See llama-grammar.cpp for the implementation.
++struct llama_grammar_bitmask_cache {
++    std::shared_ptr<const llama_grammar_rules> rules;
++
++    struct state {
++        llama_grammar_stacks stacks;  // canonical (sorted, deduplicated) stack set
++        uint32_t allowed[8];          // 256-bit leading-byte mask: bit b set if some stack can continue with byte b
++        int16_t  next[256];           // -1 = dead, -2 = not yet resolved, else (state id | 0x1000 if
++                                      // more than one stack matched, i.e. the transition over-approximates)
++    };
++
++    // deque (not vector): element references stay valid across push_back, so
++    // the unlocked walk can hold a state reference while another thread grows
++    // the table (the cache is shared between grammar clones)
++    std::deque<state>                                 states;
++    std::unordered_map<uint64_t, std::vector<int32_t>> by_hash;    // stack-set hash -> state indices
++    std::unordered_map<uint64_t, int32_t>              completions; // (state << 22 | code point) -> next state
++
++    std::mutex mtx; // caches are shared between grammar clones; serialize mutations
++
++    explicit llama_grammar_bitmask_cache(std::shared_ptr<const llama_grammar_rules> rules);
++};
++
+ struct llama_grammar {
+     // maintain a list of llama_tokens and their positions in the trigger_buffer
+     using token_pos = std::pair<llama_token, std::pair<size_t, size_t>>;
+@@ -164,6 +199,9 @@ struct llama_grammar {
+ 
+     // token ids named by token rules, as sorted inclusive ranges. char rules never match these tokens.
+     std::vector<std::pair<uint32_t, uint32_t>> opaque_tokens;
++
++    // A1: lazily compiled byte-level automaton shared by clones (see llama_grammar_bitmask_cache)
++    std::shared_ptr<llama_grammar_bitmask_cache> bitmask_cache;
+ };
+ 
+ //
