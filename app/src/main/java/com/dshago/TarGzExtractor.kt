@@ -101,6 +101,7 @@ object TarGzExtractor {
         root: File,
         stats: Stats,
         onProgress: ((Int, Long) -> Unit)?,
+        skip: ((String) -> Boolean)? = null,
     ) {
         // 多写线程：每个文件按 id 亲和到固定队列，块级并行落盘（#7 并行解压）。
         val queues = List(WRITERS) { LinkedBlockingQueue<Cmd>() }
@@ -111,7 +112,7 @@ object TarGzExtractor {
         }
         val pendingLinks = java.util.Collections.synchronizedList(ArrayList<Pair<File, File>>())
         try {
-            dispatch(input, root, queues, pool, stats, pendingLinks, onProgress)
+            dispatch(input, root, queues, pool, stats, pendingLinks, onProgress, skip)
         } finally {
             queues.forEach { it.put(Cmd.Done) }
             writers.forEach { it.join() }
@@ -139,6 +140,7 @@ object TarGzExtractor {
         stats: Stats,
         pendingLinks: MutableList<Pair<File, File>>,
         onProgress: ((Int, Long) -> Unit)?,
+        skip: ((String) -> Boolean)? = null,
     ) {
         var fileSeq = 0
         val header = ByteArray(BLOCK)
@@ -182,6 +184,12 @@ object TarGzExtractor {
             val effName = pendingName ?: fullName
             val effLink = pendingLink ?: linkname
             val effSize = pendingSize ?: size
+
+            if (skip != null && skip(effName)) {
+                // 例如 node 与 lib/ 已在 APK 的 jniLibs 里，没必要再从 runtime 解一遍
+                skipData(input, effSize, skipBuf)
+                continue
+            }
 
             when (type) {
                 '2' -> extractSymlink(root, effName, effLink, stats)
@@ -532,14 +540,16 @@ object TarGzExtractor {
         file: File,
         targetDir: String,
         onProgress: ((extractedEntries: Int, totalBytes: Long) -> Unit)? = null,
+        skip: ((String) -> Boolean)? = null,
     ): Stats = java.io.FileInputStream(file).use { raw ->
-        extractAutoStream(raw, targetDir, onProgress)
+        extractAutoStream(raw, targetDir, onProgress, skip)
     }
 
     private fun extractAutoStream(
         raw: java.io.InputStream,
         targetDir: String,
         onProgress: ((extractedEntries: Int, totalBytes: Long) -> Unit)? = null,
+        skip: ((String) -> Boolean)? = null,
     ): Stats {
         val root = File(targetDir).canonicalFile
         if (!root.exists()) root.mkdirs()
@@ -553,8 +563,8 @@ object TarGzExtractor {
                 head[2] == 0x2F.toByte() && head[3] == 0xFD.toByte()
             val isGzip = n >= 2 && head[0] == 0x1F.toByte() && head[1] == 0x8B.toByte()
             when {
-                isZstd -> openZstdStream(pb).use { extractStream(it, root, stats, onProgress) }
-                isGzip -> GZIPInputStream(pb, CHUNK).use { extractStream(it, root, stats, onProgress) }
+                isZstd -> openZstdStream(pb).use { extractStream(it, root, stats, onProgress, skip) }
+                isGzip -> GZIPInputStream(pb, CHUNK).use { extractStream(it, root, stats, onProgress, skip) }
                 else -> throw IllegalStateException(
                     "未知容器格式（前 4 字节 " + head.joinToString(" ") { b -> "%02X".format(b) } + "）：" +
                         "既不是 gzip 也不是 zstd 帧，资产可能损坏",

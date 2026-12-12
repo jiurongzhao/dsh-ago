@@ -277,7 +277,11 @@ object FirstRunInitializer {
             when {
                 downloaded != null -> {
                     log("解压已下载的 runtime：${downloaded.length()} 字节")
-                    TarGzExtractor.extractAutoFile(downloaded, local.absolutePath)
+                    // node 与共享库已在 APK 的 jniLibs 里（安装时解压到 nativeLibraryDir），
+                    // runtime 里的这两块重复，跳过可少写 ~96 MB。
+                    TarGzExtractor.extractAutoFile(downloaded, local.absolutePath, null) { name ->
+                        name == "bin/node" || name.startsWith("lib/")
+                    }
                     log("解压完成：${local.absolutePath}")
                 }
                 zstUsable -> extractRuntimeAsset(ctx, local, "runtime.tar.zst", "zstd", onProgress)
