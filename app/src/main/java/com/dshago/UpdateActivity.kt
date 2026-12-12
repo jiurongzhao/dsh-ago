@@ -73,7 +73,7 @@ class UpdateActivity : Activity() {
         super.onCreate(savedInstanceState)
         setContentView(buildUi())
 
-        urlInput?.setText(RuntimeUpdater.manifestUrl(this))
+        urlInput?.setText(RuntimeUpdater.manifestUrlOverride(this).orEmpty())
         refreshLocalVersion()
         handleIntentExtras()
     }

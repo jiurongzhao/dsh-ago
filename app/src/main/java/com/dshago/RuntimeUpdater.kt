@@ -101,10 +101,21 @@ object RuntimeUpdater {
     /** 反代健康检查地址（server/start.js 的 8080）。 */
     const val HEALTH_URL = "http://127.0.0.1:8080/"
 
-    /** 清单 URL 的 SharedPreferences 键 / 默认值（REPLACE_ME 需替换成自己的仓库，见 docs/RUNTIME-UPDATE.md）。 */
+    /** 清单 URL 的 SharedPreferences 键；留空则用下面的默认来源列表。 */
     const val MANIFEST_URL_KEY = "runtime.manifest.url"
-    const val DEFAULT_MANIFEST_URL =
-        "https://gitee.com/REPLACE_ME/dsh-ago/raw/main/runtime/manifest.json"
+
+    /**
+     * 默认清单来源（按顺序尝试，任一成功即用）：
+     *   1. 自建镜像（快，但可能下线）
+     *   2. GitHub raw（长期存在，国内慢）
+     * 清单本身带 ECDSA 签名，见 [ManifestVerifier]。
+     */
+    val DEFAULT_MANIFEST_URLS = listOf(
+        "http://39.106.131.12/runtime/manifest.json",
+        "https://raw.githubusercontent.com/jiurongzhao/dsh-ago/master/runtime/manifest.json",
+    )
+    @Deprecated("用 DEFAULT_MANIFEST_URLS", ReplaceWith("DEFAULT_MANIFEST_URLS"))
+    const val DEFAULT_MANIFEST_URL = ""
     private const val PREFS = "dshago"
 
     /** 清单 schema 上限：高于此值说明清单格式已升级，旧 App 必须拒绝（防误解析）。 */
@@ -206,10 +217,15 @@ object RuntimeUpdater {
     )
 
     // ---------------------------------------------------------------- 清单地址
-    fun manifestUrl(ctx: Context): String =
+    /** 手动覆盖的清单地址（空 = 用默认列表）。 */
+    fun manifestUrlOverride(ctx: Context): String? =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(MANIFEST_URL_KEY, DEFAULT_MANIFEST_URL)
-            ?.takeIf { it.isNotBlank() } ?: DEFAULT_MANIFEST_URL
+            .getString(MANIFEST_URL_KEY, "")
+            ?.takeIf { it.isNotBlank() }
+
+    /** 本次要尝试的清单地址：手动覆盖优先，否则默认列表。 */
+    fun manifestUrls(ctx: Context): List<String> =
+        manifestUrlOverride(ctx)?.let { listOf(it) } ?: DEFAULT_MANIFEST_URLS
 
     /** 设置清单地址（设置入口可用；留空恢复默认）。 */
     fun setManifestUrl(ctx: Context, url: String) {
@@ -288,10 +304,27 @@ object RuntimeUpdater {
      * 检查更新：拉远端清单（默认 [manifestUrl]，5s 超时）并与本地版本比对。
      * 网络/清单异常一律返回 `ok=false` + error，不抛异常（UI 直接展示）。
      */
-    fun check(ctx: Context, url: String = manifestUrl(ctx)): CheckResult {
+    fun check(ctx: Context, url: String? = null): CheckResult {
         val current = localVersion(ctx)
+        val urls = url?.let { listOf(it) } ?: manifestUrls(ctx)
+        var lastError: Throwable? = null
+        for (candidate in urls) {
+            try {
+                val m = fetchManifest(candidate)
+                return checkWith(ctx, current, m)
+            } catch (t: Throwable) {
+                lastError = t
+                log("check 失败（$candidate）：${t.message}")
+            }
+        }
+        return CheckResult(
+            false, current, false, null,
+            lastError?.message ?: "没有可用的清单来源",
+        )
+    }
+
+    private fun checkWith(ctx: Context, current: String, m: RemoteManifest): CheckResult {
         return try {
-            val m = fetchManifest(url)
             val tooOld = Build.VERSION.SDK_INT < m.minSdk
             CheckResult(
                 ok = !tooOld,
@@ -306,19 +339,30 @@ object RuntimeUpdater {
         }
     }
 
-    /** 拉取并解析清单；失败抛 IOException。 */
+    /** 拉取并解析清单；**必须验签通过**，失败抛 IOException（fail closed）。 */
     fun fetchManifest(url: String): RemoteManifest {
+        val body = httpGetBytes(url, "清单")
+        val sigText = try {
+            String(httpGetBytes("$url.sig", "清单签名"), Charsets.UTF_8)
+        } catch (t: Throwable) {
+            throw IOException("清单签名缺失或拉取失败：${t.message}", t)
+        }
+        if (!ManifestVerifier.verify(body, sigText)) {
+            throw IOException("清单签名校验失败（$url）")
+        }
+        return parseManifest(String(body, Charsets.UTF_8))
+    }
+
+    private fun httpGetBytes(url: String, what: String): ByteArray {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = MANIFEST_CONNECT_TIMEOUT_MS
             conn.readTimeout = MANIFEST_READ_TIMEOUT_MS
             conn.instanceFollowRedirects = true
             conn.requestMethod = "GET"
-            conn.setRequestProperty("Accept", "application/json")
             val code = conn.responseCode
-            if (code !in 200..299) throw IOException("清单拉取失败 HTTP $code（$url）")
-            val text = conn.inputStream.bufferedReader().use { it.readText() }
-            return parseManifest(text)
+            if (code !in 200..299) throw IOException("${what}拉取失败 HTTP $code（$url）")
+            return conn.inputStream.use { it.readBytes() }
         } finally {
             runCatching { conn.disconnect() }
         }
@@ -442,7 +486,8 @@ object RuntimeUpdater {
     ): ApplyResult {
         onProgress("正在检查更新清单…", 2)
         val m = remote ?: try {
-            fetchManifest(manifestUrl(ctx))
+            manifestUrls(ctx).asSequence().map { runCatching { fetchManifest(it) }.getOrNull() }
+                .firstOrNull { it != null } ?: throw IOException("所有清单来源都不可用")
         } catch (t: Throwable) {
             onProgress("清单拉取失败：${t.message}", 100)
             return ApplyResult(false, null, false, false, "清单拉取失败：${t.message}")
