@@ -48,9 +48,9 @@ object LlmEngine {
 
     /** 启动；返回结果 JSON（阻塞，调用方放后台线程）。 */
     fun start(ctx: Context): JSONObject {
-        if (process?.isAlive == true) return JSONObject().put("ok", true).put("already", true).put("port", port)
+        if (process?.isAlive == true) return json("ok" to true, "already" to true, "port" to port)
         if (!bin(ctx).isFile || !model(ctx).isFile) {
-            return JSONObject().put("ok", false).put("error", "LLM 包未就绪（缺 llama-server 或 model.gguf）")
+            return json("ok" to false, "error" to "LLM 包未就绪（缺 llama-server 或 model.gguf）")
         }
         return runCatching {
             dir(ctx).mkdirs()
@@ -74,18 +74,19 @@ object LlmEngine {
                 runCatching { proc.destroy() }
                 process = null
                 port = 0
-                return JSONObject().put("ok", false).put("error", "健康检查超时（见 llm/server.log）")
+                return json("ok" to false, "error" to "健康检查超时（见 llm/server.log）")
             }
-            writePortFile(ctx, freePort, proc.pid())
-            Log.i(TAG, "llama-server 就绪：127.0.0.1:$freePort (pid=${proc.pid()})")
-            JSONObject().put("ok", true).put("port", freePort).put("pid", proc.pid())
-        }.getOrElse { e ->
-            JSONObject().put("ok", false).put("error", e.message ?: e.javaClass.simpleName)
+            val pid = processId(proc)
+            writePortFile(ctx, freePort, pid)
+            Log.i(TAG, "llama-server 就绪：127.0.0.1:$freePort (pid=$pid)")
+            json("ok" to true, "port" to freePort, "pid" to pid)
+        }.getOrElse { e: Throwable ->
+            json("ok" to false, "error" to (e.message ?: e.javaClass.simpleName))
         }
     }
 
     fun stop(ctx: Context): JSONObject {
-        val p = process ?: return JSONObject().put("ok", true).put("stopped", false)
+        val p = process ?: return json("ok" to true, "stopped" to false)
         runCatching { p.destroy() }
         Thread {
             runCatching { if (!p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) p.destroyForcibly() }
@@ -93,10 +94,22 @@ object LlmEngine {
         process = null
         port = 0
         runCatching { portFile(ctx).delete() }
-        return JSONObject().put("ok", true).put("stopped", true)
+        return json("ok" to true, "stopped" to true)
     }
 
     private fun pickFreePort(): Int = ServerSocket(0).use { it.localPort }
+
+    /** 简易 JSON 构造：避开 Android JSONObject.put 的平台类型推断问题。 */
+    private fun json(vararg pairs: Pair<String, Any?>): JSONObject {
+        val o = JSONObject()
+        for ((k, v) in pairs) o.put(k, v)
+        return o
+    }
+
+    /** Android 的 java.lang.Process 没有 pid()（Java 9 API），用反射兜底。 */
+    private fun processId(p: Process): Long = runCatching {
+        Process::class.java.getMethod("pid").invoke(p) as Long
+    }.getOrDefault(0L)
 
     private fun waitHealthy(p: Int): Boolean {
         val deadline = System.currentTimeMillis() + HEALTH_TIMEOUT_MS
