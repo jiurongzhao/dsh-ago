@@ -127,6 +127,7 @@ with zipfile.ZipFile(apk, 'a', compression=zipfile.ZIP_DEFLATED) as z:
             if not os.path.isdir(d):
                 continue
             for name in sorted(os.listdir(d)):
+                # 只收 .so：带版本号的库已在 CI 阶段改名为 lib<name>_<ver>.so
                 if not name.endswith('.so'):
                     continue
                 src = os.path.join(d, name)

@@ -75,6 +75,26 @@ jobs:
             sha256sum app/src/main/assets/runtime.tar.zst
             cp app/src/main/assets/runtime.tar.zst "$RUNNER_TEMP/runtime.tar.zst"
           fi
+          # node 与依赖库放进 jniLibs：安装时由 PackageManager 解压到 nativeLibraryDir。
+          # 带点号的 soname（libcrypto.so.3 等）会被系统丢弃，脚本按官方建议改成
+          # libcrypto_3.so 形式，并用 patchelf 同步 SONAME 与依赖方的 DT_NEEDED。
+          sudo apt-get install -y -qq patchelf
+          mkdir -p "$RUNNER_TEMP/rt"
+          zstd -d -c "$RUNNER_TEMP/runtime.tar.zst" | tar -x -C "$RUNNER_TEMP/rt" bin/node lib
+          rm -rf app/src/main/jniLibs/arm64-v8a
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cp app/src/main/jniLibs/libzstddsh.so app/src/main/jniLibs/arm64-v8a/ 2>/dev/null || true
+          python3 scripts/stage-jni-libs.py "$RUNNER_TEMP/rt" app/src/main/jniLibs/arm64-v8a
+          ( cd app/src/main/jniLibs/arm64-v8a
+            if [ -f soname-map.txt ]; then
+              while read -r old new; do
+                patchelf --set-soname "$new" "$new"
+                for f in *.so; do patchelf --replace-needed "$old" "$new" "$f" 2>/dev/null || true; done
+              done < soname-map.txt
+              rm -f soname-map.txt
+            fi
+            for f in *.so; do patchelf --set-rpath '$ORIGIN' "$f" 2>/dev/null || true; done )
+          du -sh app/src/main/jniLibs/arm64-v8a
       - name: Build APK (scripts/manual-build.sh)
         run: |
           set -euo pipefail
