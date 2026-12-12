@@ -1,6 +1,10 @@
 package com.dshago
 
 import android.content.Context
+import android.net.LocalServerSocket
+import android.net.LocalSocket
+import android.os.Process
+import android.system.Os
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
@@ -58,6 +62,12 @@ object UpdateControlServer {
     private const val CORS_ORIGIN = "http://127.0.0.1:8080"
     private const val TOKEN_HEADER = "X-DSHAGO-TOKEN"
 
+    /**
+     * 本机 Unix socket 文件名（P0-1）。放在 App 私有 filesDir 下：其它 App 连目录都进不去；
+     * 再加一层 `SO_PEERCRED` 校验，防同 uid 之外的进程（含 root 之外的调试进程）误连。
+     */
+    private const val UNIX_SOCKET_NAME = "control.sock"
+
     /** 请求行/头/体的上限：控制服务的请求都很小，超限直接拒绝（防内存被撑爆）。 */
     private const val MAX_LINE_BYTES = 8 * 1024
     private const val MAX_HEADER_BYTES = 16 * 1024
@@ -78,6 +88,7 @@ object UpdateControlServer {
     /** 绑定成功的监听 socket；null = 还没启动（或启动失败）。 */
     @Volatile
     private var serverSocket: ServerSocket? = null
+    private var unixServerSocket: LocalServerSocket? = null
 
     /** 实际监听端口（0 表示未启动）。 */
     @Volatile
@@ -145,6 +156,13 @@ object UpdateControlServer {
                 val thread = Thread({ acceptLoop(socket, app) }, "dshago-control-accept")
                 thread.isDaemon = true
                 thread.start()
+                // 同机 Unix socket（P0-1）：给反代一条「不经 TCP、不暴露 token」的通道；
+                // 连接侧用 SO_PEERCRED 校验 uid，只放行本 App 与 root。
+                unixServerSocket = bindUnix(app)?.also { unix ->
+                    val ut = Thread({ acceptUnixLoop(unix, app) }, "dshago-control-unix-accept")
+                    ut.isDaemon = true
+                    ut.start()
+                }
                 log("控制服务已监听 127.0.0.1:$port（token 已写入 $BRIDGE_FILE）")
             } catch (t: Throwable) {
                 log("控制服务启动异常：${t.javaClass.simpleName}: ${t.message}")
@@ -160,7 +178,9 @@ object UpdateControlServer {
     fun stop() {
         synchronized(startLock) {
             runCatching { serverSocket?.close() }
+            runCatching { unixServerSocket?.close() }
             serverSocket = null
+            unixServerSocket = null
             port = 0
             token = ""
         }
@@ -188,6 +208,72 @@ object UpdateControlServer {
         return null
     }
 
+    /**
+     * 绑定本机 Unix socket（P0-1）。
+     *
+     * 为什么要有它：TCP 18091 上的 token 必须交给页面，而页面与同机任意进程同处一个信任域，
+     * HTTP 层没有身份可用。Unix socket 能拿到对端 uid，才谈得上「只有页面能调」。
+     *
+     * 路径选 filesDir（0700），其它 App 连目录都进不去；再加 SO_PEERCRED 做第二道。
+     */
+    private fun bindUnix(ctx: Context): LocalServerSocket? = try {
+        val file = File(ctx.filesDir, UNIX_SOCKET_NAME)
+        // 上次进程被强杀时 socket 文件会残留，先清掉再绑，避免 EADDRINUSE。
+        runCatching { if (file.exists()) file.delete() }
+        val server = LocalServerSocket(file.absolutePath)
+        // filesDir 已只有本 App 可进，这里再把 socket 收到 0600（0x180），缩小可达面。
+        runCatching { Os.chmod(file.absolutePath, 0x180) }
+        server
+    } catch (t: Throwable) {
+        log("Unix 控制 socket 启动失败：${t.javaClass.simpleName}: ${t.message}")
+        null
+    }
+
+    /** Unix socket 接受循环：每个连接先查 SO_PEERCRED，uid 不符直接关掉。 */
+    private fun acceptUnixLoop(server: LocalServerSocket, ctx: Context) {
+        while (true) {
+            val client = try {
+                server.accept()
+            } catch (t: Throwable) {
+                log("Unix 控制 socket 已停止：${t.javaClass.simpleName}")
+                break
+            }
+            val uid = runCatching { client.peerCredentials.uid }.getOrNull()
+            val myUid = Process.myUid()
+            if (uid == null || (uid != myUid && uid != 0)) {
+                log("拒绝 Unix 控制连接：peer uid=${uid ?: "unknown"}（本 App uid=$myUid）")
+                runCatching { client.close() }
+                continue
+            }
+            try {
+                val thread = Thread({ handleUnixConnection(client, ctx) }, "dshago-control-unix-conn")
+                thread.isDaemon = true
+                thread.start()
+            } catch (t: Throwable) {
+                log("起 Unix 连接线程失败：${t.message}")
+                runCatching { client.close() }
+            }
+        }
+    }
+
+    /** Unix 连接：复用同一套 HTTP 解析与 route()，只换了一对输入输出流。 */
+    private fun handleUnixConnection(socket: LocalSocket, ctx: Context) {
+        try {
+            runCatching { socket.setSoTimeout(SOCKET_TIMEOUT_MS) }
+            val out = socket.outputStream
+            val request = readRequest(socket.inputStream)
+            if (request == null) {
+                writeJson(out, 400, errorJson("bad request"))
+                return
+            }
+            route(request, out, ctx)
+        } catch (t: Throwable) {
+            log("Unix 控制连接异常：${t.javaClass.simpleName}: ${t.message}")
+        } finally {
+            runCatching { socket.close() }
+        }
+    }
+
     /** 32 位 hex（16 字节 SecureRandom）。 */
     private fun newToken(): String {
         val bytes = ByteArray(TOKEN_BYTES)
@@ -206,7 +292,10 @@ object UpdateControlServer {
      */
     private fun writeBridge(ctx: Context) {
         if (port <= 0 || token.isEmpty()) return
-        val text = JSONObject().put("port", port).put("token", token).toString()
+        val doc = JSONObject().put("port", port).put("token", token)
+        // 带上 Unix socket 路径：反代可改走 socket（不进 TCP、不依赖 token），页面无需知道 token。
+        runCatching { doc.put("unix", File(ctx.filesDir, UNIX_SOCKET_NAME).absolutePath) }
+        val text = doc.toString()
         val primary = File(ctx.filesDir, RuntimeUpdater.ACTIVE_DIR + File.separator + BRIDGE_FILE)
         if (writeTextQuiet(primary, text)) {
             log("bridge 已写入 ${primary.absolutePath}")

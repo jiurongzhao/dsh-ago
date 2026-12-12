@@ -1999,9 +1999,13 @@ proxy.on('error', (error, req, res) => {
 // 注意：token 只在响应体里给页面，绝不打印到日志。
 const BRIDGE_FILE_NAME = 'dshago-bridge.json';
 const BRIDGE_ROUTE = '/__dshago/bridge.json';
+const BRIDGE_CTL_ROUTE = '/__dshago/ctl';
 const LINUX_ROUTE = '/__dshago/linux';
 
-/** 读 App 写的 bridge 文件并校验；合法返回 {port, token}，否则 null。 */
+/**
+ * 读 App 写的 bridge 文件并校验；合法返回 {port, token, unix?}，否则 null。
+ * unix 是 App 侧的本机 Unix socket（P0-1）：有它时可以不走 TCP、不带 token 调控制服务。
+ */
 function readBridgeFile() {
   const stateDir = process.env.DSH_STATE || DSH_ROOT;
   let doc = null;
@@ -2016,7 +2020,69 @@ function readBridgeFile() {
   const portOk = Number.isInteger(port) && port > 0 && port < 65536;
   const tokenOk = typeof token === 'string' && /^[0-9a-f]{16,128}$/i.test(token);
   if (!portOk || !tokenOk) return null;
-  return { port, token };
+  const rawUnix = typeof doc.unix === 'string' ? doc.unix : '';
+  const unixOk = rawUnix.startsWith('/') && rawUnix.length <= 256 && !rawUnix.includes('\0');
+  return unixOk ? { port, token, unix: rawUnix } : { port, token };
+}
+
+/**
+ * /__dshago/ctl/*：把控制调用转发给 App（P0-1）。
+ *
+ * 有 Unix socket 时走 socketPath —— 对端 uid 由 App 用 SO_PEERCRED 校验，反代本身就以 App uid
+ * 运行，因此不需要把 token 交给页面；没有 socket 时退回 TCP + token（保持旧行为）。
+ */
+function serveControlProxy(req, res, url) {
+  const bridge = readBridgeFile();
+  if (!bridge) {
+    const body = JSON.stringify({ ok: false, error: 'control server not ready' });
+    res.writeHead(503, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': Buffer.byteLength(body),
+      'Cache-Control': 'no-store',
+    });
+    res.end(body);
+    return;
+  }
+  const rest = url.pathname.slice(BRIDGE_CTL_ROUTE.length) || '/';
+  const target = rest.startsWith('/') ? rest : `/${rest}`;
+  // 只允许普通路径：挡掉绝对 URL 与协议切换，避免被当成通用代理。
+  if (!/^\/[A-Za-z0-9_\-./]*$/.test(target)) {
+    res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ ok: false, error: 'bad control path' }));
+    return;
+  }
+  const search = url.search || '';
+  const headers = {
+    'content-type': req.headers['content-type'] || 'application/json',
+    'content-length': req.headers['content-length'] || undefined,
+  };
+  if (!bridge.unix) headers['x-dshago-token'] = bridge.token;
+  const options = {
+    method: req.method,
+    path: `${target}${search}`,
+    headers: Object.fromEntries(Object.entries(headers).filter(([, v]) => v !== undefined)),
+  };
+  if (bridge.unix) options.socketPath = bridge.unix;
+  else { options.host = '127.0.0.1'; options.port = bridge.port; }
+
+  const upstream = http.request(options, (up) => {
+    res.writeHead(up.statusCode || 502, up.headers);
+    up.pipe(res);
+  });
+  upstream.on('error', (error) => {
+    if (!res.headersSent) {
+      const body = JSON.stringify({ ok: false, error: `control upstream error: ${error.code || error.message}` });
+      res.writeHead(502, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(body),
+        'Cache-Control': 'no-store',
+      });
+      res.end(body);
+    } else {
+      res.destroy();
+    }
+  });
+  req.pipe(upstream);
 }
 
 /** GET /__dshago/bridge.json：200 {port,token} / 503 {ok:false,error}；都带 no-store。 */
@@ -2542,6 +2608,11 @@ proxyServer = http.createServer((req, res) => {
   }
   if (isControlPath(url.pathname) && !ctrlGate.check(req, url)) {
     denyControl(req, res, url);
+    return;
+  }
+  // 控制调用转发（P0-1）：有 Unix socket 时不经 TCP、不需要 token。
+  if (url.pathname === BRIDGE_CTL_ROUTE || url.pathname.startsWith(`${BRIDGE_CTL_ROUTE}/`)) {
+    serveControlProxy(req, res, url);
     return;
   }
   // 推理模型档位：官方设置页选择器用同源请求读写，不依赖上游 dsh，也不碰 cookie 逻辑。
