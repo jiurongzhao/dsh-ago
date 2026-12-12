@@ -25,18 +25,39 @@ object LinuxEnvironment {
         return if (marker.isFile && marker.readText().trim() == VERSION && File(dir, "proot").isFile) dir else null
     }
 
-    /** 幂等解压（后台线程调用）。 */
+    /** 串行化解压：InitActivity.onCreate / onResume / MainActivity 三处都会起线程调用。 */
+    private val ensureLock = Any()
+
+    /**
+     * 幂等解压（后台线程调用）。
+     *
+     * 并发说明：调用方有三处（InitActivity.onCreate、onResume、MainActivity.onCreate），
+     * 原先各自 `deleteRecursively()` + 解压，会互删正在写的目录 —— 表现为满屏
+     * `[tar] 写条目失败 … EACCES`、marker 永远写不上、每次启动都重解压。
+     * 现在：锁内双检 + 解压到 linux.next 再原子换入，任何时刻不会出现半个目录。
+     */
     fun ensure(ctx: Context): File {
         readyRoot(ctx)?.let { return it }
         val dir = root(ctx)
-        if (dir.exists()) dir.deleteRecursively()
-        dir.mkdirs()
-        TarGzExtractor.extractAuto(ctx, ASSET, dir.absolutePath)
-        listOf("proot", "libexec/proot/loader", "libexec/proot/loader32", "busybox-static")
-            .map { File(dir, it) }
-            .filter { it.isFile }
-            .forEach { it.setExecutable(true, false) }
-        File(dir, MARKER).writeText(VERSION)
+        synchronized(ensureLock) {
+            readyRoot(ctx)?.let { return it }
+            val next = File(ctx.filesDir, "linux.next")
+            if (next.exists()) next.deleteRecursively()
+            next.mkdirs()
+            TarGzExtractor.extractAuto(ctx, ASSET, next.absolutePath)
+            listOf("proot", "libexec/proot/loader", "libexec/proot/loader32", "busybox-static")
+                .map { File(next, it) }
+                .filter { it.isFile }
+                .forEach { it.setExecutable(true, false) }
+            // 只有真的解出 proot 才算成功，避免把坏树标成 ready
+            check(File(next, "proot").isFile) { "linux payload 解压不完整（缺 proot）" }
+            File(next, MARKER).writeText(VERSION)
+            // 原子换入：旧目录先让位，再把 next 改名成正式目录
+            if (dir.exists() && !dir.deleteRecursively()) {
+                throw IllegalStateException("无法清理旧 linux 目录：${dir.absolutePath}")
+            }
+            check(next.renameTo(dir)) { "linux 目录换入失败：${next.absolutePath} -> ${dir.absolutePath}" }
+        }
         // 原生 bash shim：解压完成后把 runtime/bin/bash 换成 rootfastd 符号链接（去掉 shell 解释器开销）
         runCatching {
             val bash = File(ctx.filesDir, "runtime/bin/bash")
