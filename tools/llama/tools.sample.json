@@ -1,0 +1,7 @@
+[
+  {"name":"bash","description":"Run a shell command.","parameters":{"description":{"type":"string","required":true},"command":{"type":"string","required":true},"timeoutMs":{"type":"number"}}},
+  {"name":"read","description":"Read a file.","parameters":{"file_path":{"type":"string","required":true},"offset":{"type":"integer"},"limit":{"type":"integer"}}},
+  {"name":"write","description":"Write a file.","parameters":{"file_path":{"type":"string","required":true},"content":{"type":"string","required":true}}},
+  {"name":"grep","description":"Search file contents.","parameters":{"pattern":{"type":"string","required":true},"path":{"type":"string"},"include":{"type":"string"}}},
+  {"name":"team_task_create","description":"Create a shared task.","parameters":{"subject":{"type":"string","required":true},"description":{"type":"string","required":true},"blocked_by":{"type":"array","items":{"type":"string"}}}}
+]
