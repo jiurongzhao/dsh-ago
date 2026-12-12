@@ -63,3 +63,23 @@ llama-server -m <main.gguf> -t 6 -lm dio -ub 512 --prio 2 \
    替换社区包并做 sha256 签名；
 3. 接进 APK：`libllama_server.so` 走 jniLibs、动态端口发现、DSH provider 指向本地；
 4. 7B / V2-Lite 只在这台机器上做「流式可行性」实验，不作为默认档。
+
+## 投机解码实测（2026-12-12）
+
+草稿模型：Qwen2.5-0.5B-Instruct Q4_K_M（491 MB，与主模型同 tokenizer 家族），
+`llama-server -md`，主模型 Q4_K_M，`-t 6 -lm dio -ub 512 --prio 2`。
+
+| 配置 | prefill (tok/s) | decode (tok/s) |
+|---|---|---|
+| 无投机 | 147.2 | 43.0 |
+| 带投机（0.5B 草稿） | 149.1 | **44.7** |
+
+同一 prompt（中文解释类）只 +4%。原因：0.5B 草稿在开放式文本上接受率低。
+预期收益在**结构化输出**（JSON/工具调用/代码补全）更高，后续用 DSH 的真实工具调用轨迹复测。
+
+## 当前结论（本机最优）
+
+- 纯 CPU、8 在线核、i8mm：decode ≈ **43–45 tok/s**，prefill ≈ **150–180 tok/s**；
+- 想再快只剩两条：更激进的量化（IQ4_XS 同尺寸更高质量、或 Q3/IQ3 换速度）
+  与**任务相关**的投机解码；
+- 7B/V2-Lite 在这台机器上只适合做流式可行性实验。
