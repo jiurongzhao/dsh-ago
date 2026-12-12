@@ -243,7 +243,7 @@ object RootNodeLauncher {
             "N=./bin/node; [ -x \"\$N\" ] || N=./node; " +
             "DSH_VENDOR=$DIR/vendor-current/node_modules/@deepseek-ai/dsh " +
             "DSH_ROOT=$DIR DSH_STATE=$DIR DSH_HOME=$homeDir DSHAGO_ROOT_STATE=$rootState DSHAGO_PORT_AUTO=1 " +
-            "nohup \"\$N\" server/start.js --port $DSH_PORT --proxy-port $PROXY_PORT " +
+            "nohup \"\$N\" server/start.js --port 0 --proxy-port $PROXY_PORT " +
             "--control-ticket ${ControlTicket.value} " +
             ">> $DIR/dsh.log 2>&1 & echo \$! > $DIR/dsh.pid; sleep 1; cat $DIR/dsh.pid 2>/dev/null"
         val pid = RootBootstrap.runAsRootOut(ctx, cmd, LAUNCH_TIMEOUT_MS)
@@ -290,7 +290,8 @@ object RootNodeLauncher {
         val pb = ProcessBuilder(
             node.absolutePath,
             "server/start.js",
-            "--port", DSH_PORT.toString(),
+            // 上游 dsh 也交给系统分配端口（主实例占着 7070 时不会再撞）
+            "--port", "0",
             "--proxy-port", PROXY_PORT.toString(),
             // 控制面票据（P0-1）：反代用它对 /__dshago/… 做鉴权；页面侧通过 ?ctrl= 携带。
             "--control-ticket", ControlTicket.value,

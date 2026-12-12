@@ -1003,7 +1003,10 @@ function resolveSeccompShim() {
  */
 function ensureBashShim() {
   if (process.platform !== 'android') return null;
-  const binDir = path.dirname(process.execPath);
+  // node 可能来自 nativeLibraryDir（jniLibs，只读）；shim 必须写到 runtime/bin。
+  const execDir = path.dirname(process.execPath);
+  const binDir = /\/lib\/[^/]+$/.test(execDir) ? path.join(DSH_ROOT, 'bin') : execDir;
+  try { fs.mkdirSync(binDir, { recursive: true }); } catch { /* 已存在 */ }
   const shim = path.join(binDir, 'bash');
   // 有原生 rootfastd 时用符号链接：bash 即 rootfastd 的 shim 模式（无 shell 解释器开销）
   const linuxDir = path.resolve(binDir, '..', '..', 'linux');
