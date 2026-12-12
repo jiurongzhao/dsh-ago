@@ -263,10 +263,7 @@ object RootNodeLauncher {
      * 真机跑得通的就是这条路径（见 [launchNoRoot]）；应用内更新只是把目录换成切换后的新版本目录。
      */
     private fun startFrom(ctx: Context, runtimeDir: File): Boolean {
-        // 优先用安装时由系统解压到 nativeLibraryDir 的 node（jniLibs 里的 libnode.so）：
-        // 它在只读目录里、权限由 PackageManager 保证，省掉首启解压 49 MB。
-        val nativeNode = runCatching { File(ctx.applicationInfo.nativeLibraryDir, "libnode.so") }.getOrNull()
-        val node = if (nativeNode != null && nativeNode.isFile) nativeNode else nodeBin(runtimeDir)
+        val node = nodeBin(runtimeDir)
         if (node == null) {
             Log.w(TAG, "[init] 未找到 node 二进制（${runtimeDir.absolutePath}）")
             return false
