@@ -83,6 +83,39 @@ object LlmGateway {
     @Volatile private var controlCalls: Long = 0
 
     /** 云端可深度控制的本地模型状态：提示词、记忆、参数、工具链、模型名。 */
+    /**
+     * 共享推理摘要（Shared Plan）：云端与本地共用的"计划/决策"状态。
+     * 云端通过 local_model_control 写，本地与云端每次调用都读同一份注入上下文。
+     * 只存压缩后的结论（目标/步骤/决策），不存原始 CoT —— token 友好。
+     */
+    object SharedPlan {
+        private val items = java.util.concurrent.CopyOnWriteArrayList<String>()
+        fun add(kind: String, text: String) {
+            val t = text.trim()
+            if (t.isEmpty()) return
+            items.add(if (kind.isBlank()) t else "[$kind] $t")
+            while (items.size > 20) items.removeAt(0)
+        }
+        fun clear() = items.clear()
+        fun list(): List<String> = items.toList()
+        fun text(): String = if (items.isEmpty()) "" else items.joinToString("\n")
+
+        fun save(ctx: Context) {
+            runCatching {
+                ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putString("shared_plan", org.json.JSONArray(items.toList()).toString()).apply()
+            }
+        }
+        fun load(ctx: Context) {
+            runCatching {
+                val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("shared_plan", null) ?: return
+                val arr = org.json.JSONArray(raw)
+                items.clear()
+                for (i in 0 until arr.length()) items.add(arr.optString(i))
+            }
+        }
+    }
+
     /** 本地工具链（云端可启用/执行；白名单固定，避免任意执行）。 */
     object LocalTools {
         val names = listOf("time_now", "calc", "echo", "memory_dump")
@@ -208,6 +241,7 @@ object LlmGateway {
                 "invoke" -> {
                     val prompt = args.optString("prompt")
                     val sys = systemPrompt +
+                        (if (SharedPlan.text().isBlank()) "" else "\n共享计划：\n" + SharedPlan.text()) +
                         (if (toolsList.isEmpty()) "" else "\n可用工具：" + toolsList.joinToString(",")) +
                         (if (memoryList.isEmpty()) "" else "\n已知事实：\n" + memoryList.joinToString("\n"))
                     val out = if (LlmEngine.status(ctx).running) callLocalCompletionPublic(ctx, sys + "\n用户：" + prompt, maxTokens) else null
@@ -219,6 +253,13 @@ object LlmGateway {
                     save(ctx)
                     json("ok" to true, "tools" to org.json.JSONArray(toolsList.toList()))
                 }
+                "plan_add" -> {
+                    SharedPlan.add(args.optString("kind", ""), args.optString("text"))
+                    SharedPlan.save(ctx)
+                    json("ok" to true, "plan" to org.json.JSONArray(SharedPlan.list().toList()))
+                }
+                "plan_get" -> json("ok" to true, "plan" to org.json.JSONArray(SharedPlan.list().toList()))
+                "plan_clear" -> { SharedPlan.clear(); SharedPlan.save(ctx); json("ok" to true, "plan" to org.json.JSONArray()) }
                 "tool_exec" -> {
                     val name = args.optString("name")
                     if (name !in toolsList) json("ok" to false, "error" to "工具未启用: $name（先 set_tools）")
@@ -577,6 +618,8 @@ object LlmGateway {
         .put("supervisorEnabled", supervisorEnabled)
         .put("controlCalls", controlCalls)
         .put("localControl", ctxRef.get()?.let { LocalControl.status(it) } ?: JSONObject().put("status", "idle"))
+        .put("planSize", SharedPlan.list().size)
+        .put("plan", org.json.JSONArray(SharedPlan.list().toList()))
         .put("buildMarker", BUILD_MARKER)
         .put("scpFactsOnly", scpFactsOnly)
         .put("scpBuilds", scpBuilds)
@@ -685,7 +728,7 @@ object LlmGateway {
     fun configureSjf(enabled: Boolean?) { if (enabled != null) sjfEnabled = enabled }
 
     /** 确保本地控制状态已从 SharedPreferences 载入（控制端点/启动时调用）。 */
-    fun ensureControlLoaded(ctx: Context) { if (!lcLoaded) { LocalControl.load(ctx); lcLoaded = true } }
+    fun ensureControlLoaded(ctx: Context) { if (!lcLoaded) { LocalControl.load(ctx); SharedPlan.load(ctx); lcLoaded = true } }
 
     private fun routeImpl(ctx: Context, body: JSONObject): JSONObject {
         ensureControlLoaded(ctx)
@@ -752,7 +795,8 @@ object LlmGateway {
                         localCompress -> localCompressBody(ctx, body)
                         else -> compactForEscalation(body)
                     }
-                    val r = if (supervisorEnabled) runSupervisor(ctx, prepared0) else callCloud(ctx, prepared0)
+                    val prepared = injectPlan(prepared0)
+                    val r = if (supervisorEnabled) runSupervisor(ctx, prepared) else callCloud(ctx, prepared)
                     if (r == null) {
                         // 云端失败回退本地
                         if (localReady) { fallbackCount++; lastDecision = "fallback:local"; callLocal(body) }
@@ -807,8 +851,9 @@ object LlmGateway {
                 .put("type", "object")
                 .put("properties", JSONObject()
                     .put("action", JSONObject().put("type", "string")
-                        .put("enum", org.json.JSONArray(listOf("status","set_system","add_memory","set_memory","set_temperature","set_max_tokens","set_model","start_model","stop_model","invoke","set_tools","tool_exec","reset"))))
+                        .put("enum", org.json.JSONArray(listOf("status","set_system","add_memory","set_memory","set_temperature","set_max_tokens","set_model","start_model","stop_model","invoke","set_tools","tool_exec","plan_add","plan_get","plan_clear","reset"))))
                     .put("text", JSONObject().put("type", "string"))
+                    .put("kind", JSONObject().put("type", "string"))
                     .put("prompt", JSONObject().put("type", "string"))
                     .put("name", JSONObject().put("type", "string"))
                     .put("value", JSONObject().put("type", "number"))
@@ -904,6 +949,7 @@ object LlmGateway {
             append(" temperature=").append(LocalControl.temperature)
             append(" maxTokens=").append(LocalControl.maxTokens)
             append(" memory=").append(LocalControl.memoryCount()).append("条\n")
+            if (SharedPlan.text().isNotBlank()) append("\n## 共享计划\n").append(SharedPlan.text()).append("\n")
             if (facts.isNotEmpty()) {
                 append("\n## 事实表\n")
                 for ((k, v) in facts.entries.sortedBy { it.key }.take(12)) append("- $k = $v\n")
@@ -963,6 +1009,19 @@ object LlmGateway {
         callLocalCompletion(ctx, prompt, maxTokens)
 
     /** 调本地模型做一次补全（压缩用）；失败返回 null。 */
+    /** 把共享计划注入云端请求（作为最前面的 system 消息）。 */
+    private fun injectPlan(body: JSONObject): JSONObject {
+        val plan = SharedPlan.text()
+        if (plan.isBlank()) return body
+        val out = JSONObject(body.toString())
+        val msgs = out.optJSONArray("messages") ?: return body
+        val arr = org.json.JSONArray()
+        arr.put(JSONObject().put("role", "system").put("content", "## 共享计划（云端与本地共用）\n" + plan))
+        for (i in 0 until msgs.length()) arr.put(msgs.getJSONObject(i))
+        out.put("messages", arr)
+        return out
+    }
+
     private fun callLocalCompletion(ctx: Context, prompt: String, maxTokens: Int): String? {
         val p = LlmEngine.port()
         if (p <= 0) return null
