@@ -6,6 +6,11 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
+private fun json(vararg pairs: Pair<String, Any?>): org.json.JSONObject {
+    val o = org.json.JSONObject()
+    for ((k, v) in pairs) if (v != null) o.put(k, v)
+    return o
+}
 /**
  * HYBRID-CLOUD P1：App 内 mini 网关。
  *
@@ -70,6 +75,65 @@ object LlmGateway {
     @Volatile private var cacheHits: Long = 0
     @Volatile private var cacheMisses: Long = 0
     @Volatile private var digestEnabled: Boolean = true
+    @Volatile private var supervisorEnabled: Boolean = false
+    @Volatile private var controlCalls: Long = 0
+
+    /** 云端可深度控制的本地模型状态：提示词、记忆、参数、工具链、模型名。 */
+    object LocalControl {
+        @Volatile var systemPrompt: String = "你是本地小助手，回答简洁。"
+        @Volatile var temperature: Double = 0.0
+        @Volatile var maxTokens: Int = 256
+        @Volatile var modelName: String = "model.gguf"
+        private val memoryList = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+        fun memoryCount(): Int = memoryList.size
+
+        fun status(ctx: Context): JSONObject = json(
+            "running" to LlmEngine.status(ctx).running,
+            "model" to modelName,
+            "systemPrompt" to systemPrompt,
+            "temperature" to temperature,
+            "maxTokens" to maxTokens,
+            "memory" to org.json.JSONArray(memoryList.toList()),
+        )
+
+        /** 云端控制指令执行入口。 */
+        fun apply(ctx: Context, action: String, args: JSONObject): JSONObject {
+            controlCalls += 1
+            return when (action) {
+                "status" -> json("ok" to true, "state" to status(ctx))
+                "set_system" -> { systemPrompt = args.optString("text", systemPrompt); json("ok" to true, "systemPrompt" to systemPrompt) }
+                "add_memory" -> {
+                    val t = args.optString("text").trim()
+                    if (t.isNotEmpty()) { memoryList.add(t); while (memoryList.size > 50) memoryList.removeAt(0) }
+                    json("ok" to true, "memorySize" to memoryList.size)
+                }
+                "set_memory" -> {
+                    memoryList.clear(); val arr = args.optJSONArray("items")
+                    if (arr != null) for (i in 0 until arr.length()) memoryList.add(arr.optString(i))
+                    json("ok" to true, "memorySize" to memoryList.size)
+                }
+                "set_temperature" -> { temperature = args.optDouble("value", temperature); json("ok" to true, "temperature" to temperature) }
+                "set_max_tokens" -> { maxTokens = args.optInt("value", maxTokens).coerceIn(8, 2048); json("ok" to true, "maxTokens" to maxTokens) }
+                "set_model" -> {
+                    val m = args.optString("name", modelName)
+                    if (m.endsWith(".gguf") && Regex("^[A-Za-z0-9_.-]+$").matches(m)) { modelName = m; json("ok" to true, "model" to m) }
+                    else json("ok" to false, "error" to "非法模型名")
+                }
+                "start_model" -> LlmEngine.start(ctx, modelName)
+                "stop_model" -> { LlmEngine.stop(ctx); json("ok" to true) }
+                "invoke" -> {
+                    val prompt = args.optString("prompt")
+                    val sys = systemPrompt + (if (memoryList.isEmpty()) "" else "\n已知事实：\n" + memoryList.joinToString("\n"))
+                    val out = if (LlmEngine.status(ctx).running) callLocalCompletionPublic(ctx, sys + "\n用户：" + prompt, maxTokens) else null
+                    json("ok" to (out != null), "output" to (out ?: ""), "error" to (if (out == null) "本地模型未运行" else ""))
+                }
+                "reset" -> { memoryList.clear(); systemPrompt = "你是本地小助手，回答简洁。"; temperature = 0.0; maxTokens = 256; json("ok" to true) }
+                else -> json("ok" to false, "error" to "unknown action: $action")
+            }
+        }
+    }
+
     @Volatile private var scpEnabled: Boolean = false
     @Volatile private var scpBuilds: Long = 0
     @Volatile private var scpStableChars: Long = 0
@@ -156,6 +220,7 @@ object LlmGateway {
     fun similarity(x: String, y: String): Double = jaccardEstimate(minhash(LongArray(64), x), minhash(LongArray(64), y))
 
     fun configureScp(enabled: Boolean?) { if (enabled != null) scpEnabled = enabled }
+    fun configureSupervisor(enabled: Boolean?) { if (enabled != null) supervisorEnabled = enabled }
 
     fun configureCompress(enabled: Boolean?, threshold: Int?) {
         if (enabled != null) localCompress = enabled
@@ -409,6 +474,9 @@ object LlmGateway {
         .put("digestEnabled", digestEnabled)
         .put("semanticCache", EmbeddingEngine.available())
         .put("scpEnabled", scpEnabled)
+        .put("supervisorEnabled", supervisorEnabled)
+        .put("controlCalls", controlCalls)
+        .put("localControl", LocalControl.status(ctxRef.get() ?: throw IllegalStateException("no ctx")))
         .put("scpBuilds", scpBuilds)
         .put("scpStableChars", scpStableChars)
         .put("scpDeltaChars", scpDeltaChars)
@@ -573,12 +641,12 @@ object LlmGateway {
         val result = try {
             when (decision) {
                 "cloud" -> {
-                    val prepared = when {
+                    val prepared0 = when {
                         scpEnabled -> buildScpPacket(ctx, body)
                         localCompress -> localCompressBody(ctx, body)
                         else -> compactForEscalation(body)
                     }
-                    val r = callCloud(ctx, prepared)
+                    val r = if (supervisorEnabled) runSupervisor(ctx, prepared0) else callCloud(ctx, prepared0)
                     if (r == null) {
                         // 云端失败回退本地
                         if (localReady) { fallbackCount++; lastDecision = "fallback:local"; callLocal(body) }
@@ -623,6 +691,56 @@ object LlmGateway {
      * 本地压缩器（LLMLingua 路线）：本地 1.5B 先把长上下文压成要点，再送云端。
      * 只在输入长度超过阈值时触发；保留 system 与最近一条消息，压缩中间历史。
      */
+    /** 云端可调用的本地模型控制工具（OpenAI function 定义）。 */
+    private fun controlToolSpec(): JSONObject = JSONObject()
+        .put("type", "function")
+        .put("function", JSONObject()
+            .put("name", "local_model_control")
+            .put("description", "深度控制本地小模型：查看状态、改提示词、读写记忆、调参数、换模型、启停、调用推理。云端为主脑，本地为执行体。")
+            .put("parameters", JSONObject()
+                .put("type", "object")
+                .put("properties", JSONObject()
+                    .put("action", JSONObject().put("type", "string")
+                        .put("enum", org.json.JSONArray(listOf("status","set_system","add_memory","set_memory","set_temperature","set_max_tokens","set_model","start_model","stop_model","invoke","reset"))))
+                    .put("text", JSONObject().put("type", "string"))
+                    .put("prompt", JSONObject().put("type", "string"))
+                    .put("name", JSONObject().put("type", "string"))
+                    .put("value", JSONObject().put("type", "number"))
+                    .put("items", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string"))))
+                .put("required", org.json.JSONArray(listOf("action")))))
+
+    /**
+     * 监督者循环：发云端 → 若返回 local_model_control 工具调用 → 在本地执行 → 把结果作为
+     * tool 消息回填 → 再次请求云端，直至云端不再调用（最多 4 轮）。
+     */
+    private fun runSupervisor(ctx: Context, prepared: JSONObject): String? {
+        val work = JSONObject(prepared.toString())
+        // 注入控制工具（去重）
+        val tools = work.optJSONArray("tools")?.let { org.json.JSONArray(it.toString()) } ?: org.json.JSONArray()
+        tools.put(controlToolSpec())
+        work.put("tools", tools)
+        for (round in 1..4) {
+            val resp = callCloud(ctx, work) ?: return null
+            val choice = JSONObject(resp).optJSONArray("choices")?.optJSONObject(0) ?: return resp
+            val msg = choice.optJSONObject("message") ?: return resp
+            val calls = msg.optJSONArray("tool_calls") ?: return resp
+            val controlCallsList = (0 until calls.length()).map { calls.getJSONObject(it) }
+                .filter { it.optJSONObject("function")?.optString("name") == "local_model_control" }
+            if (controlCallsList.isEmpty()) return resp
+            val msgs = work.optJSONArray("messages") ?: org.json.JSONArray()
+            msgs.put(JSONObject(msg.toString()))
+            for (tc in controlCallsList) {
+                val id = tc.optString("id")
+                val args = runCatching { JSONObject(tc.optJSONObject("function")?.optString("arguments") ?: "{}") }
+                    .getOrDefault(JSONObject())
+                val result = LocalControl.apply(ctx, args.optString("action"), args)
+                msgs.put(JSONObject().put("role", "tool").put("tool_call_id", id).put("content", result.toString()))
+            }
+            work.put("messages", msgs)
+        }
+        return null
+    }
+
     /**
      * DSH-SCP v0.1（共享上下文协议）：多轮 messages → 两条（稳定前缀 + 增量包）。
      * 稳定前缀 = system + 工具名 + 事实表（跨轮不变 → 云端 context cache 命中）；
@@ -666,6 +784,12 @@ object LlmGateway {
         val stable = buildString {
             append("## 系统\n").append(sys.toString().ifBlank { "你是助手。" })
             if (toolNames.isNotEmpty()) append("\n## 可用工具\n").append(toolNames.toString().trimEnd(','))
+            append("\n## 本地模型状态\n")
+            append("model=").append(LocalControl.modelName)
+            append(" running=").append(LlmEngine.status(ctx).running)
+            append(" temperature=").append(LocalControl.temperature)
+            append(" maxTokens=").append(LocalControl.maxTokens)
+            append(" memory=").append(LocalControl.memoryCount()).append("条\n")
             if (facts.isNotEmpty()) {
                 append("\n## 事实表\n")
                 for ((k, v) in facts.entries.sortedBy { it.key }.take(12)) append("- $k = $v\n")
@@ -715,6 +839,10 @@ object LlmGateway {
         compressedCharsSaved += (oldParts.length - summary.length).coerceAtLeast(0)
         return out
     }
+
+    /** 供 LocalControl 调用本地模型（公开包装）。 */
+    fun callLocalCompletionPublic(ctx: Context, prompt: String, maxTokens: Int): String? =
+        callLocalCompletion(ctx, prompt, maxTokens)
 
     /** 调本地模型做一次补全（压缩用）；失败返回 null。 */
     private fun callLocalCompletion(ctx: Context, prompt: String, maxTokens: Int): String? {
