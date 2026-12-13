@@ -72,6 +72,8 @@ object LlmGateway {
     @Volatile private var digestEnabled: Boolean = true
     @Volatile private var scpEnabled: Boolean = false
     @Volatile private var scpBuilds: Long = 0
+    @Volatile private var scpStableChars: Long = 0
+    @Volatile private var scpDeltaChars: Long = 0
     @Volatile private var localCompress: Boolean = false
     @Volatile private var compressThresholdChars: Int = 4000
     @Volatile private var compressions: Long = 0
@@ -408,6 +410,8 @@ object LlmGateway {
         .put("semanticCache", EmbeddingEngine.available())
         .put("scpEnabled", scpEnabled)
         .put("scpBuilds", scpBuilds)
+        .put("scpStableChars", scpStableChars)
+        .put("scpDeltaChars", scpDeltaChars)
         .put("localCompress", localCompress)
         .put("compressThresholdChars", compressThresholdChars)
         .put("compressions", compressions)
@@ -656,7 +660,7 @@ object LlmGateway {
         }
         val historyText = narrative.toString()
         val summary = if (historyText.length > 1200 && LlmEngine.status(ctx).running) {
-            callLocalCompletion(ctx, "把下面历史压缩成不超过 200 字的要点，只保留事实与结论：\n" + historyText.take(12000), 260)
+            callLocalCompletion(ctx, "把下面历史压缩成不超过 120 字的要点，只保留事实、约束与结论：\n" + historyText.take(12000), 180)
                 ?: historyText.take(600)
         } else historyText.take(600)
         val stable = buildString {
@@ -674,6 +678,8 @@ object LlmGateway {
         arr.put(JSONObject().put("role", "user").put("content", delta))
         out.put("messages", arr)
         scpBuilds += 1
+        scpStableChars = stable.length.toLong()
+        scpDeltaChars = delta.length.toLong()
         return out
     }
 
