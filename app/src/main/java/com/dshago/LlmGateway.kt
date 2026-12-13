@@ -75,6 +75,23 @@ object LlmGateway {
     @Volatile private var shadowRuns: Long = 0
     @Volatile private var shadowAgree: Long = 0
     @Volatile private var draining: Boolean = false
+    @Volatile private var sjfEnabled: Boolean = false
+
+    // ---- SJF 调度（短作业优先）：按预计输出长度排序，单 worker 串行 ----
+    private data class Job(val id: Long, val cost: Long, val future: java.util.concurrent.CompletableFuture<JSONObject>, val body: JSONObject)
+    private val jobQueue = java.util.concurrent.PriorityBlockingQueue<Job>(16, compareBy { it.cost })
+    private val jobSeq = java.util.concurrent.atomic.AtomicLong(0)
+    private val sjfWorker = Thread({
+        while (true) {
+            val job = try { jobQueue.take() } catch (_: InterruptedException) { return@Thread }
+            runCatching {
+                val ctx0 = ctxRef.get()
+                if (ctx0 == null) job.future.complete(JSONObject().put("ok", false).put("error", "sjf: no context"))
+                else { inFlight.incrementAndGet(); try { job.future.complete(routeImpl(ctx0, job.body)) } finally { inFlight.decrementAndGet() } }
+            }
+                .onFailure { job.future.complete(JSONObject().put("ok", false).put("error", "sjf job failed: ${it.message}")) }
+        }
+    }, "dshago-sjf").apply { isDaemon = true; start() }
     private val inFlight = java.util.concurrent.atomic.AtomicInteger(0)
     private val cache = java.util.LinkedHashMap<String, CacheEntry>(16, 0.75f, true)
     private val ctxRef = java.util.concurrent.atomic.AtomicReference<android.content.Context?>(null)
@@ -383,6 +400,8 @@ object LlmGateway {
         .put("routerCalls", RouterStat.lastCalls)
         .put("routerFailures", RouterStat.lastFailures)
         .put("draining", draining)
+        .put("sjfEnabled", sjfEnabled)
+        .put("sjfQueue", jobQueue.size)
         .put("inFlight", inFlight.get())
         .also { o -> synchronized(cache) { o.put("cacheSize", cache.size); o.put("lshBands", lsh.size) } }
 
@@ -459,9 +478,18 @@ object LlmGateway {
 
     fun route(ctx: Context, body: JSONObject): JSONObject {
         ctxRef.set(ctx)
+        if (sjfEnabled) {
+            val f = java.util.concurrent.CompletableFuture<JSONObject>()
+            val job = Job(jobSeq.incrementAndGet(), body.optLong("max_tokens", 256), f, body)
+            jobQueue.add(job)
+            return try { f.get(300, java.util.concurrent.TimeUnit.SECONDS) }
+            catch (t: Throwable) { JSONObject().put("ok", false).put("error", "sjf timeout: ${t.message}") }
+        }
         inFlight.incrementAndGet()
         try { return routeImpl(ctx, body) } finally { inFlight.decrementAndGet() }
     }
+
+    fun configureSjf(enabled: Boolean?) { if (enabled != null) sjfEnabled = enabled }
 
     private fun routeImpl(ctx: Context, body: JSONObject): JSONObject {
         val t0 = System.currentTimeMillis()

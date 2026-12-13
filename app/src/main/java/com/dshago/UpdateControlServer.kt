@@ -802,6 +802,9 @@ object UpdateControlServer {
                 fallback = if (o.has("fallbackModel")) o.getString("fallbackModel") else null,
             )
             runCatching {
+                LlmGateway.configureSjf(if (o.has("sjfEnabled")) o.optBoolean("sjfEnabled") else null)
+            }
+            runCatching {
                 LlmGateway.configureShadow(
                     enabled = if (o.has("shadowEnabled")) o.optBoolean("shadowEnabled") else null,
                     router = if (o.has("routerEnabled")) o.optBoolean("routerEnabled") else null,
