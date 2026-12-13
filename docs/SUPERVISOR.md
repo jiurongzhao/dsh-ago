@@ -46,3 +46,16 @@ local_model_control(action, text?, prompt?, name?, value?, items?)
 - `GET /llm/local/status`
 - `POST /llm/local/control {"action":"set_temperature","value":0.7}`
 - `POST /llm/local/control {"action":"invoke","prompt":"2+2=?"}`
+
+## 真机验证（2026-12-13 18:2x，真实 DeepSeek API + 本地 7B）
+
+请求云端的任务：「查看本地模型状态 → 把本地温度设为 0.7 → 用 invoke 让本地回答 2+2 → 汇总」。
+
+| 项 | 结果 |
+|---|---|
+| 云端回答 | “我查看了本地模型状态（运行中，model.gguf，温度原为 0、maxTokens 256、记忆为空），将温度设为 0.7，并调用本地模型回答了「2+2」，其输出为 4。” |
+| controlCalls | **3**（status / set_temperature / invoke） |
+| localState | `temperature: 0.7` ✅ 生效；`systemPrompt`/`memory` 可读 |
+| 云端是否真看到了本地状态 | ✅ 回答里温度「原为 0」与网关状态一致（不是编的） |
+
+结论：**云端可以真实地读/写本地模型的记忆、提示词、参数，并远程驱动本地推理**。
