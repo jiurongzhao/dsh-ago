@@ -344,7 +344,9 @@ object LlmGateway {
     @Volatile private var longSessionTokens: Long = 4000    // 会话累计 token 超此值也算长会话
     @Volatile private var lastMode: String = "-"
     @Volatile private var lastModeReason: String = "-"
-    @Volatile private var mode: String = "cache"   // cache|memory|compress|frugal|local|hybrid
+    @Volatile private var mode: String = "cache"   // cache|memory|compress|frugal|local|hybrid|custom
+    @Volatile private var tiles: List<String> = emptyList()   // 自由组合的能力瓦片
+    @Volatile private var lastTiles: String = ""
     @Volatile private var lastEngine: String = "-"
     @Volatile private var autoScpMsgs: Int = 8
     @Volatile private var autoScpChars: Int = 2000
@@ -445,9 +447,28 @@ object LlmGateway {
 
     fun configureEngine(targetChars: Int?) { if (targetChars != null && targetChars > 0) contextTargetChars = targetChars }
 
-    fun configureMode(m: String?) {
-        if (m != null && m in setOf("cache", "memory", "compress", "frugal", "local", "hybrid")) mode = m
+    private fun presetTiles(m: String): List<String> = when (m) {
+        "cache" -> listOf("prefix", "cache")
+        "memory" -> listOf("prefix", "cache", "plan")
+        "compress" -> listOf("prefix", "cache", "middle", "rule")
+        "frugal" -> listOf("prefix", "cache", "middle", "tools", "rule")
+        "hybrid" -> listOf("prefix", "cache", "middle", "tools", "facts", "plan", "rule", "local", "cloudsum")
+        "local" -> listOf("prefix", "middle", "rule", "local")
+        else -> tiles.ifEmpty { listOf("prefix", "cache") }
     }
+
+    fun configureMode(m: String?) {
+        if (m != null && m in setOf("cache", "memory", "compress", "frugal", "local", "hybrid", "custom")) mode = m
+    }
+
+    /** 瓦片自由组合：prefix(始终保留) / tools / middle / facts / plan / rule|local|cloudsum / cache */
+    fun configureTiles(list: List<String>?) {
+        if (list == null) return
+        val allowed = setOf("tools", "middle", "facts", "plan", "rule", "local", "cloudsum", "cache", "prefix")
+        tiles = list.map { it.lowercase() }.filter { it in allowed }
+    }
+
+    private fun tileEnabled(t: String) = tiles.contains(t) || mode == "custom" && tiles.isNotEmpty()
 
     fun configureSessions(msgs: Int?, chars: Int?, tokens: Long?) {
         if (msgs != null && msgs > 0) longSessionMsgs = msgs
@@ -777,7 +798,9 @@ object LlmGateway {
         .put("autoScpChars", autoScpChars)
         .put("lastContext", lastContext)
         .put("lastEngine", lastEngine)
-        .put("lastMode", lastMode)
+        .put("lastMode", mode)
+        .put("tiles", tiles)
+        .put("lastTiles", lastTiles)
         .put("lastModeReason", lastModeReason)
         .put("longSessionMsgs", longSessionMsgs)
         .put("longSessionChars", longSessionChars)
@@ -929,6 +952,61 @@ object LlmGateway {
     /** 确保本地控制状态已从 SharedPreferences 载入（控制端点/启动时调用）。 */
     fun ensureControlLoaded(ctx: Context) { if (!lcLoaded) { LocalControl.load(ctx); SharedPlan.load(ctx); lcLoaded = true } }
 
+    /** 工具结果裁剪（agent 会话最大浪费点）：只留最近 2 条完整输出，其余截断。 */
+    private fun pruneToolResults(body: JSONObject): JSONObject {
+        val msgs = body.optJSONArray("messages") ?: return body
+        val out = JSONObject(body.toString())
+        val idx = (0 until msgs.length()).filter { msgs.getJSONObject(it).optString("role") == "tool" }
+        val keep = idx.takeLast(2).toSet()
+        val arr = org.json.JSONArray()
+        for (i in 0 until msgs.length()) {
+            val m = msgs.getJSONObject(i)
+            val c = m.optString("content")
+            arr.put(if (i in idx && i !in keep && c.length > 800)
+                JSONObject(m.toString()).put("content", c.take(800) + "…[其余工具输出已裁剪]") else m)
+        }
+        out.put("messages", arr)
+        return out
+    }
+
+    /** 事实表以 user 消息追加到尾部（不破坏前缀缓存）。 */
+    private fun appendFacts(body: JSONObject): JSONObject {
+        val msgs = body.optJSONArray("messages") ?: return body
+        val text = (0 until msgs.length()).joinToString("\n") { msgs.getJSONObject(it).optString("content") }
+        val facts = ContextEngine.factsOf(text)
+        if (facts.isEmpty()) return body
+        val out = JSONObject(body.toString())
+        val arr = org.json.JSONArray(msgs.toString())
+        arr.put(JSONObject().put("role", "user").put("content",
+            "## 事实表（自动抽取）\n" + facts.entries.take(20).joinToString("\n") { (k, v) -> "- $k = $v" }))
+        out.put("messages", arr)
+        return out
+    }
+
+    /** 计划以 user 消息追加到尾部（不破坏前缀缓存）。 */
+    private fun appendPlan(body: JSONObject): JSONObject {
+        val plan = SharedPlan.text()
+        if (plan.isBlank()) return body
+        val msgs = body.optJSONArray("messages") ?: return body
+        val out = JSONObject(body.toString())
+        val arr = org.json.JSONArray(msgs.toString())
+        arr.put(JSONObject().put("role", "user").put("content", "## 共享计划\n" + plan))
+        out.put("messages", arr)
+        return out
+    }
+
+    /** 瓦片组合流水线：工具裁剪 → 中间压缩 → 事实表 → 计划。 */
+    private fun applyTiles(ctx: Context, body: JSONObject): JSONObject {
+        val effective = if (mode == "custom" && tiles.isNotEmpty()) tiles else presetTiles(mode)
+        lastTiles = effective.joinToString(",")
+        var out = body
+        if (effective.contains("tools")) out = pruneToolResults(out)
+        if (effective.contains("middle")) out = compressMiddle(out, 3, effective.contains("tools"))
+        if (effective.contains("facts")) out = appendFacts(out)
+        if (effective.contains("plan")) out = appendPlan(out)
+        return out
+    }
+
     private fun routeImpl(ctx: Context, body: JSONObject): JSONObject {
         ensureControlLoaded(ctx)
         val t0 = System.currentTimeMillis()
@@ -995,30 +1073,15 @@ object LlmGateway {
         val result = try {
             when (decision) {
                 "cloud" -> {
-                    val m = mode
-                    lastMode = m
-                    lastModeReason = "profile"
-                    val prepared0 = when {
-                        exhausted -> body                                 // 交给下层回退（本地/失败）
-                        m == "cache" -> body                              // 纯前缀缓存
-                        m == "memory" -> body                             // 计划由 injectPlan 追加
-                        m == "compress" -> compressMiddle(body, 3, false) // 中间历史压成摘要
-                        m == "frugal" -> compressMiddle(body, 3, true)    // 再裁剪工具结果
-                        m == "hybrid" -> ContextEngine.hybrid(ctx, body)  // 全局压缩（含事实表/计划）
-                        else -> body
-                    }
-                    lastEngine = when (m) {
-                        "cache", "memory" -> "direct"
-                        "compress" -> "compress-middle"
-                        "frugal" -> "frugal-tools"
-                        "hybrid" -> "hybrid"
-                        else -> "direct"
-                    }
-                    lastContext = if (prepared0 === body) "direct" else "compressed"
+                    lastMode = mode
+                    lastModeReason = if (mode == "custom") "tiles" else "preset"
+                    val prepared0 = if (exhausted) body else applyTiles(ctx, body)
+                    lastEngine = lastTiles.ifBlank { "direct" }
+                    lastContext = if (prepared0 === body) "direct" else "composed"
                                 if (tokensPerMin > 0 && !bucketAllow(ewmaPromptTokens.toLong().coerceAtLeast(64))) {
                         savingMode = true
                     }
-                    val prepared = injectPlan(prepared0)
+                    val prepared = if (lastTiles.contains("plan")) prepared0 else injectPlan(prepared0)
                     val r = if (supervisorEnabled) runSupervisor(ctx, prepared) else callCloud(ctx, prepared)
                     if (r == null) {
                         // 云端失败回退本地

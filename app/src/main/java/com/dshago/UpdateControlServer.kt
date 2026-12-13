@@ -832,6 +832,13 @@ object UpdateControlServer {
                 LlmGateway.configureMode(if (o.has("mode")) o.optString("mode") else null)
             }
             runCatching {
+                val t = o.optJSONArray("tiles")
+                if (t != null) {
+                    val list = ArrayList<String>(); for (i in 0 until t.length()) list.add(t.optString(i))
+                    LlmGateway.configureTiles(list)
+                }
+            }
+            runCatching {
                 LlmGateway.configureSessions(
                     msgs = if (o.has("longSessionMsgs")) o.optInt("longSessionMsgs") else null,
                     chars = if (o.has("longSessionChars")) o.optInt("longSessionChars") else null,
