@@ -66,3 +66,9 @@
 4. MTP 自投机 A/B（`--spec-type draft-mtp` vs 无 vs 0.5B 草稿）；
 5. 把 UD 逐层分配学进 mmix，跑我们自己的量化管线复现；
 6. Track B 落一条真链：Jamba 流式摘要接控制面。
+
+## 更新（2026-12-13）：MTP 自投机被实测否决
+
+- 4B-MTP Q3_K_M + draft-mtp：13.8 → **11.3 tok/s（−18%）**，draft 已初始化，纯粹是 CPU 上不划算；
+- 投机路线保留 0.5B 外部草稿（1.5B 上 +4%），不再投入自投机；
+- 崩溃根因（漏 `-c` 导致 172k ctx KV 预留 + swap 抖动）已由 `scripts/llm-safe.sh` 防护。
