@@ -738,6 +738,11 @@ object UpdateControlServer {
             val res = if (path.endsWith("save")) LlmEngine.stateSave(ctx, name) else LlmEngine.stateRestore(ctx, name)
             writeJson(out, if (res.optBoolean("ok")) 200 else 500, res); return
         }
+        if (path == "/llm/cache/clear") {
+            if (request.method != "POST") { writeJson(out, 405, errorJson("method not allowed")); return }
+            LlmGateway.clearCache()
+            writeJson(out, 200, JSONObject().put("ok", true)); return
+        }
         if (path == "/llm/plan") {
             LlmGateway.ensureControlLoaded(ctx)
             if (request.method == "GET") { writeJson(out, 200, JSONObject().put("ok", true).put("plan", org.json.JSONArray(LlmGateway.SharedPlan.list().toList()))); return }

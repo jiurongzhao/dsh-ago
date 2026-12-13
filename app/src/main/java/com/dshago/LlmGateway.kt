@@ -941,13 +941,36 @@ object LlmGateway {
         val summary = runCatching {
             ContextEngine.ruleSummary(inner, 900).optJSONArray("messages")?.optJSONObject(1)?.optString("content")
         }.getOrNull() ?: text.take(900)
+        // 配对清洗：收集保留消息里 assistant 的 tool_call id；丢弃孤儿 tool 消息；
+        // 若 assistant 的 tool_calls 没有对应 tool 结果，则去掉 tool_calls（避免 API 400）。
+        val kept = ArrayList<JSONObject>()
+        for (i in 0 until sysMsgs.length()) kept.add(sysMsgs.getJSONObject(i))
+        kept.add(JSONObject().put("role", "user").put("content", "[历史摘要]\n" + summary.removePrefix("## 历史要点（TextRank+MMR）\n").substringBefore("\n## 当前任务")))
+        for (m in recent) kept.add(m)
+        val keptCallIds = HashSet<String>()
+        for (m in kept) m.optJSONArray("tool_calls")?.let { tc -> for (i in 0 until tc.length()) keptCallIds.add(tc.getJSONObject(i).optString("id")) }
+        val toolResultIds = HashSet<String>()
+        for (m in kept) if (m.optString("role") == "tool") toolResultIds.add(m.optString("tool_call_id"))
+        val clean = ArrayList<JSONObject>()
+        for (m in kept) {
+            when {
+                m.optString("role") == "tool" && m.optString("tool_call_id") !in keptCallIds -> {}
+                m.optJSONArray("tool_calls") != null -> {
+                    val need = m.optJSONArray("tool_calls")!!.let { tc -> (0 until tc.length()).map { tc.getJSONObject(it).optString("id") } }
+                    if (need.all { it in toolResultIds }) clean.add(m)
+                    else { val copy = JSONObject(m.toString()); copy.remove("tool_calls"); if (!copy.has("content")) copy.put("content", ""); clean.add(copy) }
+                }
+                else -> clean.add(m)
+            }
+        }
         val arr = org.json.JSONArray()
-        for (i in 0 until sysMsgs.length()) arr.put(sysMsgs.getJSONObject(i))
-        arr.put(JSONObject().put("role", "user").put("content", "[历史摘要]\n" + summary.removePrefix("## 历史要点（TextRank+MMR）\n").substringBefore("\n## 当前任务")))
-        for (m in recent) arr.put(m)
+        for (m in clean) arr.put(m)
         out.put("messages", arr)
         return out
     }
+
+    /** 清空网关缓存（测试/调优用）。 */
+    fun clearCache() = synchronized(cache) { cache.clear(); cmCounters.fill(0) }
 
     /** 确保本地控制状态已从 SharedPreferences 载入（控制端点/启动时调用）。 */
     fun ensureControlLoaded(ctx: Context) { if (!lcLoaded) { LocalControl.load(ctx); SharedPlan.load(ctx); lcLoaded = true } }
