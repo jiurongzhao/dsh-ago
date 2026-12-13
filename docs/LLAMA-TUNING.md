@@ -213,3 +213,31 @@ sha256 与 HF LFS 一致（88e62a805cf0e89c…）。已把 App 主模型换成 U
 `/llm/bench` 真机：decode 41.6 tok/s、TTFT 204ms（冷）/待测（缓存）。
 
 后续：把 unsloth 的逐层分配策略学进 mmix（Wave 3b 收尾），争取用我们的管线复现同水平质量。
+
+## 4B 主模型与 A1 补丁真机验证（2026-12-13 上午）
+
+### Qwen3.5-4B（成熟权重，UD-Q4_K_XL）
+
+| 模型 | 体积 | PPL | prefill | decode |
+|---|---|---|---|---|
+| Qwen3.5-4B UD-Q4_K_XL | 2.70 GiB | **6.47** | 49.8 | 14.3 |
+| Qwen3.5-4B-MTP Q3_K_M | 2.20 GiB | – | 24.8 | 14.0 |
+| 1.5B UD-Q4_K_XL（对照） | 1.10 GiB | 57.46 | 171.2 | 43.1 |
+| Jamba-Reasoning-3B Q4 | 1.80 GiB | 15.54 | 67.1 | 24.9 |
+
+决策：4B UD 升主模型（质量断层级，PPL 57.5→6.5）；1.5B UD 转「快速档」model-fast.gguf；
+Jamba-Reasoning-3B 作长上下文档（官方 GGUF，模板元数据完整，PPL 15.5）。
+
+### A1 位集掩码真机结论（诚实版）
+
+`LLAMA_GRAMMAR_BITMASK=1/0` A/B（1.5B UD + oneOf 工具 schema，5 prompt 平均）：
+
+| 模式 | 约束 decode |
+|---|---|
+| bitmask=1 | 29.9 tok/s |
+| bitmask=0 | 29.7 tok/s |
+
+扁平 oneOf 小 schema 下**无端到端增益**（文法浅、字符级规则少；apply 开销不是瓶颈），
+回退路径行为一致、无回归。8.2×/2.6× 的加速只在**深字符串/嵌套 JSON 等复杂文法**的
+mask 步骤成立（子代理主机基准）。结论：补丁正确且无害，收益与 schema 复杂度成正比；
+复杂工具 schema 上线后再复测。
