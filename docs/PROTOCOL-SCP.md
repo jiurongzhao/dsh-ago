@@ -103,3 +103,26 @@ bash,read,write,grep,...          # 只放名字与顺序，跨轮稳定
 
 云端可通过 `local_model_control` 改本地记忆/提示词/参数/工具链（见 SUPERVISOR.md），
 改动落到 SharedPreferences，**重启 App 后保留**（实测：prompt/temperature/tools/memory 全保留）。
+
+## SharedPlan：共享推理摘要（方案 3，2026-12-13 22:4x）
+
+**问题**：云端与本地能否共用思维链？结论：**文本/计划可共享，KV/隐藏状态不可共享**
+（tokenizer 不同：Qwen 151k vs DeepSeek 词表）。
+
+**实现**：网关内 `SharedPlan`（持久化到 SharedPreferences）
+- 结构：`[目标]` / `[步骤]` / `[决策]` 条目，最多 20 条，只存压缩结论、不存原始 CoT；
+- 写入：云端经 `local_model_control` 的 `plan_add/plan_get/plan_clear`，或 `POST /llm/plan`；
+- 读取：云端请求自动注入一条 system 消息「## 共享计划」；本地 `invoke` 的 system prompt 也注入；
+  SCP facts-only 的稳定前缀同样带上。
+
+**真机验证（真实 DeepSeek + 本地 7B）**
+
+| 验证 | 结果 |
+|---|---|
+| 云端读计划 | 问「计划里步骤是什么」→ 准确答出 `1)云端主脑决策 2)本地压缩历史 3)共享事实表` ✅ |
+| 本地读计划 | 问「决策是什么」→ 本地 7B 回答中复述「本地压缩阈值为800字符」✅ |
+| token 开销 | 同请求：**含 3 条计划 76 tokens vs 清空后 9 tokens**（约 22 token/条） |
+| 持久化 | 重启 App 后计划保留 ✅ |
+
+**使用建议**：计划只放"决定/结论"，不放过程；条数 ≤5 时开销最小（≈110 token），
+长期价值是把两个模型的"思路"对齐到同一份状态。
