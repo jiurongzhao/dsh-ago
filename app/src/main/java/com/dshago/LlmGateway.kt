@@ -70,6 +70,8 @@ object LlmGateway {
     @Volatile private var cacheHits: Long = 0
     @Volatile private var cacheMisses: Long = 0
     @Volatile private var digestEnabled: Boolean = true
+    @Volatile private var scpEnabled: Boolean = false
+    @Volatile private var scpBuilds: Long = 0
     @Volatile private var localCompress: Boolean = false
     @Volatile private var compressThresholdChars: Int = 4000
     @Volatile private var compressions: Long = 0
@@ -150,6 +152,8 @@ object LlmGateway {
 
     /** 文本相关度（用于摘要后内容的近似判断）：MinHash 估计的 Jaccard。 */
     fun similarity(x: String, y: String): Double = jaccardEstimate(minhash(LongArray(64), x), minhash(LongArray(64), y))
+
+    fun configureScp(enabled: Boolean?) { if (enabled != null) scpEnabled = enabled }
 
     fun configureCompress(enabled: Boolean?, threshold: Int?) {
         if (enabled != null) localCompress = enabled
@@ -402,6 +406,8 @@ object LlmGateway {
         .put("cacheMisses", cacheMisses)
         .put("digestEnabled", digestEnabled)
         .put("semanticCache", EmbeddingEngine.available())
+        .put("scpEnabled", scpEnabled)
+        .put("scpBuilds", scpBuilds)
         .put("localCompress", localCompress)
         .put("compressThresholdChars", compressThresholdChars)
         .put("compressions", compressions)
@@ -563,7 +569,11 @@ object LlmGateway {
         val result = try {
             when (decision) {
                 "cloud" -> {
-                    val prepared = if (localCompress) localCompressBody(ctx, body) else compactForEscalation(body)
+                    val prepared = when {
+                        scpEnabled -> buildScpPacket(ctx, body)
+                        localCompress -> localCompressBody(ctx, body)
+                        else -> compactForEscalation(body)
+                    }
                     val r = callCloud(ctx, prepared)
                     if (r == null) {
                         // 云端失败回退本地
@@ -609,6 +619,61 @@ object LlmGateway {
      * 本地压缩器（LLMLingua 路线）：本地 1.5B 先把长上下文压成要点，再送云端。
      * 只在输入长度超过阈值时触发；保留 system 与最近一条消息，压缩中间历史。
      */
+    /**
+     * DSH-SCP v0.1（共享上下文协议）：多轮 messages → 两条（稳定前缀 + 增量包）。
+     * 稳定前缀 = system + 工具名 + 事实表（跨轮不变 → 云端 context cache 命中）；
+     * 增量包 = 历史要点（本地模型压缩）+ 当前任务。
+     * 目标：云 token 降数倍，关键事实放事实表不丢。
+     */
+    private fun buildScpPacket(ctx: Context, body: JSONObject): JSONObject {
+        val msgs = body.optJSONArray("messages") ?: return body
+        val sys = StringBuilder()
+        val facts = LinkedHashMap<String, String>()
+        val narrative = StringBuilder()
+        var lastUser = ""
+        for (i in 0 until msgs.length()) {
+            val m = msgs.getJSONObject(i)
+            val role = m.optString("role")
+            val content = m.optString("content")
+            if (role == "system") { sys.append(content).append("\n"); continue }
+            if (role == "user") lastUser = content
+            narrative.append(content).append("\n")
+            Regex("(/[A-Za-z0-9_./-]{2,})").findAll(content).forEach { facts[it.groupValues[1]] = "路径" }
+            Regex("\\b([A-Z]{1,4}-[A-Z0-9]{2,})\\b").findAll(content).forEach { facts[it.groupValues[1]] = "标识" }
+            Regex("(预算|上限|延迟|内存|超时)[^，。；\\n]{0,18}").findAll(content).forEach {
+                val t = it.value.trim()
+                if (t.length in 4..40) facts[t] = "约束"
+            }
+        }
+        val tools = body.optJSONArray("tools")
+        val toolNames = StringBuilder()
+        if (tools != null) for (i in 0 until tools.length()) {
+            val fn = tools.getJSONObject(i).optJSONObject("function") ?: continue
+            toolNames.append(fn.optString("name")).append(',')
+        }
+        val historyText = narrative.toString()
+        val summary = if (historyText.length > 1200 && LlmEngine.status(ctx).running) {
+            callLocalCompletion(ctx, "把下面历史压缩成不超过 200 字的要点，只保留事实与结论：\n" + historyText.take(12000), 260)
+                ?: historyText.take(600)
+        } else historyText.take(600)
+        val stable = buildString {
+            append("## 系统\n").append(sys.toString().ifBlank { "你是助手。" })
+            if (toolNames.isNotEmpty()) append("\n## 可用工具\n").append(toolNames.toString().trimEnd(','))
+            if (facts.isNotEmpty()) {
+                append("\n## 事实表\n")
+                for ((k, v) in facts.entries.sortedBy { it.key }.take(40)) append("- $k = $v\n")
+            }
+        }
+        val delta = "## 历史要点\n" + summary + "\n## 当前任务\n" + lastUser
+        val out = JSONObject(body.toString())
+        val arr = org.json.JSONArray()
+        arr.put(JSONObject().put("role", "system").put("content", stable))
+        arr.put(JSONObject().put("role", "user").put("content", delta))
+        out.put("messages", arr)
+        scpBuilds += 1
+        return out
+    }
+
     private fun localCompressBody(ctx: Context, body: JSONObject): JSONObject {
         val msgs = body.optJSONArray("messages") ?: return compactForEscalation(body)
         var totalChars = 0
