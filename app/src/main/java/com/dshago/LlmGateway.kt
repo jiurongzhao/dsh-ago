@@ -1115,7 +1115,15 @@ object LlmGateway {
         if (effective.contains("shrink_tools")) out = shrinkTools(out)
         if (effective.contains("shrink_sys")) out = shrinkSystem(out)
         if (effective.contains("tools")) out = pruneToolResults(out)
-        if (effective.contains("middle")) out = compressMiddle(out, 3, effective.contains("tools"))
+        if (effective.contains("middle")) {
+            out = when {
+                effective.contains("local") && LlmEngine.status(ctx).running ->
+                    ContextEngine.localCompress(ctx, out, contextTargetChars)     // 本地 7B 真压缩
+                effective.contains("cloudsum") ->
+                    ContextEngine.cloudCompress(ctx, out, contextTargetChars)    // 云端 map-reduce
+                else -> compressMiddle(out, 3, effective.contains("tools"))      // 规则压缩
+            }
+        }
         if (effective.contains("facts")) out = appendFacts(out)
         if (effective.contains("plan")) out = appendPlan(out)
         return out
