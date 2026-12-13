@@ -114,3 +114,19 @@
 
 - 本地三轨：`FUSION.md`；Mamba 化改造：`MAMBA-IZE.md`；模型选型：`HYBRID-MODELS.md`；
 - 算法级优化：`ALGO-EXTRA.md`；执行计划：`PLAN-200.md`（本文件为 Wave 12）。
+
+## P2 预算控制器：已实现并真机验证（2026-12-13）
+
+实现（`LlmGateway.kt`）：会话级 token/费用预算，云端调用按 usage 记账
+（输入/输出分别计价，默认 $0.27/M、$1.10/M，可配置）；90% → 省钱模式（优先本地），
+100% → 耗尽（只允许本地）；`/llm/config` 支持 budgetTokens/budgetUsd/priceInPerM/priceOutPerM/resetBudget。
+
+真机验证（本地 1.5B + mock 云端 127.0.0.1:18200）：
+
+| 步骤 | 结果 |
+|---|---|
+| budgetTokens=100，第 1 次 max_tokens=512 | `routed: cloud`（mock 返回 usage=100）→ usedTokens=100, exhausted=true |
+| 第 2 次 max_tokens=512 | `routed: local`（预算耗尽强制本地），返回「你好！」 |
+| `/llm/gateway/stats` | localCount=1, cloudCount=1, usedUsd=0.0000602 |
+
+结论：预算—路由—回退闭环成立，云端费用有了硬闸门。
