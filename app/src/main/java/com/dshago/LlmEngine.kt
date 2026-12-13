@@ -25,7 +25,7 @@ object LlmEngine {
     private const val DIR = "llm"
     private const val BIN = "llama-server"
     private const val MODEL = "model.gguf"
-    private const val HEALTH_TIMEOUT_MS = 40_000L
+    private const val HEALTH_TIMEOUT_MS = 180_000L
 
     @Volatile private var process: Process? = null
     @Volatile private var port: Int = 0
