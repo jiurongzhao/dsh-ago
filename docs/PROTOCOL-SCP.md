@@ -86,3 +86,20 @@ bash,read,write,grep,...          # 只放名字与顺序，跨轮稳定
 - 网关：`/llm/gateway/v1/chat/completions`（本地/云端路由，P1/P2 已实现）；
 - 压缩：v0.1 用本地 7B 压缩历史；规则摘要作为无本地模型时的回退；
 - 缓存：本地 slot 缓存 + 云端 context cache + 网关语义缓存（三级）。
+
+## 实测（2026-12-13 19:4x，真实 DeepSeek usage，30 轮历史 763 token 基线）
+
+| 模式 | prompt_tokens | 耗时 | 早期事实（序列号） |
+|---|---|---|---|
+| 无压缩（baseline） | 763 | 0.7 s | ✓ X9-ALPHA |
+| **SCP facts-only** | **95（8.0× 降幅）** | **0.3 s** | ✓ X9-ALPHA |
+| SCP summary（本地 7B 摘要） | 267（2.9×） | 41.3 s（本地压缩） | ✓ X9-ALPHA |
+
+> facts-only 只发「稳定前缀（system+工具名+本地状态+事实表）+ 当前任务」，不跑本地摘要，
+> 因此又快又省；事实表由正则抽取（路径/标识/约束），标识已支持数字前缀（X9-ALPHA）。
+> 需要「叙述性历史」时用 summary 模式（3×，多花本地 40s）。
+
+## 监督者联动
+
+云端可通过 `local_model_control` 改本地记忆/提示词/参数/工具链（见 SUPERVISOR.md），
+改动落到 SharedPreferences，**重启 App 后保留**（实测：prompt/temperature/tools/memory 全保留）。
