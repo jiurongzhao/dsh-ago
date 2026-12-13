@@ -195,3 +195,13 @@ HF 上 `mamba-gpt-*` 多为 Mistral 融合版，选型必须看 `arch` 元数据
 - ✅ HYBRID-CLOUD P1 mini 网关：`/llm/gateway/v1/chat/completions` + `/llm/gateway/stats` + 云配置（代码+编译 115 class，提交 8bb3483）
 - ⚠️ Track B 冒烟发现：Jamba-900M（Severian 转换版）`/v1/chat/completions` 输出 `</!-->` 垃圾——社区 GGUF 的 chat template 元数据缺失/不对；改用官方 ai21labs/AI21-Jamba-Reasoning-3B-GGUF（1843MB，下载中）作为 Track B 主候选，并统一「先用模板元数据校验再用」的流程
 - ⏳ Qwen3.5-4B UD（2.9GB）+ MTP（2.3GB）下载中
+
+
+## 夜间续（7B 收缩优化）证据
+
+| 项 | 结果 |
+|---|---|
+| 量化扫描 Q3_K_M/Q2_K | 服务器中转下载中（hf-mirror 本地直连掉到 ~17KB/s，改经 SWAS 16MB/s） |
+| 层剪枝（7B 剪 2 层） | ❌ 否决：−148MB（3.3%）换 PPL 50.45→65.73（+30%） |
+| 低秩分解（SVD-LLM 路线） | ❌ 否决：设备实测 SVD 33.9s/矩阵、全模型 111min；需 F16（15GB）；rank 70% 仅省 17% |
+| 词表裁剪 | 分析器已交付 `tools/llama/vocab-analyze.py`：语料 6228 个不同 token、top-32k 覆盖 100%、Q4 可省 ~0.45GiB；实现需 GGUF 词表重映射，列观察项 |
