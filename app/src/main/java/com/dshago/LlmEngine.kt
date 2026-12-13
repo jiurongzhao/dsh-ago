@@ -90,6 +90,9 @@ object LlmEngine {
     /** 进程启动时间（/healthz 用）。 */
     fun startedAtMs(): Long = android.os.SystemClock.elapsedRealtime()
 
+    /** 是否大模型（>3GB）：用户 7B 用更小上下文 + mmap。 */
+    private fun largeModel(ctx: Context): Boolean = model(ctx).length() > 3L * 1024 * 1024 * 1024
+
     /** 当前端口（0 = 未运行），供网关读取。 */
     fun port(): Int = if (process?.isAlive == true) port else 0
 
@@ -363,9 +366,9 @@ object LlmEngine {
                 bin(ctx).absolutePath,
                 "-m", model(ctx).absolutePath,
                 "-t", "6",
-                "-c", if (model(ctx).length() > 3L * 1024 * 1024 * 1024) "2048" else "8192",
+                "-c", if (largeModel(ctx)) "1024" else "8192",
                 "--slot-save-path", File(dir(ctx), "slots").absolutePath,
-                "-lm", "dio",            // 实测 O_DIRECT 加载略优于 mmap
+                "-lm", if (largeModel(ctx)) "mmap" else "dio",   // 大模型用 mmap：按需换页，避免一次性 4.4GB 撑爆
                 "--port", freePort.toString(), "--host", "127.0.0.1",
             )
             pb.directory(dir(ctx))
