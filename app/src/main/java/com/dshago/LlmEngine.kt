@@ -56,13 +56,14 @@ object LlmEngine {
 
     /** P4b：会话状态快照保存（llama-server slot save）。 */
     fun stateSave(ctx: Context, name: String): JSONObject {
-        if (!isValidModelName(name + ".x")) return json("ok" to false, "error" to "非法名字")
+        if (!Regex("^[A-Za-z0-9_-]{1,32}$").matches(name)) return json("ok" to false, "error" to "非法名字")
         if (process?.isAlive != true) return json("ok" to false, "error" to "推理进程未运行")
         File(dir(ctx), "slots").mkdirs()
         return callSlots(ctx, "save", "$name.bin")
     }
 
     fun stateRestore(ctx: Context, name: String): JSONObject {
+        if (!Regex("^[A-Za-z0-9_-]{1,32}$").matches(name)) return json("ok" to false, "error" to "非法名字")
         if (process?.isAlive != true) return json("ok" to false, "error" to "推理进程未运行")
         return callSlots(ctx, "restore", "$name.bin")
     }
@@ -353,6 +354,7 @@ object LlmEngine {
         }
         return runCatching {
             dir(ctx).mkdirs()
+            File(dir(ctx), "slots").mkdirs()
             killOrphan(ctx)
             runCatching { bin(ctx).setExecutable(true, false) }
             val freePort = pickFreePort()
