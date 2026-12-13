@@ -344,7 +344,7 @@ object LlmGateway {
     @Volatile private var longSessionTokens: Long = 4000    // 会话累计 token 超此值也算长会话
     @Volatile private var lastMode: String = "-"
     @Volatile private var lastModeReason: String = "-"
-    @Volatile private var mode: String = "cache"   // cache|memory|compress|frugal|local|hybrid|custom
+    @Volatile private var mode: String = "lean"   // cache|memory|compress|frugal|lean|chat|local|hybrid|custom
     @Volatile private var tiles: List<String> = emptyList()   // 自由组合的能力瓦片
     @Volatile private var lastTiles: String = ""
     @Volatile private var lastToolsDropped: Boolean = false
@@ -472,6 +472,25 @@ object LlmGateway {
     }
 
     private fun tileEnabled(t: String) = tiles.contains(t) || mode == "custom" && tiles.isNotEmpty()
+
+    /** 模式/瓦片持久化（重启 App 后保留）。 */
+    private fun persistMode(ctx: Context) {
+        runCatching {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString("mode", mode)
+                .putString("tiles", org.json.JSONArray(tiles).toString())
+                .apply()
+        }
+    }
+
+    private fun loadMode(ctx: Context) {
+        runCatching {
+            val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            p.getString("mode", null)?.let { mode = it }
+            val t = p.getString("tiles", null)
+            if (t != null) { val a = org.json.JSONArray(t); tiles = (0 until a.length()).map { a.optString(it) } }
+        }
+    }
 
     fun configureSessions(msgs: Int?, chars: Int?, tokens: Long?) {
         if (msgs != null && msgs > 0) longSessionMsgs = msgs
@@ -977,7 +996,7 @@ object LlmGateway {
     fun clearCache() = synchronized(cache) { cache.clear(); cmCounters.fill(0) }
 
     /** 确保本地控制状态已从 SharedPreferences 载入（控制端点/启动时调用）。 */
-    fun ensureControlLoaded(ctx: Context) { if (!lcLoaded) { LocalControl.load(ctx); SharedPlan.load(ctx); lcLoaded = true } }
+    fun ensureControlLoaded(ctx: Context) { if (!lcLoaded) { LocalControl.load(ctx); SharedPlan.load(ctx); loadMode(ctx); lcLoaded = true } }
 
     /** 工具结果裁剪（agent 会话最大浪费点）：只留最近 2 条完整输出，其余截断。 */
     private fun pruneToolResults(body: JSONObject): JSONObject {
@@ -1089,6 +1108,7 @@ object LlmGateway {
     private fun applyTiles(ctx: Context, body: JSONObject): JSONObject {
         val effective = if (mode == "custom" && tiles.isNotEmpty()) tiles else presetTiles(mode)
         lastTiles = effective.joinToString(",")
+        runCatching { persistMode(ctx) }
         var out = body
         lastToolsDropped = false
         if (effective.contains("tools_off")) out = stripToolsIfQuestion(out)
