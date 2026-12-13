@@ -802,6 +802,12 @@ object UpdateControlServer {
                 fallback = if (o.has("fallbackModel")) o.getString("fallbackModel") else null,
             )
             runCatching {
+                LlmGateway.configureCompress(
+                    enabled = if (o.has("localCompress")) o.optBoolean("localCompress") else null,
+                    threshold = if (o.has("compressThresholdChars")) o.optInt("compressThresholdChars") else null,
+                )
+            }
+            runCatching {
                 LlmGateway.configureSjf(if (o.has("sjfEnabled")) o.optBoolean("sjfEnabled") else null)
             }
             runCatching {

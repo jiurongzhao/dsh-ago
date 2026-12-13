@@ -70,6 +70,10 @@ object LlmGateway {
     @Volatile private var cacheHits: Long = 0
     @Volatile private var cacheMisses: Long = 0
     @Volatile private var digestEnabled: Boolean = true
+    @Volatile private var localCompress: Boolean = false
+    @Volatile private var compressThresholdChars: Int = 4000
+    @Volatile private var compressions: Long = 0
+    @Volatile private var compressedCharsSaved: Long = 0
     @Volatile private var shadowEnabled: Boolean = false
     @Volatile private var routerEnabled: Boolean = false
     @Volatile private var shadowRuns: Long = 0
@@ -146,6 +150,11 @@ object LlmGateway {
 
     /** 文本相关度（用于摘要后内容的近似判断）：MinHash 估计的 Jaccard。 */
     fun similarity(x: String, y: String): Double = jaccardEstimate(minhash(LongArray(64), x), minhash(LongArray(64), y))
+
+    fun configureCompress(enabled: Boolean?, threshold: Int?) {
+        if (enabled != null) localCompress = enabled
+        if (threshold != null && threshold > 0) compressThresholdChars = threshold
+    }
 
     fun configureShadow(enabled: Boolean?, router: Boolean?) {
         if (enabled != null) shadowEnabled = enabled
@@ -393,6 +402,10 @@ object LlmGateway {
         .put("cacheMisses", cacheMisses)
         .put("digestEnabled", digestEnabled)
         .put("semanticCache", EmbeddingEngine.available())
+        .put("localCompress", localCompress)
+        .put("compressThresholdChars", compressThresholdChars)
+        .put("compressions", compressions)
+        .put("compressedCharsSaved", compressedCharsSaved)
         .put("shadowEnabled", shadowEnabled)
         .put("shadowRuns", shadowRuns)
         .put("shadowAgree", shadowAgree)
@@ -550,7 +563,8 @@ object LlmGateway {
         val result = try {
             when (decision) {
                 "cloud" -> {
-                    val r = callCloud(ctx, compactForEscalation(body))
+                    val prepared = if (localCompress) localCompressBody(ctx, body) else compactForEscalation(body)
+                    val r = callCloud(ctx, prepared)
                     if (r == null) {
                         // 云端失败回退本地
                         if (localReady) { fallbackCount++; lastDecision = "fallback:local"; callLocal(body) }
@@ -589,6 +603,62 @@ object LlmGateway {
             val sim = similarity(localText, cloudText)
             if (sim >= 0.5 || localText.length in (cloudText.length * 8 / 10)..(cloudText.length * 12 / 10)) shadowAgree += 1
         }
+    }
+
+    /**
+     * 本地压缩器（LLMLingua 路线）：本地 1.5B 先把长上下文压成要点，再送云端。
+     * 只在输入长度超过阈值时触发；保留 system 与最近一条消息，压缩中间历史。
+     */
+    private fun localCompressBody(ctx: Context, body: JSONObject): JSONObject {
+        val msgs = body.optJSONArray("messages") ?: return compactForEscalation(body)
+        var totalChars = 0
+        for (i in 0 until msgs.length()) totalChars += msgs.getJSONObject(i).optString("content").length
+        if (totalChars < compressThresholdChars) return compactForEscalation(body)
+        if (LlmEngine.status(ctx).running.not()) {
+            // 本地模型没跑：退回规则摘要（不为了压缩去占内存）
+            return compactForEscalation(body)
+        }
+        val oldParts = StringBuilder()
+        val keep = 2   // 保留最近 2 条
+        val end = maxOf(0, msgs.length() - keep)
+        for (i in 0 until end) {
+            val m = msgs.getJSONObject(i)
+            if (m.optString("role") == "system") continue
+            oldParts.append(m.optString("content")).append("\n")
+        }
+        if (oldParts.length < 500) return compactForEscalation(body)
+        val instruction = "把下面的对话历史压缩成中文要点摘要，保留关键事实、数字、约束与工具调用结论，" +
+            "不超过 400 字；只输出摘要正文：\n" + oldParts.take(20000)
+        val summary = callLocalCompletion(ctx, instruction, 400) ?: return compactForEscalation(body)
+        // 重组：system 原样 + 本地摘要 + 最近消息
+        val out = JSONObject(body.toString())
+        val arr = org.json.JSONArray()
+        for (i in 0 until msgs.length()) if (msgs.getJSONObject(i).optString("role") == "system") arr.put(msgs.getJSONObject(i))
+        arr.put(JSONObject().put("role", "user").put("content", "[历史要点（本地压缩）]\n$summary"))
+        for (i in end until msgs.length()) arr.put(msgs.getJSONObject(i))
+        out.put("messages", arr)
+        compressions += 1
+        compressedCharsSaved += (oldParts.length - summary.length).coerceAtLeast(0)
+        return out
+    }
+
+    /** 调本地模型做一次补全（压缩用）；失败返回 null。 */
+    private fun callLocalCompletion(ctx: Context, prompt: String, maxTokens: Int): String? {
+        val p = LlmEngine.port()
+        if (p <= 0) return null
+        return runCatching {
+            val req = JSONObject()
+                .put("prompt", "<|im_start|>user\n$prompt<|im_end|>\n<|im_start|>assistant\n")
+                .put("n_predict", maxTokens).put("temperature", 0.0)
+            val conn = URL("http://127.0.0.1:$p/completion").openConnection() as java.net.HttpURLConnection
+            conn.requestMethod = "POST"; conn.doOutput = true
+            conn.connectTimeout = 3000; conn.readTimeout = 180_000
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.outputStream.use { it.write(req.toString().toByteArray()) }
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            runCatching { conn.disconnect() }
+            JSONObject(body).optString("content").trim().ifBlank { null }
+        }.getOrNull()
     }
 
     /** P4a：让云端把长文档压成摘要（这是 prefill 密集型部分）。 */
