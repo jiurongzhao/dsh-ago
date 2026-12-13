@@ -7,7 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** 构建标记：用于确认装机 APK 与源码一致。 */
-const val BUILD_MARKER = "modes-v3-local-tile-20261214"
+const val BUILD_MARKER = "modes-v4-short-guard-20261214"
 
 private fun json(vararg pairs: Pair<String, Any?>): org.json.JSONObject {
     val o = org.json.JSONObject()
@@ -1472,6 +1472,7 @@ object LlmGateway {
 
         /** 规则摘要：MMR 选句 + 事实表（无模型依赖）。 */
         fun ruleSummary(body: JSONObject, budgetChars: Int): JSONObject {
+            if (totalChars(body) < budgetChars) return body
             val msgs = body.optJSONArray("messages") ?: return body
             val sents = ArrayList<String>(); val roles = ArrayList<String>()
             var lastUser = ""; val sys = StringBuilder()
@@ -1498,6 +1499,7 @@ object LlmGateway {
         /** LLMLingua 式本地压缩：分块 + 预算迭代（本地模型产出要点，长度约束）。 */
         fun localCompress(ctx: Context, body: JSONObject, targetChars: Int): JSONObject {
             if (!LlmEngine.status(ctx).running) return ruleSummary(body, targetChars)
+            if (totalChars(body) < targetChars) return body
             val msgs = body.optJSONArray("messages") ?: return body
             var lastUser = ""; val sys = StringBuilder(); val narrative = StringBuilder()
             for (i in 0 until msgs.length()) {
@@ -1528,6 +1530,7 @@ object LlmGateway {
         /** 云端摘要（map-reduce，带内容哈希缓存）。 */
         private val cloudSumCache = java.util.concurrent.ConcurrentHashMap<String, String>()
         fun cloudCompress(ctx: Context, body: JSONObject, targetChars: Int): JSONObject {
+            if (totalChars(body) < targetChars) return body
             val msgs = body.optJSONArray("messages") ?: return body
             var lastUser = ""; val sys = StringBuilder(); val narrative = StringBuilder()
             for (i in 0 until msgs.length()) {
@@ -1565,6 +1568,13 @@ object LlmGateway {
         }
 
         /** 混合流水线：规则选句保底 → 预算内选本地/云端压缩。 */
+        fun totalChars(body: JSONObject): Int {
+            val msgs = body.optJSONArray("messages") ?: return 0
+            var n = 0
+            for (i in 0 until msgs.length()) n += msgs.getJSONObject(i).optString("content").length
+            return n
+        }
+
         fun hybrid(ctx: Context, body: JSONObject): JSONObject {
             val target = contextTargetChars
             return when (contextMode) {
