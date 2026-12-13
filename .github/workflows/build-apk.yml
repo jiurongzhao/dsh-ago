@@ -28,7 +28,7 @@ on:
         default: 'v0.2.17'
 
 permissions:
-  contents: read
+  contents: write        # 滚动发布 apk-latest（设备恢复镜像）需要写权限
   id-token: write        # cosign keyless + attestation 都要 OIDC
   attestations: write    # actions/attest-build-provenance
 
