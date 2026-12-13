@@ -476,7 +476,7 @@ object LlmGateway {
         .put("scpEnabled", scpEnabled)
         .put("supervisorEnabled", supervisorEnabled)
         .put("controlCalls", controlCalls)
-        .put("localControl", LocalControl.status(ctxRef.get() ?: throw IllegalStateException("no ctx")))
+        .put("localControl", ctxRef.get()?.let { LocalControl.status(it) } ?: JSONObject().put("status", "idle"))
         .put("scpBuilds", scpBuilds)
         .put("scpStableChars", scpStableChars)
         .put("scpDeltaChars", scpDeltaChars)
