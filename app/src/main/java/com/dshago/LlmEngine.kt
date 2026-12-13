@@ -54,6 +54,38 @@ object LlmEngine {
 
     data class Status(val ready: Boolean, val running: Boolean, val port: Int, val model: String)
 
+    /** P4b：会话状态快照保存（llama-server slot save）。 */
+    fun stateSave(ctx: Context, name: String): JSONObject {
+        if (!isValidModelName(name + ".x")) return json("ok" to false, "error" to "非法名字")
+        if (process?.isAlive != true) return json("ok" to false, "error" to "推理进程未运行")
+        File(dir(ctx), "slots").mkdirs()
+        return callSlots(ctx, "save", "$name.bin")
+    }
+
+    fun stateRestore(ctx: Context, name: String): JSONObject {
+        if (process?.isAlive != true) return json("ok" to false, "error" to "推理进程未运行")
+        return callSlots(ctx, "restore", "$name.bin")
+    }
+
+    private fun callSlots(ctx: Context, action: String, filename: String): JSONObject {
+        return runCatching {
+            val conn = URL("http://127.0.0.1:$port/slots/0?action=$action").openConnection() as java.net.HttpURLConnection
+            conn.requestMethod = "POST"; conn.doOutput = true
+            conn.connectTimeout = 3000; conn.readTimeout = 30000
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.outputStream.use { it.write(JSONObject().put("filename", filename).toString().toByteArray()) }
+            val text = conn.inputStream.bufferedReader().use { it.readText() }
+            val code = conn.responseCode
+            runCatching { conn.disconnect() }
+            val o = JSONObject(text)
+            json("ok" to (code in 200..299), "action" to action, "filename" to filename, "detail" to o)
+        }.getOrElse { e -> json("ok" to false, "error" to (e.message ?: "state op failed")) }
+    }
+
+    /** 列出已保存的状态快照。 */
+    fun stateList(ctx: Context): List<String> =
+        File(dir(ctx), "slots").listFiles()?.filter { it.isFile }?.map { "${it.name}	${it.length()}" } ?: emptyList()
+
     /** 进程启动时间（/healthz 用）。 */
     fun startedAtMs(): Long = android.os.SystemClock.elapsedRealtime()
 
@@ -330,6 +362,7 @@ object LlmEngine {
                 "-m", model(ctx).absolutePath,
                 "-t", "6",
                 "-c", "8192",            // 限制 KV 内存；默认会按模型 131k 上下文分配
+                "--slot-save-path", File(dir(ctx), "slots").absolutePath,
                 "-lm", "dio",            // 实测 O_DIRECT 加载略优于 mmap
                 "--port", freePort.toString(), "--host", "127.0.0.1",
             )

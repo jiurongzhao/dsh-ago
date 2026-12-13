@@ -727,6 +727,29 @@ object UpdateControlServer {
             out.write(bytes); out.flush()
             return
         }
+        if (path == "/llm/state/list") {
+            writeJson(out, 200, JSONObject().put("ok", true).put("states", org.json.JSONArray(LlmEngine.stateList(ctx)))); return
+        }
+        if (path == "/llm/state/save" || path == "/llm/state/restore") {
+            if (request.method != "POST") { writeJson(out, 405, errorJson("method not allowed")); return }
+            val q = request.target.substringAfter("?", "")
+            val name = Regex("name=([^&]+)").find(q)?.groupValues?.get(1)
+                ?.let { java.net.URLDecoder.decode(it, "UTF-8") } ?: return writeJson(out, 400, errorJson("missing name"))
+            val res = if (path.endsWith("save")) LlmEngine.stateSave(ctx, name) else LlmEngine.stateRestore(ctx, name)
+            writeJson(out, if (res.optBoolean("ok")) 200 else 500, res); return
+        }
+        if (path == "/llm/gateway/drain" || path == "/llm/gateway/resume") {
+            if (request.method != "POST") { writeJson(out, 405, errorJson("method not allowed")); return }
+            if (path.endsWith("drain")) LlmGateway.startDrain() else LlmGateway.stopDrain()
+            writeJson(out, 200, LlmGateway.stats()); return
+        }
+        if (path == "/llm/gateway/feedback") {
+            if (request.method != "POST") { writeJson(out, 405, errorJson("method not allowed")); return }
+            val o = runCatching { org.json.JSONObject(String(request.body, Charsets.UTF_8)) }.getOrNull()
+                ?: return writeJson(out, 400, errorJson("bad json"))
+            LlmGateway.Router.feedback(o.optString("routed", "local"), o.optBoolean("ok", true))
+            writeJson(out, 200, LlmGateway.stats()); return
+        }
         if (path == "/llm/gateway/v1/models") {
             writeJson(out, 200, LlmGateway.models(ctx))
             return
@@ -778,6 +801,12 @@ object UpdateControlServer {
                 warnMb = if (o.has("rssWarnMb")) o.optLong("rssWarnMb") else null,
                 fallback = if (o.has("fallbackModel")) o.getString("fallbackModel") else null,
             )
+            runCatching {
+                LlmGateway.configureShadow(
+                    enabled = if (o.has("shadowEnabled")) o.optBoolean("shadowEnabled") else null,
+                    router = if (o.has("routerEnabled")) o.optBoolean("routerEnabled") else null,
+                )
+            }
             runCatching {
                 LlmGateway.configureCache(
                     enabled = if (o.has("cacheEnabled")) o.optBoolean("cacheEnabled") else null,

@@ -70,6 +70,12 @@ object LlmGateway {
     @Volatile private var cacheHits: Long = 0
     @Volatile private var cacheMisses: Long = 0
     @Volatile private var digestEnabled: Boolean = true
+    @Volatile private var shadowEnabled: Boolean = false
+    @Volatile private var routerEnabled: Boolean = false
+    @Volatile private var shadowRuns: Long = 0
+    @Volatile private var shadowAgree: Long = 0
+    @Volatile private var draining: Boolean = false
+    private val inFlight = java.util.concurrent.atomic.AtomicInteger(0)
     private val cache = java.util.LinkedHashMap<String, CacheEntry>(16, 0.75f, true)
     private val ctxRef = java.util.concurrent.atomic.AtomicReference<android.content.Context?>(null)
 
@@ -123,6 +129,69 @@ object LlmGateway {
 
     /** 文本相关度（用于摘要后内容的近似判断）：MinHash 估计的 Jaccard。 */
     fun similarity(x: String, y: String): Double = jaccardEstimate(minhash(LongArray(64), x), minhash(LongArray(64), y))
+
+    fun configureShadow(enabled: Boolean?, router: Boolean?) {
+        if (enabled != null) shadowEnabled = enabled
+        if (router != null) routerEnabled = router
+    }
+
+    fun startDrain() { draining = true }
+    fun stopDrain() { draining = false }
+    fun inFlightCount(): Int = inFlight.get()
+
+    /**
+     * P5b 学习型路由（RouteLLM 思路的轻量版）：逻辑回归 + 在线 SGD。
+     * 特征：提示长度、消息数、max_tokens、是否工具请求（有 tools 字段）、近期失败率。
+     */
+    object Router {
+        private val w = doubleArrayOf(0.0, 0.0, 0.0, 0.0, 0.0)   // [len, msgs, maxTok, isTool, failRate]
+        private var bias = 0.0
+        private var failures = 0.0
+        private var calls = 0.0
+
+        fun features(body: JSONObject): DoubleArray {
+            val msgs = body.optJSONArray("messages")
+            var chars = 0
+            if (msgs != null) for (i in 0 until msgs.length()) chars += msgs.getJSONObject(i).optString("content").length
+            return doubleArrayOf(
+                chars / 2000.0,
+                (msgs?.length() ?: 0) / 8.0,
+                body.optLong("max_tokens", 256) / 512.0,
+                if (body.has("tools")) 1.0 else 0.0,
+                if (calls > 0) failures / calls else 0.0,
+            )
+        }
+
+        fun score(f: DoubleArray): Double {
+            var z = bias
+            for (i in f.indices) z += w[i] * f[i]
+            return 1.0 / (1.0 + Math.exp(-z))
+        }
+
+        fun feedback(routed: String, ok: Boolean) {
+            calls += 1
+            if (!ok) failures += 1
+            // 在线 SGD：若云端成功 → 提升「升级」倾向；本地成功 → 略降
+            val f = features(JSONObject())
+            val target = if (routed == "cloud" && ok) 1.0 else if (routed == "local" && ok) 0.0 else 0.5
+            val p = score(f)
+            val lr = 0.05
+            val g = (target - p) * p * (1 - p)
+            for (i in f.indices) w[i] += lr * g * f[i]
+            bias += lr * g
+            RouterStat.update(calls, failures, w, bias)
+        }
+    }
+
+    object RouterStat {
+        @Volatile var lastCalls = 0.0
+        @Volatile var lastFailures = 0.0
+        @Volatile var lastW = doubleArrayOf()
+        @Volatile var lastBias = 0.0
+        fun update(c: Double, f: Double, ww: DoubleArray, b: Double) {
+            lastCalls = c; lastFailures = f; lastW = ww.copyOf(); lastBias = b
+        }
+    }
 
     fun configureCache(enabled: Boolean?, ttlSec: Long?, max: Int?, digest: Boolean?) {
         if (enabled != null) cacheEnabled = enabled
@@ -307,6 +376,14 @@ object LlmGateway {
         .put("cacheMisses", cacheMisses)
         .put("digestEnabled", digestEnabled)
         .put("semanticCache", EmbeddingEngine.available())
+        .put("shadowEnabled", shadowEnabled)
+        .put("shadowRuns", shadowRuns)
+        .put("shadowAgree", shadowAgree)
+        .put("routerEnabled", routerEnabled)
+        .put("routerCalls", RouterStat.lastCalls)
+        .put("routerFailures", RouterStat.lastFailures)
+        .put("draining", draining)
+        .put("inFlight", inFlight.get())
         .also { o -> synchronized(cache) { o.put("cacheSize", cache.size); o.put("lshBands", lsh.size) } }
 
     /** P1：/v1/models —— 本地可用模型 + 云端是否配置。 */
@@ -382,11 +459,36 @@ object LlmGateway {
 
     fun route(ctx: Context, body: JSONObject): JSONObject {
         ctxRef.set(ctx)
+        inFlight.incrementAndGet()
+        try { return routeImpl(ctx, body) } finally { inFlight.decrementAndGet() }
+    }
+
+    private fun routeImpl(ctx: Context, body: JSONObject): JSONObject {
         val t0 = System.currentTimeMillis()
         val force = body.optString("force", "")
         val maxTokens = body.optLong("max_tokens", 256)
         val localReady = LlmEngine.status(ctx).running
 
+        if (draining) return JSONObject().put("ok", false).put("error", "draining: gateway stopped accepting")
+        // P4a：offload=summarize —— 长文档先让云端做 prefill/摘要，本地只处理摘要后的交互
+        if (body.optString("offload") == "summarize" && hasCloud(ctx)) {
+            val summarized = runCatching { cloudSummarize(ctx, body) }.getOrNull()
+            if (summarized != null) {
+                val rewritten = JSONObject(body.toString())
+                val msgs = org.json.JSONArray()
+                val sys = body.optJSONArray("messages")?.let { m ->
+                    (0 until m.length()).map { m.getJSONObject(it) }.firstOrNull { it.optString("role") == "system" }
+                }
+                if (sys != null) msgs.put(sys)
+                msgs.put(JSONObject().put("role", "user").put("content", "[文档摘要]\n$summarized"))
+                rewritten.put("messages", msgs)
+                rewritten.put("cache", false)
+                val local = callLocal(rewritten) ?: return JSONObject().put("ok", false).put("error", "offload: local unavailable")
+                val r = JSONObject(local).put("_routed", "offload:cloud-prefill+local").put("_summaryChars", summarized.length)
+                localCount++
+                return r
+            }
+        }
         val ckey = cacheKey(body)
         val ptext = promptText(body)
         if (ckey != null) {
@@ -404,6 +506,8 @@ object LlmGateway {
 
         val decision = when {
             force == "local" -> "local"
+            routerEnabled && hasCloud(ctx) && !exhausted && !sessionBudgetExceeded(sessionKey(body)) &&
+                Router.score(Router.features(body)) > 0.5 -> "cloud"
             force == "cloud" && hasCloud(ctx) && !exhausted -> "cloud"
             !hasCloud(ctx) -> "local"
             exhausted -> "local"                       // 全局预算耗尽：只允许本地
@@ -436,10 +540,42 @@ object LlmGateway {
             runCatching { accountCloud(JSONObject(result).optJSONObject("usage"), lastMs, sessionKey(body)) }
         }
         if (result == null) return JSONObject().put("ok", false).put("error", "gateway: no backend available")
+        if (shadowEnabled && hasCloud(ctx) && decision == "local" && inFlight.get() < 8) {
+            Thread({ runShadow(ctx, body, result) }, "dshago-shadow").apply { isDaemon = true }.start()
+        }
         val r = JSONObject(result)
         r.put("_routed", decision)
         if (ckey != null && decision.startsWith("cloud")) cachePut(ckey, result, decision, ptext)
         return r
+    }
+
+    /** P5a：影子流量 —— 本地结果与云端结果对比，只记指标不影响用户。 */
+    private fun runShadow(ctx: Context, body: JSONObject, localResult: String) {
+        shadowRuns += 1
+        runCatching {
+            val cloud = callCloud(ctx, compactForEscalation(body)) ?: return@runCatching
+            val localText = JSONObject(localResult).optJSONArray("choices")?.optJSONObject(0)
+                ?.optJSONObject("message")?.optString("content") ?: ""
+            val cloudText = JSONObject(cloud).optJSONArray("choices")?.optJSONObject(0)
+                ?.optJSONObject("message")?.optString("content") ?: ""
+            val sim = similarity(localText, cloudText)
+            if (sim >= 0.5 || localText.length in (cloudText.length * 8 / 10)..(cloudText.length * 12 / 10)) shadowAgree += 1
+        }
+    }
+
+    /** P4a：让云端把长文档压成摘要（这是 prefill 密集型部分）。 */
+    private fun cloudSummarize(ctx: Context, body: JSONObject): String? {
+        val msgs = body.optJSONArray("messages") ?: return null
+        val doc = StringBuilder()
+        for (i in 0 until msgs.length()) doc.append(msgs.getJSONObject(i).optString("content")).append("\n")
+        val req = JSONObject()
+            .put("messages", org.json.JSONArray().put(JSONObject()
+                .put("role", "user")
+                .put("content", "请把下面的长文档压缩成不超过 300 字的要点摘要，保留关键事实：\n" + doc.take(24000))))
+            .put("max_tokens", 400).put("temperature", 0)
+        return post(cloudUrl(ctx).trimEnd('/') + "/v1/chat/completions", req,
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CLOUD_KEY, ""), 120_000)
+            ?.let { JSONObject(it).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content") }
     }
 
     private fun callLocal(body: JSONObject): String? {
