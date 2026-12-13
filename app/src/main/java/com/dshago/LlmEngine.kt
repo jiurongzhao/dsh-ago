@@ -387,6 +387,8 @@ object LlmEngine {
             val pid = pidOf(proc)
             degraded = false
             clearDegraded()
+            // 告警阈值随模型大小自适应：模型MB*1.5（下限 2500MB）
+            rssWarnMb = maxOf(2500L, File(dir(ctx), currentModel).length() / 1048576L * 3 / 2)
             this.pid = pid
             startedAt = System.currentTimeMillis()
             lastActivityAt = startedAt
