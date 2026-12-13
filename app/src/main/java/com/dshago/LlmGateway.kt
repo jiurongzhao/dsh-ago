@@ -48,6 +48,14 @@ object LlmGateway {
     @Volatile private var priceInPerM: Double = 0.27      // 输入 $/M tokens（可按需配置）
     @Volatile private var priceOutPerM: Double = 1.10     // 输出 $/M tokens
     @Volatile private var savingMode: Boolean = false     // >90% 预算 → 强制本地
+    // —— 预算 v2：令牌桶 + EWMA 预测 + 缓存折扣 + 公平分配 ——
+    @Volatile private var tokensPerMin: Long = 0           // 0 = 不限速
+    @Volatile private var bucketTokens: Double = 0.0
+    @Volatile private var bucketTs: Long = System.currentTimeMillis()
+    @Volatile private var ewmaPromptTokens: Double = 0.0   // 指数加权平均，用于预检
+    @Volatile private var ewmaCostUsd: Double = 0.0
+    @Volatile private var cachedPromptTokens: Long = 0      // 命中云端上下文缓存的输入 token
+    @Volatile private var cacheDiscountUsd: Double = 0.0
     @Volatile private var exhausted: Boolean = false      // 预算耗尽 → 只允许本地
     @Volatile private var budgetWallMs: Long = 0          // 云端墙钟预算（0=不限）
     @Volatile private var usedWallMs: Long = 0
@@ -89,29 +97,58 @@ object LlmGateway {
      * 只存压缩后的结论（目标/步骤/决策），不存原始 CoT —— token 友好。
      */
     object SharedPlan {
-        private val items = java.util.concurrent.CopyOnWriteArrayList<String>()
+        data class Item(val kind: String, val text: String, var score: Double, var ts: Long)
+        private val items = java.util.concurrent.CopyOnWriteArrayList<Item>()
+        @Volatile var version: Int = 0
+        private const val DECAY_TAU_MS = 6 * 3600 * 1000.0   // 6 小时半衰
+
+        private fun now() = System.currentTimeMillis()
+
         fun add(kind: String, text: String) {
-            val t = text.trim()
-            if (t.isEmpty()) return
-            items.add(if (kind.isBlank()) t else "[$kind] $t")
-            while (items.size > 20) items.removeAt(0)
+            val t = text.trim(); if (t.isEmpty()) return
+            val k = kind.ifBlank { "note" }
+            val dup = items.firstOrNull { it.kind == k && overlap(it.text, t) > 0.82 }
+            if (dup != null) { dup.ts = now(); dup.score = (dup.score + 0.1).coerceAtMost(1.0) }
+            else {
+                items.add(Item(k, t, 1.0, now()))
+                while (items.size > 32) items.removeAt(items.minByOrNull { it.score }!!.let { items.indexOf(it) })
+            }
+            version++
         }
-        fun clear() = items.clear()
-        fun list(): List<String> = items.toList()
-        fun text(): String = if (items.isEmpty()) "" else items.joinToString("\n")
+
+        private fun overlap(a: String, b: String): Double {
+            val ta = a.toSet(); val tb = b.toSet()
+            if (ta.isEmpty() || tb.isEmpty()) return 0.0
+            return ta.count { it in tb }.toDouble() / minOf(ta.size, tb.size)
+        }
+
+        /** 读取时按时间衰减，返回按 score 排序的前 k 条。 */
+        fun top(k: Int = 8): List<Item> {
+            val t = now()
+            items.forEach { it.score *= Math.exp(-(t - it.ts) / DECAY_TAU_MS) }
+            return items.sortedByDescending { it.score }.take(k)
+        }
+
+        fun clear() { items.clear(); version++ }
+        fun size(): Int = items.size
+        fun list(): List<String> = top(32).map { "[${it.kind}] ${it.text}" }
+        fun text(): String = top(8).joinToString("\n") { "[${it.kind}] ${it.text}" }
 
         fun save(ctx: Context) {
             runCatching {
-                ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                    .putString("shared_plan", org.json.JSONArray(items.toList()).toString()).apply()
+                val arr = org.json.JSONArray()
+                top(32).forEach { arr.put(org.json.JSONObject().put("k", it.kind).put("t", it.text).put("s", it.score).put("ts", it.ts)) }
+                ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("shared_plan_v2", arr.toString()).apply()
             }
         }
         fun load(ctx: Context) {
             runCatching {
-                val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("shared_plan", null) ?: return
-                val arr = org.json.JSONArray(raw)
-                items.clear()
-                for (i in 0 until arr.length()) items.add(arr.optString(i))
+                val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("shared_plan_v2", null) ?: return
+                val arr = org.json.JSONArray(raw); items.clear()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    items.add(Item(o.optString("k"), o.optString("t"), o.optDouble("s", 1.0), o.optLong("ts", now())))
+                }
             }
         }
     }
@@ -215,7 +252,14 @@ object LlmGateway {
         /** 云端控制指令执行入口。 */
         fun apply(ctx: Context, action: String, args: JSONObject): JSONObject {
             controlCalls += 1
-            return when (action) {
+            if (!ControlAudit.allow()) return json("ok" to false, "error" to "control rate limit (60/min)")
+            if (action !in setOf("status", "plan_get", "rollback")) {
+                ControlAudit.snapshot(org.json.JSONObject(mapOf(
+                    "systemPrompt" to systemPrompt, "temperature" to temperature,
+                    "maxTokens" to maxTokens, "model" to modelName,
+                    "memory" to memory().toList(), "tools" to tools().toList()).toMap()).toString())
+            }
+            val res = when (action) {
                 "status" -> json("ok" to true, "state" to status(ctx))
                 "set_system" -> { systemPrompt = args.optString("text", systemPrompt); save(ctx); json("ok" to true, "systemPrompt" to systemPrompt) }
                 "add_memory" -> {
@@ -256,18 +300,34 @@ object LlmGateway {
                 "plan_add" -> {
                     SharedPlan.add(args.optString("kind", ""), args.optString("text"))
                     SharedPlan.save(ctx)
-                    json("ok" to true, "plan" to org.json.JSONArray(SharedPlan.list().toList()))
+                    json("ok" to true, "plan" to org.json.JSONArray(SharedPlan.list()), "planVersion" to SharedPlan.version)
                 }
-                "plan_get" -> json("ok" to true, "plan" to org.json.JSONArray(SharedPlan.list().toList()))
-                "plan_clear" -> { SharedPlan.clear(); SharedPlan.save(ctx); json("ok" to true, "plan" to org.json.JSONArray()) }
+                "plan_get" -> json("ok" to true, "plan" to org.json.JSONArray(SharedPlan.list()), "planVersion" to SharedPlan.version)
+                "plan_clear" -> { SharedPlan.clear(); SharedPlan.save(ctx); json("ok" to true, "plan" to org.json.JSONArray(), "planVersion" to SharedPlan.version) }
                 "tool_exec" -> {
                     val name = args.optString("name")
                     if (name !in toolsList) json("ok" to false, "error" to "工具未启用: $name（先 set_tools）")
                     else LocalTools.run(ctx, name, args.optJSONObject("args") ?: JSONObject())
                 }
+                "rollback" -> {
+                    val prev = ControlAudit.previous()
+                    if (prev == null) json("ok" to false, "error" to "no snapshot")
+                    else {
+                        val o = org.json.JSONObject(prev)
+                        systemPrompt = o.optString("systemPrompt", systemPrompt)
+                        temperature = o.optDouble("temperature", temperature)
+                        maxTokens = o.optInt("maxTokens", maxTokens)
+                        modelName = o.optString("model", modelName)
+                        memoryList.clear(); val m = o.optJSONArray("memory"); if (m != null) for (i in 0 until m.length()) memoryList.add(m.optString(i))
+                        toolsList.clear(); val tl = o.optJSONArray("tools"); if (tl != null) for (i in 0 until tl.length()) toolsList.add(tl.optString(i))
+                        save(ctx); json("ok" to true, "rolledBack" to true)
+                    }
+                }
                 "reset" -> { memoryList.clear(); toolsList.clear(); systemPrompt = "你是本地小助手，回答简洁。"; temperature = 0.0; maxTokens = 256; save(ctx); json("ok" to true) }
                 else -> json("ok" to false, "error" to "unknown action: $action")
             }
+            ControlAudit.record(action, res.optBoolean("ok"))
+            return res
         }
     }
 
@@ -294,8 +354,10 @@ object LlmGateway {
     @Volatile private var sjfEnabled: Boolean = false
 
     // ---- SJF 调度（短作业优先）：按预计输出长度排序，单 worker 串行 ----
-    private data class Job(val id: Long, val cost: Long, val future: java.util.concurrent.CompletableFuture<JSONObject>, val body: JSONObject)
-    private val jobQueue = java.util.concurrent.PriorityBlockingQueue<Job>(16, compareBy { it.cost })
+    private data class Job(val id: Long, val cost: Long, val enqueuedAt: Long, val future: java.util.concurrent.CompletableFuture<JSONObject>, val body: JSONObject)
+    // 老化：等待越久优先级越高（effective = cost - ageSec*8），防止长任务饿死
+    private val jobQueue = java.util.concurrent.PriorityBlockingQueue<Job>(16,
+        compareBy<Job> { it.cost - ((System.currentTimeMillis() - it.enqueuedAt) / 1000) * 8 })
     private val jobSeq = java.util.concurrent.atomic.AtomicLong(0)
     private val sjfWorker = Thread({
         while (true) {
@@ -396,28 +458,40 @@ object LlmGateway {
      * 特征：提示长度、消息数、max_tokens、是否工具请求（有 tools 字段）、近期失败率。
      */
     object Router {
-        private val w = doubleArrayOf(0.0, 0.0, 0.0, 0.0, 0.0)   // [len, msgs, maxTok, isTool, failRate]
+        private val w = doubleArrayOf(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)   // [len, msgs, maxTok, isTool, failRate, toolMsgs, toolCount]
         private var bias = 0.0
         private var failures = 0.0
         private var calls = 0.0
 
+        @Volatile private var epsilon = 0.1
+        fun setEpsilon(e: Double) { epsilon = e.coerceIn(0.0, 0.5) }
+
         fun features(body: JSONObject): DoubleArray {
             val msgs = body.optJSONArray("messages")
-            var chars = 0
-            if (msgs != null) for (i in 0 until msgs.length()) chars += msgs.getJSONObject(i).optString("content").length
+            var chars = 0; var toolMsgs = 0
+            if (msgs != null) for (i in 0 until msgs.length()) {
+                val m = msgs.getJSONObject(i)
+                chars += m.optString("content").length
+                if (m.optString("role") == "tool") toolMsgs++
+            }
+            val tools = body.optJSONArray("tools")?.length() ?: 0
             return doubleArrayOf(
                 chars / 2000.0,
                 (msgs?.length() ?: 0) / 8.0,
                 body.optLong("max_tokens", 256) / 512.0,
-                if (body.has("tools")) 1.0 else 0.0,
+                if (tools > 0) 1.0 else 0.0,
                 if (calls > 0) failures / calls else 0.0,
+                toolMsgs / 4.0,
+                tools / 8.0,
             )
         }
 
         fun score(f: DoubleArray): Double {
             var z = bias
             for (i in f.indices) z += w[i] * f[i]
-            return 1.0 / (1.0 + Math.exp(-z))
+            val p = 1.0 / (1.0 + Math.exp(-z))
+            // ε-greedy 探索：少量随机提升云端（收集反馈）
+            return if (Math.random() < epsilon) 1.0 else p
         }
 
         fun feedback(routed: String, ok: Boolean) {
@@ -494,11 +568,22 @@ object LlmGateway {
         return sb.toString()
     }
 
+    private val negativeCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** 规范化：小写、压缩空白、去掉句末标点（提高精确缓存命中率）。 */
+    private fun canonical(s: String): String = s.lowercase()
+        .replace(Regex("\\s+"), " ")
+        .replace(Regex("[。！？!?，,；;：:]+$"), "")
+        .trim()
+
     private fun cacheKey(body: JSONObject): String? {
         if (!body.optBoolean("cache", false)) return null
         val msgs = body.optJSONArray("messages") ?: return null
         val sb = StringBuilder()
-        for (i in 0 until msgs.length()) sb.append(msgs.getJSONObject(i).toString())
+        for (i in 0 until msgs.length()) {
+            val m = msgs.getJSONObject(i)
+            sb.append(m.optString("role")).append(':').append(canonical(m.optString("content"))).append('\n')
+        }
         sb.append('|').append(body.optLong("max_tokens", 256)).append('|').append(body.optDouble("temperature", 0.0))
         return java.security.MessageDigest.getInstance("SHA-256")
             .digest(sb.toString().toByteArray()).joinToString("") { "%02x".format(it) }
@@ -594,13 +679,33 @@ object LlmGateway {
     private fun accountCloud(usage: JSONObject?, wallMs: Long, session: String) {
         val pt = usage?.optLong("prompt_tokens", 0) ?: 0
         val ct = usage?.optLong("completion_tokens", 0) ?: 0
-        val usd = pt / 1_000_000.0 * priceInPerM + ct / 1_000_000.0 * priceOutPerM
+        // 云端上下文缓存命中：DeepSeek context caching 命中部分按约 1/10 计价
+        val hit = usage?.optLong("prompt_cache_hit_tokens", 0) ?: 0
+        val miss = (pt - hit).coerceAtLeast(0)
+        val usd = miss / 1_000_000.0 * priceInPerM + hit / 1_000_000.0 * priceInPerM * 0.1 + ct / 1_000_000.0 * priceOutPerM
+        val saved = hit / 1_000_000.0 * priceInPerM * 0.9
+        cachedPromptTokens += hit; cacheDiscountUsd += saved
         usedTokens += pt + ct
         usedUsd += usd
         usedWallMs += wallMs
         accountSession(session, pt + ct, usd, wallMs)
+        // EWMA（α=0.3）预测下一次请求规模与成本
+        ewmaPromptTokens = if (ewmaPromptTokens == 0.0) pt.toDouble() else 0.7 * ewmaPromptTokens + 0.3 * pt
+        ewmaCostUsd = if (ewmaCostUsd == 0.0) usd else 0.7 * ewmaCostUsd + 0.3 * usd
         refreshBudgetFlags()
     }
+
+    /** 令牌桶：消耗 tokens，超速返回 false（进入省钱模式）。 */
+    private fun bucketAllow(tokens: Long): Boolean = synchronized(sessionLock) {
+        if (tokensPerMin <= 0) return true
+        val now = System.currentTimeMillis()
+        val elapsedMin = (now - bucketTs) / 60000.0
+        bucketTokens = (bucketTokens + elapsedMin * tokensPerMin).coerceAtMost(tokensPerMin.toDouble() * 2)
+        bucketTs = now
+        if (bucketTokens >= tokens) { bucketTokens -= tokens; true } else false
+    }
+
+    fun configureRateLimit(perMin: Long?) { if (perMin != null) tokensPerMin = perMin }
 
     fun cloudUrl(ctx: Context): String =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CLOUD_URL, "") ?: ""
@@ -618,6 +723,12 @@ object LlmGateway {
         .put("usedTokens", usedTokens)
         .put("budgetUsd", budgetUsd)
         .put("usedUsd", usedUsd)
+        .put("ewmaPromptTokens", ewmaPromptTokens)
+        .put("ewmaCostUsd", ewmaCostUsd)
+        .put("cachedPromptTokens", cachedPromptTokens)
+        .put("cacheDiscountUsd", cacheDiscountUsd)
+        .put("tokensPerMin", tokensPerMin)
+        .put("controlAudit", ControlAudit.recent().size)
         .put("budgetWallMs", budgetWallMs)
         .put("usedWallMs", usedWallMs)
         .put("sessions", synchronized(sessionLock) { sessions.size })
@@ -632,8 +743,9 @@ object LlmGateway {
         .put("supervisorEnabled", supervisorEnabled)
         .put("controlCalls", controlCalls)
         .put("localControl", ctxRef.get()?.let { LocalControl.status(it) } ?: JSONObject().put("status", "idle"))
-        .put("planSize", SharedPlan.list().size)
-        .put("plan", org.json.JSONArray(SharedPlan.list().toList()))
+        .put("planSize", SharedPlan.size())
+        .put("planVersion", SharedPlan.version)
+        .put("plan", org.json.JSONArray(SharedPlan.list()))
         .put("buildMarker", BUILD_MARKER)
         .put("contextMode", contextMode)
         .put("autoScpMsgs", autoScpMsgs)
@@ -736,7 +848,7 @@ object LlmGateway {
         ctxRef.set(ctx)
         if (sjfEnabled) {
             val f = java.util.concurrent.CompletableFuture<JSONObject>()
-            val job = Job(jobSeq.incrementAndGet(), body.optLong("max_tokens", 256), f, body)
+            val job = Job(jobSeq.incrementAndGet(), body.optLong("max_tokens", 256), System.currentTimeMillis(), f, body)
             jobQueue.add(job)
             return try { f.get(300, java.util.concurrent.TimeUnit.SECONDS) }
             catch (t: Throwable) { JSONObject().put("ok", false).put("error", "sjf timeout: ${t.message}") }
@@ -758,6 +870,12 @@ object LlmGateway {
         val localReady = LlmEngine.status(ctx).running
 
         if (draining) return JSONObject().put("ok", false).put("error", "draining: gateway stopped accepting")
+        cacheKey(body)?.let { k ->
+            val until = negativeCache[k]
+            if (until != null && System.currentTimeMillis() < until) {
+                return JSONObject().put("ok", false).put("error", "negative-cache: recent failure, retry later")
+            }
+        }
         // P4a：offload=summarize —— 长文档先让云端做 prefill/摘要，本地只处理摘要后的交互
         if (body.optString("offload") == "summarize" && hasCloud(ctx)) {
             val summarized = runCatching { cloudSummarize(ctx, body) }.getOrNull()
@@ -824,6 +942,9 @@ object LlmGateway {
                     } else {
                         body                                   // 直发：原样透传（含云端缓存）
                     }
+                                if (tokensPerMin > 0 && !bucketAllow(ewmaPromptTokens.toLong().coerceAtLeast(64))) {
+                        savingMode = true
+                    }
                     val prepared = injectPlan(prepared0)
                     val r = if (supervisorEnabled) runSupervisor(ctx, prepared) else callCloud(ctx, prepared)
                     if (r == null) {
@@ -843,6 +964,17 @@ object LlmGateway {
             runCatching { accountCloud(JSONObject(result).optJSONObject("usage"), lastMs, sessionKey(body)) }
         }
         if (result == null) return JSONObject().put("ok", false).put("error", "gateway: no backend available")
+        // 本地守卫：空/极短/复读输出 → 升级云端（质量兜底）
+        if (decision.startsWith("local")) {
+            val content = JSONObject(result).optJSONArray("choices")?.optJSONObject(0)
+                ?.optJSONObject("message")?.optString("content")?.trim() ?: ""
+            val degenerate = content.length < 2 || (content.length >= 8 && content.chunked(content.length / 4).toSet().size == 1)
+            if (degenerate && hasCloud(ctx) && !exhausted) {
+                fallbackCount++
+                val up = runCatching { callCloud(ctx, compactForEscalation(body)) }.getOrNull()
+                if (up != null) return JSONObject(up).put("_routed", "local:degenerate→cloud")
+            }
+        }
         if (shadowEnabled && hasCloud(ctx) && decision == "local" && inFlight.get() < 8) {
             Thread({ runShadow(ctx, body, result) }, "dshago-shadow").apply { isDaemon = true }.start()
         }
@@ -870,6 +1002,34 @@ object LlmGateway {
      * 本地压缩器（LLMLingua 路线）：本地 1.5B 先把长上下文压成要点，再送云端。
      * 只在输入长度超过阈值时触发；保留 system 与最近一条消息，压缩中间历史。
      */
+    /** 控制动作审计环（最近 40 条）+ 状态快照（回滚用）。 */
+    object ControlAudit {
+        data class Entry(val ts: Long, val action: String, val ok: Boolean)
+        private val ring = java.util.ArrayDeque<Entry>()
+        private val snapshots = java.util.ArrayDeque<String>()
+        @Volatile private var windowStart = System.currentTimeMillis()
+        @Volatile private var windowCount = 0
+        private const val RATE_LIMIT_PER_MIN = 60
+
+        fun allow(): Boolean = synchronized(this) {
+            val now = System.currentTimeMillis()
+            if (now - windowStart > 60_000) { windowStart = now; windowCount = 0 }
+            windowCount++
+            windowCount <= RATE_LIMIT_PER_MIN
+        }
+        fun record(action: String, ok: Boolean) = synchronized(this) {
+            ring.addLast(Entry(System.currentTimeMillis(), action, ok))
+            while (ring.size > 40) ring.removeFirst()
+        }
+        fun snapshot(state: String) = synchronized(this) {
+            snapshots.addLast(state); while (snapshots.size > 5) snapshots.removeFirst()
+        }
+        fun previous(): String? = synchronized(this) {
+            if (snapshots.size >= 2) { snapshots.removeLast(); snapshots.peekLast() } else null
+        }
+        fun recent(): List<Entry> = synchronized(this) { ring.toList() }
+    }
+
     /** 云端可调用的本地模型控制工具（OpenAI function 定义）。 */
     private fun controlToolSpec(): JSONObject = JSONObject()
         .put("type", "function")
@@ -880,7 +1040,7 @@ object LlmGateway {
                 .put("type", "object")
                 .put("properties", JSONObject()
                     .put("action", JSONObject().put("type", "string")
-                        .put("enum", org.json.JSONArray(listOf("status","set_system","add_memory","set_memory","set_temperature","set_max_tokens","set_model","start_model","stop_model","invoke","set_tools","tool_exec","plan_add","plan_get","plan_clear","reset"))))
+                        .put("enum", org.json.JSONArray(listOf("status","set_system","add_memory","set_memory","set_temperature","set_max_tokens","set_model","start_model","stop_model","invoke","set_tools","tool_exec","plan_add","plan_get","plan_clear","rollback","reset"))))
                     .put("text", JSONObject().put("type", "string"))
                     .put("kind", JSONObject().put("type", "string"))
                     .put("prompt", JSONObject().put("type", "string"))

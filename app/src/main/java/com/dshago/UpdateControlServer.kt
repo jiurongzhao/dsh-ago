@@ -829,6 +829,9 @@ object UpdateControlServer {
                 LlmGateway.configureEngine(if (o.has("contextTargetChars")) o.optInt("contextTargetChars") else null)
             }
             runCatching {
+                LlmGateway.configureRateLimit(if (o.has("tokensPerMin")) o.optLong("tokensPerMin") else null)
+            }
+            runCatching {
                 LlmGateway.configureContext(
                     mode = if (o.has("contextMode")) o.optString("contextMode") else null,
                     msgs = if (o.has("autoScpMsgs")) o.optInt("autoScpMsgs") else null,
