@@ -739,12 +739,14 @@ object UpdateControlServer {
             writeJson(out, if (res.optBoolean("ok")) 200 else 500, res); return
         }
         if (path == "/llm/local/status") {
+            LlmGateway.ensureControlLoaded(ctx)
             writeJson(out, 200, JSONObject().put("ok", true).put("state", LlmGateway.LocalControl.status(ctx))); return
         }
         if (path == "/llm/local/control") {
             if (request.method != "POST") { writeJson(out, 405, errorJson("method not allowed")); return }
             val o = runCatching { org.json.JSONObject(String(request.body, Charsets.UTF_8)) }.getOrNull()
                 ?: return writeJson(out, 400, errorJson("bad json"))
+            LlmGateway.ensureControlLoaded(ctx)
             writeJson(out, 200, LlmGateway.LocalControl.apply(ctx, o.optString("action"), o)); return
         }
         if (path == "/llm/gateway/drain" || path == "/llm/gateway/resume") {

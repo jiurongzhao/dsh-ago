@@ -675,8 +675,11 @@ object LlmGateway {
 
     fun configureSjf(enabled: Boolean?) { if (enabled != null) sjfEnabled = enabled }
 
+    /** 确保本地控制状态已从 SharedPreferences 载入（控制端点/启动时调用）。 */
+    fun ensureControlLoaded(ctx: Context) { if (!lcLoaded) { LocalControl.load(ctx); lcLoaded = true } }
+
     private fun routeImpl(ctx: Context, body: JSONObject): JSONObject {
-        if (!lcLoaded) { LocalControl.load(ctx); lcLoaded = true }
+        ensureControlLoaded(ctx)
         val t0 = System.currentTimeMillis()
         val force = body.optString("force", "")
         val maxTokens = body.optLong("max_tokens", 256)
