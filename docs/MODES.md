@@ -46,3 +46,49 @@
 2. 网关延迟开销 <0.1s（网络抖动内）；
 3. 缓存命中后完全不再调云端；
 4. 所有模式都保住了早期事实（AURORA-7731 / 5 美元）。
+
+## 固定开销压缩（2026-12-14 01:3x 实测）
+
+固定开销构成（同一 system≈700 token + 3 个工具）：
+
+| 组成 | prompt_tokens | 说明 |
+|---|---|---|
+| 仅 system | 699 | 约 700 |
+| system + 3 工具 | 1107 | **工具 schema 约 408 token** |
+| 无 system 短问答 | 5 | 基线 |
+
+### 关键发现：云端前缀缓存已命中 81%
+
+lean 模式同一前缀重复请求：`prompt=1101, cache_hit=896`（81% 命中，按 1/10 计价）。
+→ **实际成本 ≈ 896×0.1 + 205 = 约 296 token 等效**，远低于账面 1101。
+
+### 新增两个固定开销瓦片
+
+| 瓦片 | 做法 | 实测 | 代价 |
+|---|---|---|---|
+| `shrink_tools` | 工具描述截断 80 字 + 递归删参数 description | 约 −11 token（描述短时收益小） | 无 |
+| `shrink_sys` | 系统提示空白归一/去空行/去重行 | 约 −5 token | 无 |
+| `tools_off` | **纯问答轮剥离整个 tools**（动作词检测保留工具） | **−371 token（1102→731，−34%）** | 前缀缓存失效（hit=0） |
+
+### 成本经济学（重要）
+
+| 模式 | 账面 token | 前缀命中 | 等效成本 | 适用 |
+|---|---|---|---|---|
+| lean（保工具） | 1102 | 896（81%） | **≈296** | **agent 多轮**（前缀稳定，缓存吃满） |
+| chat（剥工具） | 731 | 0 | 731 | 一次性问答（无缓存可言） |
+
+结论：**多轮 agent 用 lean（保住缓存）比 chat 更省钱**；一次性问答用 chat 账面更省。
+工具调用能力实测无损（chat 模式下动作请求仍正确产出 `bash` tool_call）。
+
+## 预设模式（更新为 8 种）
+
+| 模式 | 瓦片 | 场景 |
+|---|---|---|
+| cache | prefix+cache | 日常最快 |
+| memory | +plan | 记得目标/决策 |
+| compress | +middle+rule | 长历史 |
+| frugal | +middle+tools+rule | agent（工具输出多） |
+| **lean** | +middle+tools+shrink_tools+shrink_sys+rule | **agent 多轮（推荐）** |
+| **chat** | +shrink_sys+tools_off+middle+rule | 一次性问答 |
+| hybrid | 全部 | 极致省 token |
+| local | prefix+middle+rule+local | 离线 |
