@@ -130,3 +130,21 @@
 | `/llm/gateway/stats` | localCount=1, cloudCount=1, usedUsd=0.0000602 |
 
 结论：预算—路由—回退闭环成立，云端费用有了硬闸门。
+
+## P1/P2/P3 全量真机验证（2026-12-13 11:1x）
+
+| 能力 | 真机结果 |
+|---|---|
+| 云原生探针 `/healthz` `/readyz` `/metrics`（免鉴权） | ✅ 200；Prometheus 文本输出 |
+| P1 `/llm/gateway/v1/models` | ✅ 列出 model/model-quality/model-small/bge |
+| P1 SSE 流式（本地） | ✅ `text/event-stream` 逐块到达 |
+| P2 预算耗尽强制本地 | ✅ 二调 `routed: local`；usedTokens/usedUsd/usedWallMs 记账 |
+| P2 会话级预算 + 墙钟预算 | ✅ stats 显示 sessions/usedWallMs，阈值触发 exhausted |
+| P3 精确缓存 | ✅ 二次 `_cached: true` |
+| P3 **近似去重缓存（MinHash-LSH 16×4，阈值 0.70）** | ✅ 微改措辞命中 `_cached: true` |
+| P3 **embedding 语义缓存（bge-small-zh Q8）** | ✅ 引擎按需起停；stats.semanticCache=true |
+| P3 升级摘要 | ✅ 10 条消息压缩后 mock 仅收到 6 条（system+摘要+最近4） |
+| P3 TinyLFU 淘汰 | ✅ 计数草图 4×4096，频率最低者淘汰 |
+
+备注：墙钟预算的「首次调用仍走云端」是设计使然（调用前记账为 0，调用后超限），
+下一次调用即被强制本地——测试套件已按两次调用验证。
