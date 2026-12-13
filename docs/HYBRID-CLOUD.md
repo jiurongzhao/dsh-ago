@@ -173,3 +173,19 @@
 
 本机单推理槽位（`-np 1`），多租户公平性（LWM/LAS、Llumnix 思路）不适用；
 SJF 只能对**排队顺序**生效，不能抢占。团队任务并发场景保留 SJF + drain 即可。
+
+## 真实 DeepSeek API 接入验证（2026-12-13 13:5x）
+
+云端：`https://api.deepseek.com`（OpenAI 兼容，model=deepseek-chat）。
+密钥只写入设备 SharedPreferences（`/llm/config` 的 cloudKey），**不入库、不写文档、不落日志**。
+
+| 验证项 | 结果 |
+|---|---|
+| P1 真实云端路由 | ✅ `routed: cloud`，返回真实回答（例如「缓存就是把常用的数据临时存放…」），延迟 ~1–3 s |
+| P2 记账 | ✅ usage 9+23 → usedUsd=2.77e-05 |
+| **P3 摘要压缩省 token（真实计费口径）** | ✅ 10 条历史：digest=on **prompt_tokens=116**；off=187 → **省 38%** |
+| P2 预算硬闸门（真实 API） | ✅ budgetUsd=0.0001：第 1 次 cloud（usedUsd=0.000102 → exhausted），第 2 次强制 `local` |
+| P5 影子流量 | ✅ shadowRuns 增长；本地 1.5B 与 DeepSeek 对开放问题的一致性低（shadowAgree=0）——正是需要级联升级的证据 |
+| 熔断/回退 | ✅ 云端失败自动回退本地（mock 阶段已验证，真实链路同代码路径） |
+
+安全事项：密钥曾在聊天中出现，建议到 DeepSeek 控制台轮换；轮换后只需重新 `POST /llm/config {"cloudKey": "<新key>"}`。
