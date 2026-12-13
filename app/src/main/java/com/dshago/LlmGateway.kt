@@ -7,7 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** 构建标记：用于确认装机 APK 与源码一致。 */
-const val BUILD_MARKER = "modes-v6-auto2-20261214"
+const val BUILD_MARKER = "modes-v7-auto3-20261214"
 
 private fun json(vararg pairs: Pair<String, Any?>): org.json.JSONObject {
     val o = org.json.JSONObject()
@@ -344,7 +344,8 @@ object LlmGateway {
     @Volatile private var longSessionTokens: Long = 4000    // 会话累计 token 超此值也算长会话
     @Volatile private var lastMode: String = "-"
     @Volatile private var lastModeReason: String = "-"
-    @Volatile private var mode: String = "auto"   // cache|memory|compress|frugal|lean|chat|local|hybrid|custom
+    @Volatile private var mode: String = "auto"
+    @Volatile private var modeExplicit: Boolean = false   // cache|memory|compress|frugal|lean|chat|local|hybrid|custom
     @Volatile private var tiles: List<String> = emptyList()   // 自由组合的能力瓦片
     @Volatile private var lastTiles: String = ""
     @Volatile private var lastToolsDropped: Boolean = false
@@ -461,7 +462,7 @@ object LlmGateway {
     }
 
     fun configureMode(m: String?) {
-        if (m != null && m in setOf("auto", "cache", "memory", "compress", "frugal", "lean", "chat", "local", "hybrid", "custom")) mode = m
+        if (m != null && m in setOf("auto", "cache", "memory", "compress", "frugal", "lean", "chat", "local", "hybrid", "custom")) { mode = m; modeExplicit = true }
     }
 
     /** 瓦片自由组合：prefix(始终保留) / tools / middle / facts / plan / rule|local|cloudsum / cache */
@@ -484,6 +485,7 @@ object LlmGateway {
     }
 
     private fun loadMode(ctx: Context) {
+        if (modeExplicit) return   // 显式配置优先于持久化旧值
         runCatching {
             val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             p.getString("mode", null)?.let { mode = it }
