@@ -148,3 +148,28 @@
 
 备注：墙钟预算的「首次调用仍走云端」是设计使然（调用前记账为 0，调用后超限），
 下一次调用即被强制本地——测试套件已按两次调用验证。
+
+## P4/P5 全量真机验证（2026-12-13 11:3x）
+
+| 能力 | 真机结果 |
+|---|---|
+| P4b 状态快照 save/list/restore | ✅ save 36B → list `t1.bin 36` → restore 200 |
+| P4a 长文档 prefill 卸载 | ✅ `routed: offload:cloud-prefill+local`，云端摘要 10 字 → 本地回答 |
+| P5a 影子流量 | ✅ shadowRuns=3，后台异步云端对比，不影响用户链路 |
+| P5b 逻辑回归路由 | ✅ feedback 训练 + routerCalls 计数；特征 5 维在线 SGD |
+| SJF 调度 | ✅ 队列按 max_tokens 升序：首请求占 worker，后续 16 先于 64 完成 |
+| 优雅停机 drain | ✅ drain 后普通请求 503，探针仍 200 |
+| KV 量化尺寸（1.5B，RSS 斜率法） | f16 **27.3 KB/token** → q8_0 **14.5 KB/token**（减半，实测） |
+
+### KV 量化传输评估（结论）
+
+4B / 8k 上下文：f16 KV ≈ 1.2 GB，q8 ≈ 0.6 GB。按手机侧 3 MB/s 下行：
+- f16 传输 ≈ 400 s，q8 ≈ 200 s，zstd 压缩后估计 70–130 s——**仍不可接受**。
+- 所以「原始 KV 状态漫游」只在两类场景成立：① Mamba 系常量状态（几十 MB）；
+  ② ≤2k 上下文的小会话。8k+ 的 Transformer 会话应走**状态摘要**（已实现）而非 KV 传输。
+  与 CacheGen/CacheBlend 的差距在于它们假设数据中心内高带宽链路。
+
+### 公平调度评估
+
+本机单推理槽位（`-np 1`），多租户公平性（LWM/LAS、Llumnix 思路）不适用；
+SJF 只能对**排队顺序**生效，不能抢占。团队任务并发场景保留 SJF + drain 即可。
