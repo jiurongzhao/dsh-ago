@@ -92,7 +92,7 @@ javac -d "$BUILD_DIR/classes" "$BUILD_DIR/gen/com/dshago/R.java"
 #    注意：classpath 必须带上 $BUILD_DIR/classes，否则引用了 R.string.* 的 Kotlin 会
 #    unresolved reference: R。
 echo "==> [4/8] kotlinc"
-"$KOTLINC" -classpath "$ANDROID_JAR:$BUILD_DIR/classes" -d "$BUILD_DIR/classes" "$SRC_DIR"/*.kt
+"$KOTLINC" -J-Xmx3g -classpath "$ANDROID_JAR:$BUILD_DIR/classes" -d "$BUILD_DIR/classes" "$SRC_DIR"/*.kt
 
 # 5. d8 把所有 .class 转成 classes.dex
 #    注意：d8 不接受目录，也不接受空格拼接成的单个参数，必须逐个 .class 文件传入。
