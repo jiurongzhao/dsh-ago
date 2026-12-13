@@ -732,6 +732,15 @@ object UpdateControlServer {
                 warnMb = if (o.has("rssWarnMb")) o.optLong("rssWarnMb") else null,
                 fallback = if (o.has("fallbackModel")) o.getString("fallbackModel") else null,
             )
+            runCatching {
+                LlmGateway.configureBudget(
+                    tokens = if (o.has("budgetTokens")) o.optLong("budgetTokens") else null,
+                    usd = if (o.has("budgetUsd")) o.optDouble("budgetUsd") else null,
+                    inPerM = if (o.has("priceInPerM")) o.optDouble("priceInPerM") else null,
+                    outPerM = if (o.has("priceOutPerM")) o.optDouble("priceOutPerM") else null,
+                    reset = o.optBoolean("resetBudget", false),
+                )
+            }
             if (o.has("cloudUrl") || o.has("cloudKey")) {
                 val prefs = ctx.getSharedPreferences("dshago", Context.MODE_PRIVATE).edit()
                 if (o.has("cloudUrl")) prefs.putString("llm.cloud.url", o.optString("cloudUrl"))

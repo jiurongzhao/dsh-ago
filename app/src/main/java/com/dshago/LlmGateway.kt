@@ -32,6 +32,42 @@ object LlmGateway {
     @Volatile private var fallbackCount = 0
     @Volatile private var lastMs = 0L
 
+    // ---- P2 预算控制器（会话级 token / 费用预算，0=不限制）----
+    @Volatile private var budgetTokens: Long = 0          // 云端 token 预算
+    @Volatile private var budgetUsd: Double = 0.0         // 云端费用预算（美元）
+    @Volatile private var usedTokens: Long = 0
+    @Volatile private var usedUsd: Double = 0.0
+    @Volatile private var priceInPerM: Double = 0.27      // 输入 $/M tokens（可按需配置）
+    @Volatile private var priceOutPerM: Double = 1.10     // 输出 $/M tokens
+    @Volatile private var savingMode: Boolean = false     // >90% 预算 → 强制本地
+    @Volatile private var exhausted: Boolean = false      // 预算耗尽 → 只允许本地
+
+    fun configureBudget(tokens: Long?, usd: Double?, inPerM: Double?, outPerM: Double?, reset: Boolean) {
+        if (reset) { usedTokens = 0; usedUsd = 0.0; exhausted = false; savingMode = false }
+        if (tokens != null && tokens >= 0) budgetTokens = tokens
+        if (usd != null && usd >= 0) budgetUsd = usd
+        if (inPerM != null && inPerM >= 0) priceInPerM = inPerM
+        if (outPerM != null && outPerM >= 0) priceOutPerM = outPerM
+        refreshBudgetFlags()
+    }
+
+    private fun refreshBudgetFlags() {
+        val tokenPct = if (budgetTokens > 0) usedTokens.toDouble() / budgetTokens else 0.0
+        val usdPct = if (budgetUsd > 0) usedUsd / budgetUsd else 0.0
+        val pct = maxOf(tokenPct, usdPct)
+        exhausted = pct >= 1.0
+        savingMode = !exhausted && pct >= 0.9
+    }
+
+    private fun accountCloud(usage: JSONObject?) {
+        if (usage == null) return
+        val pt = usage.optLong("prompt_tokens", 0)
+        val ct = usage.optLong("completion_tokens", 0)
+        usedTokens += pt + ct
+        usedUsd += pt / 1_000_000.0 * priceInPerM + ct / 1_000_000.0 * priceOutPerM
+        refreshBudgetFlags()
+    }
+
     fun cloudUrl(ctx: Context): String =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CLOUD_URL, "") ?: ""
 
@@ -44,6 +80,12 @@ object LlmGateway {
         .put("cloudCount", cloudCount)
         .put("fallbackCount", fallbackCount)
         .put("lastMs", lastMs)
+        .put("budgetTokens", budgetTokens)
+        .put("usedTokens", usedTokens)
+        .put("budgetUsd", budgetUsd)
+        .put("usedUsd", usedUsd)
+        .put("savingMode", savingMode)
+        .put("exhausted", exhausted)
 
     /**
      * 路由并代理一次 chat/completions。body 是调用方给的 OpenAI 格式 JSON。
@@ -57,8 +99,10 @@ object LlmGateway {
 
         val decision = when {
             force == "local" -> "local"
-            force == "cloud" && hasCloud(ctx) -> "cloud"
+            force == "cloud" && hasCloud(ctx) && !exhausted -> "cloud"
             !hasCloud(ctx) -> "local"
+            exhausted -> "local"                       // 预算耗尽：只允许本地
+            savingMode && localReady -> "local"        // 省钱模式：优先本地
             localReady && maxTokens <= 256 -> "local"
             hasCloud(ctx) -> "cloud"
             else -> "local"
@@ -81,7 +125,10 @@ object LlmGateway {
             null
         }
         lastMs = System.currentTimeMillis() - t0
-        if (decision.startsWith("local")) localCount++ else if (decision.startsWith("cloud")) cloudCount++
+        if (decision.startsWith("local")) localCount++ else if (decision.startsWith("cloud")) {
+            cloudCount++
+            runCatching { accountCloud(JSONObject(result).optJSONObject("usage")) }
+        }
         if (result == null) return JSONObject().put("ok", false).put("error", "gateway: no backend available")
         val r = JSONObject(result)
         r.put("_routed", decision)
