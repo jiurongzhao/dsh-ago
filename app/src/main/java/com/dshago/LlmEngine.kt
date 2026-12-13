@@ -363,7 +363,7 @@ object LlmEngine {
                 bin(ctx).absolutePath,
                 "-m", model(ctx).absolutePath,
                 "-t", "6",
-                "-c", "8192",            // 限制 KV 内存；默认会按模型 131k 上下文分配
+                "-c", if (model(ctx).length() > 3L * 1024 * 1024 * 1024) "2048" else "8192",
                 "--slot-save-path", File(dir(ctx), "slots").absolutePath,
                 "-lm", "dio",            // 实测 O_DIRECT 加载略优于 mmap
                 "--port", freePort.toString(), "--host", "127.0.0.1",
