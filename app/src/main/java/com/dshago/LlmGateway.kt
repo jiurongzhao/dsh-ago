@@ -42,6 +42,90 @@ object LlmGateway {
     @Volatile private var savingMode: Boolean = false     // >90% 预算 → 强制本地
     @Volatile private var exhausted: Boolean = false      // 预算耗尽 → 只允许本地
 
+    // ---- P3：只读结果缓存（精确匹配）+ 升级状态摘要 ----
+    @Volatile private var cacheEnabled: Boolean = true
+    @Volatile private var cacheTtlMs: Long = 10 * 60 * 1000L
+    @Volatile private var cacheMax: Int = 32
+    @Volatile private var cacheHits: Long = 0
+    @Volatile private var cacheMisses: Long = 0
+    @Volatile private var digestEnabled: Boolean = true
+    private val cache = java.util.LinkedHashMap<String, CacheEntry>(16, 0.75f, true)
+
+    private data class CacheEntry(val body: String, val at: Long, val routed: String)
+
+    fun configureCache(enabled: Boolean?, ttlSec: Long?, max: Int?, digest: Boolean?) {
+        if (enabled != null) cacheEnabled = enabled
+        if (ttlSec != null && ttlSec >= 0) cacheTtlMs = ttlSec * 1000L
+        if (max != null && max >= 0) cacheMax = max
+        if (digest != null) digestEnabled = digest
+        synchronized(cache) { if (cache.size > cacheMax) trimCacheLocked() }
+    }
+
+    private fun trimCacheLocked() {
+        while (cache.size > cacheMax) {
+            val it = cache.keys.iterator()
+            if (!it.hasNext()) break
+            it.next(); it.remove()
+        }
+    }
+
+    private fun cacheKey(body: JSONObject): String? {
+        if (!body.optBoolean("cache", false)) return null
+        val msgs = body.optJSONArray("messages") ?: return null
+        val sb = StringBuilder()
+        for (i in 0 until msgs.length()) sb.append(msgs.getJSONObject(i).toString())
+        sb.append('|').append(body.optLong("max_tokens", 256)).append('|').append(body.optDouble("temperature", 0.0))
+        return java.security.MessageDigest.getInstance("SHA-256")
+            .digest(sb.toString().toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun cacheGet(key: String): CacheEntry? = synchronized(cache) {
+        val e = cache[key] ?: return null
+        if (System.currentTimeMillis() - e.at > cacheTtlMs) { cache.remove(key); return null }
+        e
+    }
+
+    private fun cachePut(key: String, body: String, routed: String) = synchronized(cache) {
+        cache[key] = CacheEntry(body, System.currentTimeMillis(), routed)
+        trimCacheLocked()
+    }
+
+    /**
+     * 升级状态摘要（P3b）：云端升级时不要把全部历史重放一遍——
+     * 保留 system + 最近 4 条消息，其余压成一行摘要，显著减少 prefill token。
+     */
+    fun compactForEscalation(body: JSONObject): JSONObject {
+        if (!digestEnabled) return body
+        val msgs = body.optJSONArray("messages") ?: return body
+        if (msgs.length() <= 6) return body
+        val out = JSONObject()
+        for (k in body.keys()) if (k != "messages") out.put(k, body.get(k))
+        val arr = org.json.JSONArray()
+        // system 消息原样保留（可能有多条）
+        for (i in 0 until msgs.length()) {
+            val m = msgs.getJSONObject(i)
+            if (m.optString("role") == "system") arr.put(m)
+        }
+        val kept = org.json.JSONArray()
+        for (i in maxOf(0, msgs.length() - 4) until msgs.length()) kept.put(msgs.getJSONObject(i))
+        val head = msgs.length() - kept.length() - countSystem(msgs)
+        if (head > 0) {
+            val summary = org.json.JSONObject()
+                .put("role", "user")
+                .put("content", "[历史摘要] 之前有 $head 条消息被压缩：包括需求/工具调用/结果。请结合最近对话继续。")
+            arr.put(summary)
+        }
+        for (i in 0 until kept.length()) arr.put(kept.getJSONObject(i))
+        out.put("messages", arr)
+        return out
+    }
+
+    private fun countSystem(msgs: org.json.JSONArray): Int {
+        var n = 0
+        for (i in 0 until msgs.length()) if (msgs.getJSONObject(i).optString("role") == "system") n++
+        return n
+    }
+
     fun configureBudget(tokens: Long?, usd: Double?, inPerM: Double?, outPerM: Double?, reset: Boolean) {
         if (reset) { usedTokens = 0; usedUsd = 0.0; exhausted = false; savingMode = false }
         if (tokens != null && tokens >= 0) budgetTokens = tokens
@@ -86,6 +170,11 @@ object LlmGateway {
         .put("usedUsd", usedUsd)
         .put("savingMode", savingMode)
         .put("exhausted", exhausted)
+        .put("cacheEnabled", cacheEnabled)
+        .put("cacheHits", cacheHits)
+        .put("cacheMisses", cacheMisses)
+        .put("digestEnabled", digestEnabled)
+        .also { o -> synchronized(cache) { o.put("cacheSize", cache.size) } }
 
     /**
      * 路由并代理一次 chat/completions。body 是调用方给的 OpenAI 格式 JSON。
@@ -96,6 +185,20 @@ object LlmGateway {
         val force = body.optString("force", "")
         val maxTokens = body.optLong("max_tokens", 256)
         val localReady = LlmEngine.status(ctx).running
+
+        val ckey = cacheKey(body)
+        if (ckey != null) {
+            val hit = cacheGet(ckey)
+            if (hit != null) {
+                cacheHits++
+                lastDecision = "cache:${hit.routed}"
+                lastMs = System.currentTimeMillis() - t0
+                val r = JSONObject(hit.body)
+                r.put("_routed", hit.routed).put("_cached", true)
+                return r
+            }
+            cacheMisses++
+        }
 
         val decision = when {
             force == "local" -> "local"
@@ -112,7 +215,7 @@ object LlmGateway {
         val result = try {
             when (decision) {
                 "cloud" -> {
-                    val r = callCloud(ctx, body)
+                    val r = callCloud(ctx, compactForEscalation(body))
                     if (r == null) {
                         // 云端失败回退本地
                         if (localReady) { fallbackCount++; lastDecision = "fallback:local"; callLocal(body) }
@@ -132,6 +235,7 @@ object LlmGateway {
         if (result == null) return JSONObject().put("ok", false).put("error", "gateway: no backend available")
         val r = JSONObject(result)
         r.put("_routed", decision)
+        if (ckey != null && decision.startsWith("cloud")) cachePut(ckey, result, decision)
         return r
     }
 

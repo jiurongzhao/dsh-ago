@@ -733,6 +733,14 @@ object UpdateControlServer {
                 fallback = if (o.has("fallbackModel")) o.getString("fallbackModel") else null,
             )
             runCatching {
+                LlmGateway.configureCache(
+                    enabled = if (o.has("cacheEnabled")) o.optBoolean("cacheEnabled") else null,
+                    ttlSec = if (o.has("cacheTtlSec")) o.optLong("cacheTtlSec") else null,
+                    max = if (o.has("cacheMax")) o.optInt("cacheMax") else null,
+                    digest = if (o.has("escalationDigest")) o.optBoolean("escalationDigest") else null,
+                )
+            }
+            runCatching {
                 LlmGateway.configureBudget(
                     tokens = if (o.has("budgetTokens")) o.optLong("budgetTokens") else null,
                     usd = if (o.has("budgetUsd")) o.optDouble("budgetUsd") else null,
