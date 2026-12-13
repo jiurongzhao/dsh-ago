@@ -67,6 +67,12 @@ object LlmGateway {
     private fun sessionKey(body: JSONObject): String =
         (body.optString("session").ifBlank { body.optString("user") }).ifBlank { "default" }
 
+    private val sessionTokens = HashMap<String, Long>()
+
+    private fun addSessionTokens(key: String, n: Long) = synchronized(sessionLock) {
+        sessionTokens[key] = (sessionTokens[key] ?: 0L) + n
+    }
+
     private fun sessionBudgetExceeded(key: String): Boolean = synchronized(sessionLock) {
         val s = sessions[key] ?: return false
         (budgetTokens > 0 && s[0] >= budgetTokens) || (budgetUsd > 0 && s[1] / 1e6 >= budgetUsd)
@@ -333,6 +339,11 @@ object LlmGateway {
 
     @Volatile private var contextMode: String = "auto"   // auto | direct | scp | rule | local | cloud | hybrid
     @Volatile private var contextTargetChars: Int = 1200
+    @Volatile private var longSessionMsgs: Int = 8          // 超过即长会话
+    @Volatile private var longSessionChars: Int = 2000
+    @Volatile private var longSessionTokens: Long = 4000    // 会话累计 token 超此值也算长会话
+    @Volatile private var lastMode: String = "-"
+    @Volatile private var lastModeReason: String = "-"
     @Volatile private var lastEngine: String = "-"
     @Volatile private var autoScpMsgs: Int = 8
     @Volatile private var autoScpChars: Int = 2000
@@ -432,6 +443,12 @@ object LlmGateway {
     }
 
     fun configureEngine(targetChars: Int?) { if (targetChars != null && targetChars > 0) contextTargetChars = targetChars }
+
+    fun configureSessions(msgs: Int?, chars: Int?, tokens: Long?) {
+        if (msgs != null && msgs > 0) longSessionMsgs = msgs
+        if (chars != null && chars > 0) longSessionChars = chars
+        if (tokens != null && tokens > 0) longSessionTokens = tokens
+    }
 
     fun configureScp(enabled: Boolean?, factsOnly: Boolean? = null) {
         if (enabled != null) scpEnabled = enabled
@@ -689,6 +706,7 @@ object LlmGateway {
         usedUsd += usd
         usedWallMs += wallMs
         accountSession(session, pt + ct, usd, wallMs)
+        addSessionTokens(session, pt + ct)
         // EWMA（α=0.3）预测下一次请求规模与成本
         ewmaPromptTokens = if (ewmaPromptTokens == 0.0) pt.toDouble() else 0.7 * ewmaPromptTokens + 0.3 * pt
         ewmaCostUsd = if (ewmaCostUsd == 0.0) usd else 0.7 * ewmaCostUsd + 0.3 * usd
@@ -754,6 +772,11 @@ object LlmGateway {
         .put("autoScpChars", autoScpChars)
         .put("lastContext", lastContext)
         .put("lastEngine", lastEngine)
+        .put("lastMode", lastMode)
+        .put("lastModeReason", lastModeReason)
+        .put("longSessionMsgs", longSessionMsgs)
+        .put("longSessionChars", longSessionChars)
+        .put("longSessionTokens", longSessionTokens)
         .put("contextTargetChars", contextTargetChars)
         .put("scpFactsOnly", scpFactsOnly)
         .put("scpBuilds", scpBuilds)
@@ -930,19 +953,29 @@ object LlmGateway {
         val result = try {
             when (decision) {
                 "cloud" -> {
-                    val useScp = when {
-                        scpEnabled -> true                     // 显式开启
-                        contextMode == "scp" -> true           // 强制 SCP
-                        contextMode == "direct" -> false       // 强制直发
-                        else -> isLongConversation(body)       // auto：长对话才压缩
+                    val (mode, reason) = sessionMode(body)
+                    lastMode = mode; lastModeReason = reason
+                    val longMode = when {
+                        contextMode == "direct" -> false
+                        contextMode == "scp" || contextMode in setOf("rule", "local", "cloud", "hybrid") -> true
+                        scpEnabled -> true
+                        else -> mode == "long"
                     }
-                    lastContext = if (useScp) "scp" else "direct"
-                    lastEngine = if (useScp) contextMode else "direct"
-                    val prepared0 = if (useScp) {
-                        if (contextMode in setOf("rule", "local", "cloud", "hybrid")) ContextEngine.hybrid(ctx, body)
-                        else buildScpPacket(ctx, body)
-                    } else {
-                        body                                   // 直发：原样透传（含云端缓存）
+                    lastContext = if (longMode) "scp" else "direct"
+                    val engine = if (longMode) {
+                        when {
+                            // 预算耗尽：本地压缩 → 规则（都不花云 token）
+                            exhausted -> if (LlmEngine.status(ctx).running) "local" else "rule"
+                            // 省钱模式：云端摘要最省 token
+                            savingMode -> "cloud"
+                            contextMode in setOf("rule", "local", "cloud", "hybrid") -> contextMode
+                            else -> "cloud"
+                        }
+                    } else "direct"
+                    lastEngine = engine
+                    val prepared0 = if (engine == "direct") body else when (engine) {
+                        "scp" -> buildScpPacket(ctx, body)
+                        else -> ContextEngine.hybrid(ctx, body)
                     }
                                 if (tokensPerMin > 0 && !bucketAllow(ewmaPromptTokens.toLong().coerceAtLeast(64))) {
                         savingMode = true
@@ -1434,17 +1467,28 @@ object LlmGateway {
         callLocalCompletion(ctx, prompt, maxTokens)
 
     /** 调本地模型做一次补全（压缩用）；失败返回 null。 */
-    /** 长对话判定：消息条数或总字符数超阈值 → 用 SCP 压缩包，否则直发。 */
-    private fun isLongConversation(body: JSONObject): Boolean {
-        val msgs = body.optJSONArray("messages") ?: return false
-        if (msgs.length() > autoScpMsgs) return true
+    /**
+     * 长/短会话判定（重新制订）：
+     *   短会话 = 消息 ≤ longSessionMsgs 且 字符 ≤ longSessionChars 且 会话累计 token < longSessionTokens
+     *   长会话 = 任一超限
+     * 返回 Pair(mode, reason)。
+     */
+    private fun sessionMode(body: JSONObject): Pair<String, String> {
+        val msgs = body.optJSONArray("messages") ?: return "short" to "no-messages"
         var chars = 0
         for (i in 0 until msgs.length()) chars += msgs.getJSONObject(i).optString("content").length
-        return chars > autoScpChars
+        val sessTok = sessionTokens[sessionKey(body)] ?: 0L
+        return when {
+            msgs.length() > longSessionMsgs -> "long" to "msgs=${msgs.length()}>$longSessionMsgs"
+            chars > longSessionChars -> "long" to "chars=$chars>$longSessionChars"
+            sessTok >= longSessionTokens -> "long" to "sessionTokens=$sessTok>=$longSessionTokens"
+            else -> "short" to "msgs=${msgs.length()},chars=$chars,tok=$sessTok"
+        }
     }
 
     /** 把共享计划注入云端请求（作为最前面的 system 消息）。 */
     private fun injectPlan(body: JSONObject): JSONObject {
+        if (!body.has("model") || body.optString("model").isBlank()) body.put("model", "deepseek-chat")
         val plan = SharedPlan.text()
         if (plan.isBlank()) return body
         val out = JSONObject(body.toString())

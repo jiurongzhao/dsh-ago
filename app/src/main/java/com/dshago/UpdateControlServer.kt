@@ -829,6 +829,13 @@ object UpdateControlServer {
                 LlmGateway.configureEngine(if (o.has("contextTargetChars")) o.optInt("contextTargetChars") else null)
             }
             runCatching {
+                LlmGateway.configureSessions(
+                    msgs = if (o.has("longSessionMsgs")) o.optInt("longSessionMsgs") else null,
+                    chars = if (o.has("longSessionChars")) o.optInt("longSessionChars") else null,
+                    tokens = if (o.has("longSessionTokens")) o.optLong("longSessionTokens") else null,
+                )
+            }
+            runCatching {
                 LlmGateway.configureRateLimit(if (o.has("tokensPerMin")) o.optLong("tokensPerMin") else null)
             }
             runCatching {
