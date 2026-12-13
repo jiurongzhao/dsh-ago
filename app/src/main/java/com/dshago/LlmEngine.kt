@@ -304,6 +304,11 @@ object LlmEngine {
      */
     fun start(ctx: Context, modelName: String? = null): JSONObject {
         if (process?.isAlive == true) return json("ok" to true, "already" to true, "port" to port)
+        // 内存守卫（防 swap 抖动）：可用 < 1.5GB 拒绝；发现其它 llama-server 进程也拒绝
+        val availMb = availableMb()
+        if (availMb in 1..1499) return json("ok" to false, "error" to "内存不足（可用 ${availMb}MB < 1500MB），拒绝启动以防系统卡死")
+        val other = otherLlamaRunning()
+        if (other > 0) return json("ok" to false, "error" to "已有其它推理进程（pid=$other），单进程铁律")
         if (modelName != null) {
             if (!isValidModelName(modelName)) return json("ok" to false, "error" to "非法模型名")
             currentModel = modelName
@@ -366,6 +371,19 @@ object LlmEngine {
     }
 
     private fun pickFreePort(): Int = ServerSocket(0).use { it.localPort }
+
+    private fun availableMb(): Long = runCatching {
+        val m = java.io.File("/proc/meminfo").readText()
+        Regex("MemAvailable:\\s+(\\d+)").find(m)?.groupValues?.get(1)?.toLongOrNull()?.div(1024) ?: -1L
+    }.getOrDefault(-1L)
+
+    /** 扫 /proc 找其它 llama-server（排除自己）。 */
+    private fun otherLlamaRunning(): Long = runCatching {
+        java.io.File("/proc").listFiles()?.firstOrNull { d ->
+            val cmd = java.io.File(d, "cmdline")
+            cmd.isFile && cmd.readText().contains("llama-server")
+        }?.name?.toLongOrNull() ?: 0L
+    }.getOrDefault(0L)
 
     /** 简易 JSON 构造：避开 Android JSONObject.put 的平台类型推断问题。 */
     private fun json(vararg pairs: Pair<String, Any?>): JSONObject {
