@@ -826,6 +826,9 @@ object UpdateControlServer {
                 LlmGateway.configureSupervisor(if (o.has("supervisorEnabled")) o.optBoolean("supervisorEnabled") else null)
             }
             runCatching {
+                LlmGateway.configureEngine(if (o.has("contextTargetChars")) o.optInt("contextTargetChars") else null)
+            }
+            runCatching {
                 LlmGateway.configureContext(
                     mode = if (o.has("contextMode")) o.optString("contextMode") else null,
                     msgs = if (o.has("autoScpMsgs")) o.optInt("autoScpMsgs") else null,

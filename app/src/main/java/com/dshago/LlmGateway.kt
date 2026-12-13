@@ -271,7 +271,9 @@ object LlmGateway {
         }
     }
 
-    @Volatile private var contextMode: String = "auto"   // auto | direct | scp
+    @Volatile private var contextMode: String = "auto"   // auto | direct | scp | rule | local | cloud | hybrid
+    @Volatile private var contextTargetChars: Int = 1200
+    @Volatile private var lastEngine: String = "-"
     @Volatile private var autoScpMsgs: Int = 8
     @Volatile private var autoScpChars: Int = 2000
     @Volatile private var lastContext: String = "-"
@@ -362,10 +364,12 @@ object LlmGateway {
     fun similarity(x: String, y: String): Double = jaccardEstimate(minhash(LongArray(64), x), minhash(LongArray(64), y))
 
     fun configureContext(mode: String?, msgs: Int?, chars: Int?) {
-        if (mode != null && mode in setOf("auto", "direct", "scp")) contextMode = mode
+        if (mode != null && mode in setOf("auto", "direct", "scp", "rule", "local", "cloud", "hybrid")) contextMode = mode
         if (msgs != null && msgs > 0) autoScpMsgs = msgs
         if (chars != null && chars > 0) autoScpChars = chars
     }
+
+    fun configureEngine(targetChars: Int?) { if (targetChars != null && targetChars > 0) contextTargetChars = targetChars }
 
     fun configureScp(enabled: Boolean?, factsOnly: Boolean? = null) {
         if (enabled != null) scpEnabled = enabled
@@ -635,6 +639,8 @@ object LlmGateway {
         .put("autoScpMsgs", autoScpMsgs)
         .put("autoScpChars", autoScpChars)
         .put("lastContext", lastContext)
+        .put("lastEngine", lastEngine)
+        .put("contextTargetChars", contextTargetChars)
         .put("scpFactsOnly", scpFactsOnly)
         .put("scpBuilds", scpBuilds)
         .put("scpStableChars", scpStableChars)
@@ -811,8 +817,10 @@ object LlmGateway {
                         else -> isLongConversation(body)       // auto：长对话才压缩
                     }
                     lastContext = if (useScp) "scp" else "direct"
+                    lastEngine = if (useScp) contextMode else "direct"
                     val prepared0 = if (useScp) {
-                        buildScpPacket(ctx, body)
+                        if (contextMode in setOf("rule", "local", "cloud", "hybrid")) ContextEngine.hybrid(ctx, body)
+                        else buildScpPacket(ctx, body)
                     } else {
                         body                                   // 直发：原样透传（含云端缓存）
                     }
@@ -914,6 +922,240 @@ object LlmGateway {
             work.put("messages", msgs)
         }
         return null
+    }
+
+    /**
+     * 上下文引擎（Context Engine）：把「规则摘要 / 本地压缩 / 云端摘要」做成一套可组合流水线。
+     * 借鉴：TextRank(PageRank, Mihalcea&Tarau 2004)、BM25(Okapi)、MMR(Carbonell&Goldstein 1998)、
+     *      LLMLingua(EMNLP'23 预算化压缩)、LangChain map-reduce 摘要、MinHash-LSH 去重、
+     *      指数时间衰减（recency）、背包式预算分配。
+     */
+    object ContextEngine {
+        private val STOP = setOf("的","了","和","是","在","我","你","他","她","它","这","那","有","也","就","都","而","及","与","或","但","如果","因为","所以","一个","我们","他们","可以","需要","进行","通过","以及","这个","那个","什么","怎么","如何")
+
+        data class Cfg(
+            val targetChars: Int = 1200,
+            val useLocal: Boolean = true,
+            val useCloud: Boolean = false,
+            val recencyLambda: Double = 0.25,
+            val diversityLambda: Double = 0.35,
+        )
+
+        fun sentences(text: String): List<String> = text
+            .split(Regex("[。！？!?\n；;]+"))
+            .map { it.trim() }
+            .filter { it.length in 6..400 }
+
+        private fun tokens(s: String): List<String> =
+            Regex("[A-Za-z0-9_./\\-]+").findAll(s).map { it.value.lowercase() }.toList() +
+            s.filter { it.code in 0x4E00..0x9FFF }.toString().chunked(2).let { it }
+
+        fun idfCorpus(history: List<String>): Map<String, Double> {
+            val df = HashMap<String, Int>()
+            val n = history.size.coerceAtLeast(1)
+            for (h in history) for (t in tokens(h).toSet()) df[t] = (df[t] ?: 0) + 1
+            return df.mapValues { (_, d) -> ln((n + 1.0) / (d + 0.5)) + 0.5 }
+        }
+
+        private fun ln(x: Double) = Math.log(x)
+
+        /** BM25 打分（k1=1.5, b=0.75）。 */
+        fun bm25(sents: List<String>, query: String, idf: Map<String, Double>): DoubleArray {
+            val q = tokens(query).toSet()
+            val avg = sents.map { tokens(it).size }.average().coerceAtLeast(1.0)
+            return DoubleArray(sents.size) { i ->
+                val toks = tokens(sents[i]); val tf = toks.groupingBy { it }.eachCount()
+                var score = 0.0
+                for (t in q) {
+                    val f = tf[t] ?: 0; if (f == 0) continue
+                    val denom = f + 1.5 * (1 - 0.75 + 0.75 * toks.size / avg)
+                    score += (idf[t] ?: 0.5) * (f * 2.5) / denom
+                }
+                score
+            }
+        }
+
+        /** TextRank（句子相似度图上的 PageRank，阻尼 0.85，迭代 20 次）。 */
+        fun textRank(sents: List<String>, damping: Double = 0.85, iters: Int = 20): DoubleArray {
+            val n = sents.size; if (n == 0) return DoubleArray(0)
+            val sets = sents.map { tokens(it).toSet() }
+            val sim = Array(n) { i -> DoubleArray(n) { j ->
+                if (i == j) 0.0 else {
+                    val a = sets[i]; val b = sets[j]
+                    val inter = a.count { it in b }.toDouble()
+                    if (inter == 0.0) 0.0 else inter / (ln(a.size + 1.0) + ln(b.size + 1.0))
+                }
+            } }
+            val rowSum = sim.map { it.sum().coerceAtLeast(1e-9) }
+            val rank = DoubleArray(n) { 1.0 / n }
+            repeat(iters) {
+                val next = DoubleArray(n) { (1 - damping) / n }
+                for (i in 0 until n) for (j in 0 until n) if (sim[i][j] > 0) next[j] += damping * rank[i] * sim[i][j] / rowSum[i]
+                for (i in 0 until n) rank[i] = next[i]
+            }
+            val mx = rank.maxOrNull() ?: 1.0
+            return DoubleArray(n) { rank[it] / mx }
+        }
+
+        /** 混合打分：BM25 + TextRank + 指数时间衰减 + 角色权重 + 事实密度。 */
+        fun mixtureScore(sents: List<String>, query: String, idf: Map<String, Double>, roles: List<String>, lambda: Double): DoubleArray {
+            val b = bm25(sents, query, idf)
+            val tr = textRank(sents)
+            val n = sents.size
+            return DoubleArray(n) { i ->
+                val recency = Math.exp(-lambda * (n - 1 - i))
+                val roleW = when (roles.getOrElse(i) { "user" }) { "user" -> 1.0; "assistant" -> 0.8; else -> 0.6 }
+                val factDensity = factsOf(sents[i]).size.coerceAtMost(3) / 3.0
+                b[i] + 0.6 * tr[i] + 0.8 * recency * roleW + 0.5 * factDensity
+            }
+        }
+
+        /** MMR 贪心选择：在相关性与多样性之间折中，直到预算。 */
+        fun mmrSelect(sents: List<String>, scores: DoubleArray, budgetChars: Int, diversity: Double): List<Int> {
+            val selected = ArrayList<Int>(); var used = 0
+            val cand = BooleanArray(sents.size) { true }
+            val sets = sents.map { tokens(it).toSet() }
+            while (used < budgetChars) {
+                var best = -1; var bestVal = Double.NEGATIVE_INFINITY
+                for (i in sents.indices) {
+                    if (!cand[i] || sents[i].length + used > budgetChars * 1.2) continue
+                    var maxSim = 0.0
+                    for (j in selected) {
+                        val a = sets[i]; val c = sets[j]
+                        val inter = a.count { it in c }.toDouble()
+                        val sim = if (a.isEmpty() || c.isEmpty()) 0.0 else inter / Math.sqrt(a.size.toDouble() * c.size)
+                        if (sim > maxSim) maxSim = sim
+                    }
+                    val v = scores[i] - diversity * maxSim
+                    if (v > bestVal) { bestVal = v; best = i }
+                }
+                if (best < 0) break
+                cand[best] = false; selected.add(best); used += sents[best].length
+            }
+            return selected
+        }
+
+        /** 事实抽取：数字+单位、路径、标识、约束、决策。返回有序 map。 */
+        fun factsOf(text: String): LinkedHashMap<String, String> {
+            val out = LinkedHashMap<String, String>()
+            Regex("(/[A-Za-z0-9_./-]{2,})").findAll(text).forEach { out[it.groupValues[1]] = "路径" }
+            Regex("\\b([A-Z0-9]{1,8}-[A-Z0-9]{2,})\\b").findAll(text).forEach { out[it.groupValues[1]] = "标识" }
+            Regex("([0-9]+(?:\\.[0-9]+)?)\\s*(GB|MB|美元|USD|秒|ms|tok/s|核|层)").findAll(text).forEach {
+                val s = it.value.trim(); if (s.length <= 24) out[s] = "数值"
+            }
+            Regex("(预算|上限|延迟|内存|超时|阈值|必须|不能|禁止)[^，。；\\n]{0,20}").findAll(text).forEach {
+                val t = it.value.trim(); if (t.length in 4..40) out[t] = "约束"
+            }
+            Regex("(决定|结论|采用|选择|方案)[^，。；\\n]{0,24}").findAll(text).forEach {
+                val t = it.value.trim(); if (t.length in 4..44) out[t] = "决策"
+            }
+            return out
+        }
+
+        /** 规则摘要：MMR 选句 + 事实表（无模型依赖）。 */
+        fun ruleSummary(body: JSONObject, budgetChars: Int): JSONObject {
+            val msgs = body.optJSONArray("messages") ?: return body
+            val sents = ArrayList<String>(); val roles = ArrayList<String>()
+            var lastUser = ""; val sys = StringBuilder()
+            for (i in 0 until msgs.length()) {
+                val m = msgs.getJSONObject(i); val role = m.optString("role"); val c = m.optString("content")
+                if (role == "system") { sys.append(c).append("\n"); continue }
+                if (role == "user") lastUser = c
+                for (sg in sentences(c)) { sents.add(sg); roles.add(role) }
+            }
+            val idf = idfCorpus(sents)
+            val scores = mixtureScore(sents, lastUser, idf, roles, 0.25)
+            val picked = mmrSelect(sents, scores, budgetChars, 0.35).sorted()
+            val facts = factsOf(sents.joinToString("\n") + " " + lastUser)
+            val out = JSONObject(body.toString()); val arr = org.json.JSONArray()
+            arr.put(org.json.JSONObject().put("role", "system").put("content",
+                "## 系统\n" + sys.toString().ifBlank { "你是助手。" } +
+                (if (facts.isEmpty()) "" else "\n## 事实表\n" + facts.entries.take(24).joinToString("\n") { (k, v) -> "- $k = $v" })))
+            arr.put(org.json.JSONObject().put("role", "user").put("content",
+                "## 历史要点（TextRank+MMR）\n" + picked.joinToString("。") { sents[it] } + "\n## 当前任务\n" + lastUser))
+            out.put("messages", arr)
+            return out
+        }
+
+        /** LLMLingua 式本地压缩：分块 + 预算迭代（本地模型产出要点，长度约束）。 */
+        fun localCompress(ctx: Context, body: JSONObject, targetChars: Int): JSONObject {
+            if (!LlmEngine.status(ctx).running) return ruleSummary(body, targetChars)
+            val msgs = body.optJSONArray("messages") ?: return body
+            var lastUser = ""; val sys = StringBuilder(); val narrative = StringBuilder()
+            for (i in 0 until msgs.length()) {
+                val m = msgs.getJSONObject(i); val role = m.optString("role"); val c = m.optString("content")
+                if (role == "system") sys.append(c).append("\n") else { if (role == "user") lastUser = c; narrative.append(c).append("\n") }
+            }
+            val chunks = narrative.toString().chunked(3000)
+            val perChunkTarget = (targetChars / chunks.size.coerceAtLeast(1)).coerceAtLeast(160)
+            val summaries = StringBuilder()
+            for (ch in chunks.take(6)) {
+                val out = callLocalCompletionPublic(ctx,
+                    "把下面内容压成不超过 ${perChunkTarget} 字的要点，保留数字/路径/约束/结论，只输出要点：\n" + ch,
+                    (perChunkTarget / 2 + 40).coerceIn(64, 512))
+                if (out != null) summaries.append(out).append("\n")
+            }
+            val summary = summaries.toString().ifBlank { narrative.toString().take(targetChars) }
+            val facts = factsOf(narrative.toString() + " " + lastUser)
+            val out = JSONObject(body.toString()); val arr = org.json.JSONArray()
+            arr.put(org.json.JSONObject().put("role", "system").put("content",
+                "## 系统\n" + sys.toString().ifBlank { "你是助手。" } +
+                (if (facts.isEmpty()) "" else "\n## 事实表\n" + facts.entries.take(24).joinToString("\n") { (k, v) -> "- $k = $v" })))
+            arr.put(org.json.JSONObject().put("role", "user").put("content",
+                "## 历史要点（本地 LLMLingua 压缩）\n" + summary + "\n## 当前任务\n" + lastUser))
+            out.put("messages", arr)
+            return out
+        }
+
+        /** 云端摘要（map-reduce，带内容哈希缓存）。 */
+        private val cloudSumCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+        fun cloudCompress(ctx: Context, body: JSONObject, targetChars: Int): JSONObject {
+            val msgs = body.optJSONArray("messages") ?: return body
+            var lastUser = ""; val sys = StringBuilder(); val narrative = StringBuilder()
+            for (i in 0 until msgs.length()) {
+                val m = msgs.getJSONObject(i); val role = m.optString("role"); val c = m.optString("content")
+                if (role == "system") sys.append(c).append("\n") else { if (role == "user") lastUser = c; narrative.append(c).append("\n") }
+            }
+            val text = narrative.toString()
+            val key = Integer.toHexString(text.hashCode()) + "-" + targetChars
+            val summary = cloudSumCache[key] ?: run {
+                val chunks = text.chunked(6000)
+                val partials = StringBuilder()
+                for (ch in chunks.take(8)) {
+                    val r = post(cloudUrl(ctx).trimEnd('/') + "/v1/chat/completions", JSONObject()
+                        .put("model", "deepseek-chat")
+                        .put("messages", org.json.JSONArray().put(JSONObject().put("role", "user")
+                            .put("content", "把下面内容压成不超过 ${(targetChars / chunks.size.coerceAtLeast(1)).coerceAtLeast(120)} 字的要点，保留数字/路径/约束/决策：\n" + ch)))
+                        .put("max_tokens", (targetChars / 3 + 64).coerceAtMost(800)).put("temperature", 0),
+                        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CLOUD_KEY, "") ?: "", 120_000)
+                        ?.let { JSONObject(it).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content") }
+                    if (r != null) partials.append(r).append("\n")
+                }
+                val s = partials.toString().ifBlank { text.take(targetChars) }
+                if (cloudSumCache.size < 32) cloudSumCache[key] = s
+                s
+            }
+            val facts = factsOf(text + " " + lastUser)
+            val out = JSONObject(body.toString()); val arr = org.json.JSONArray()
+            arr.put(org.json.JSONObject().put("role", "system").put("content",
+                "## 系统\n" + sys.toString().ifBlank { "你是助手。" } +
+                (if (facts.isEmpty()) "" else "\n## 事实表\n" + facts.entries.take(24).joinToString("\n") { (k, v) -> "- $k = $v" })))
+            arr.put(org.json.JSONObject().put("role", "user").put("content",
+                "## 历史要点（云端 map-reduce）\n" + summary + "\n## 当前任务\n" + lastUser))
+            out.put("messages", arr)
+            return out
+        }
+
+        /** 混合流水线：规则选句保底 → 预算内选本地/云端压缩。 */
+        fun hybrid(ctx: Context, body: JSONObject): JSONObject {
+            val target = contextTargetChars
+            return when (contextMode) {
+                "local" -> localCompress(ctx, body, target)
+                "cloud" -> cloudCompress(ctx, body, target)
+                "rule" -> ruleSummary(body, target)
+                else -> if (LlmEngine.status(ctx).running) localCompress(ctx, body, target) else ruleSummary(body, target)
+            }
+        }
     }
 
     /**
