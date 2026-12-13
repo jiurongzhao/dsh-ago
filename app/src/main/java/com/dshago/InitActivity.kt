@@ -46,6 +46,7 @@ class InitActivity : Activity() {
         runCatching { CrashReporter.install(this) }
         runCatching { LlmEngine.installWatchdog(this) }
         runCatching { LlmEngine.prewarmAsync(this) }
+        runCatching { EmbeddingEngine.startIdleStopper(this) }
         runCatching { UpdateControlServer.start(this) }
         // 反代端口可能由系统分配（8080 被占用时），健康检查要能找到它
         runCatching { RuntimeUpdater.bind(this) }

@@ -71,12 +71,13 @@ object LlmGateway {
     @Volatile private var cacheMisses: Long = 0
     @Volatile private var digestEnabled: Boolean = true
     private val cache = java.util.LinkedHashMap<String, CacheEntry>(16, 0.75f, true)
+    private val ctxRef = java.util.concurrent.atomic.AtomicReference<android.content.Context?>(null)
 
     private data class CacheEntry(val body: String, val at: Long, val routed: String, val sig: LongArray, val text: String)
 
     // ---- MinHash-LSH 近似去重（Broder 1997；Indyk-Motwani LSH 1998）----
-    private val LSH_BANDS = 8
-    private val LSH_ROWS = 8            // 8×8=64 个哈希
+    private val LSH_BANDS = 16
+    private val LSH_ROWS = 4            // 16×4=64 个哈希
     private val lsh = HashMap<Long, MutableList<String>>()   // band key -> cache key list
     private val rnd = java.util.Random(0x5EEDL)
     private val hashCoeff = LongArray(64) { rnd.nextLong() or 1L }
@@ -182,7 +183,7 @@ object LlmGateway {
             .digest(sb.toString().toByteArray()).joinToString("") { "%02x".format(it) }
     }
 
-    private fun cacheGet(key: String, text: String, threshold: Double = 0.85): CacheEntry? = synchronized(cache) {
+    private fun cacheGet(key: String, text: String, threshold: Double = 0.70): CacheEntry? = synchronized(cache) {
         cmIncrement(key)
         cache[key]?.let { e ->
             if (System.currentTimeMillis() - e.at > cacheTtlMs) { cache.remove(key); return null }
@@ -196,6 +197,12 @@ object LlmGateway {
             val e = cache[ck] ?: continue
             if (System.currentTimeMillis() - e.at > cacheTtlMs) { cache.remove(ck); continue }
             if (jaccardEstimate(sig, e.sig) >= threshold) return e
+            // 4) 真语义缓存：embedding 余弦相似度（可用时）
+            val ctx0 = ctxRef.get()
+            if (ctx0 != null) {
+                val sim = EmbeddingEngine.cosine(ctx0, text, e.text)
+                if (sim >= 0.92) return e
+            }
         }
         null
     }
@@ -299,6 +306,7 @@ object LlmGateway {
         .put("cacheHits", cacheHits)
         .put("cacheMisses", cacheMisses)
         .put("digestEnabled", digestEnabled)
+        .put("semanticCache", EmbeddingEngine.available())
         .also { o -> synchronized(cache) { o.put("cacheSize", cache.size); o.put("lshBands", lsh.size) } }
 
     /** P1：/v1/models —— 本地可用模型 + 云端是否配置。 */
@@ -373,6 +381,7 @@ object LlmGateway {
     }
 
     fun route(ctx: Context, body: JSONObject): JSONObject {
+        ctxRef.set(ctx)
         val t0 = System.currentTimeMillis()
         val force = body.optString("force", "")
         val maxTokens = body.optLong("max_tokens", 256)
