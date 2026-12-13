@@ -377,6 +377,9 @@ object LlmEngine {
             val proc = pb.start()
             process = proc
             port = freePort
+            // 立刻刷新活动时间：否则看门狗会把「加载中」的新进程当成空闲旧进程杀掉
+            startedAt = System.currentTimeMillis()
+            lastActivityAt = startedAt
             val healthy = waitHealthy(freePort)
             if (!healthy) {
                 runCatching { proc.destroy() }
