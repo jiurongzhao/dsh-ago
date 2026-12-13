@@ -725,6 +725,8 @@ object LlmGateway {
         .put("usedUsd", usedUsd)
         .put("ewmaPromptTokens", ewmaPromptTokens)
         .put("ewmaCostUsd", ewmaCostUsd)
+        .put("lastCloudCode", lastCloudCode)
+        .put("lastCloudError", lastCloudError)
         .put("cachedPromptTokens", cachedPromptTokens)
         .put("cacheDiscountUsd", cacheDiscountUsd)
         .put("tokensPerMin", tokensPerMin)
@@ -1493,6 +1495,9 @@ object LlmGateway {
         return post("http://127.0.0.1:$port/v1/chat/completions", body, null, 180_000)
     }
 
+    @Volatile private var lastCloudCode: Int = 0
+    @Volatile private var lastCloudError: String = ""
+
     private fun callCloud(ctx: Context, body: JSONObject): String? {
         val url = cloudUrl(ctx).trimEnd('/') + "/v1/chat/completions"
         val key = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CLOUD_KEY, "") ?: ""
@@ -1513,7 +1518,8 @@ object LlmGateway {
             val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader()?.use { it.readText() } ?: ""
             runCatching { conn.disconnect() }
-            if (code !in 200..299) null else text
+            lastCloudCode = code
+            if (code !in 200..299) { lastCloudError = text.take(240); null } else text
         }.getOrNull()
     }
 
