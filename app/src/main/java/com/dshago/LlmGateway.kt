@@ -6,6 +6,9 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
+/** 构建标记：用于确认装机 APK 与源码一致。 */
+const val BUILD_MARKER = "scp-v2-regex-20261213"
+
 private fun json(vararg pairs: Pair<String, Any?>): org.json.JSONObject {
     val o = org.json.JSONObject()
     for ((k, v) in pairs) if (v != null) o.put(k, v)
@@ -574,6 +577,7 @@ object LlmGateway {
         .put("supervisorEnabled", supervisorEnabled)
         .put("controlCalls", controlCalls)
         .put("localControl", ctxRef.get()?.let { LocalControl.status(it) } ?: JSONObject().put("status", "idle"))
+        .put("buildMarker", BUILD_MARKER)
         .put("scpFactsOnly", scpFactsOnly)
         .put("scpBuilds", scpBuilds)
         .put("scpStableChars", scpStableChars)
