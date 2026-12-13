@@ -453,18 +453,19 @@ object LlmGateway {
         "compress" -> listOf("prefix", "cache", "middle", "rule")
         "frugal" -> listOf("prefix", "cache", "middle", "tools", "rule")
         "hybrid" -> listOf("prefix", "cache", "middle", "tools", "facts", "plan", "rule", "local", "cloudsum")
+        "lean" -> listOf("prefix", "cache", "tools", "middle", "shrink_tools", "shrink_sys", "rule")
         "local" -> listOf("prefix", "middle", "rule", "local")
         else -> tiles.ifEmpty { listOf("prefix", "cache") }
     }
 
     fun configureMode(m: String?) {
-        if (m != null && m in setOf("cache", "memory", "compress", "frugal", "local", "hybrid", "custom")) mode = m
+        if (m != null && m in setOf("cache", "memory", "compress", "frugal", "lean", "local", "hybrid", "custom")) mode = m
     }
 
     /** 瓦片自由组合：prefix(始终保留) / tools / middle / facts / plan / rule|local|cloudsum / cache */
     fun configureTiles(list: List<String>?) {
         if (list == null) return
-        val allowed = setOf("tools", "middle", "facts", "plan", "rule", "local", "cloudsum", "cache", "prefix")
+        val allowed = setOf("tools", "middle", "facts", "plan", "rule", "local", "cloudsum", "cache", "prefix", "shrink_tools", "shrink_sys")
         tiles = list.map { it.lowercase() }.filter { it in allowed }
     }
 
@@ -1018,11 +1019,55 @@ object LlmGateway {
         return out
     }
 
+    /** 工具 schema 精简：description 截断 + 递归去掉参数级 description（保留结构/required）。 */
+    private fun shrinkTools(body: JSONObject): JSONObject {
+        val tools = body.optJSONArray("tools") ?: return body
+        val out = JSONObject(body.toString())
+        val arr = org.json.JSONArray()
+        for (i in 0 until tools.length()) {
+            val t = JSONObject(tools.getJSONObject(i).toString())
+            val fn = t.optJSONObject("function")
+            if (fn != null) {
+                val desc = fn.optString("description")
+                if (desc.length > 80) fn.put("description", desc.take(80).substringBeforeLast("。") + "…")
+                val params = fn.optJSONObject("parameters")
+                if (params != null) stripDescriptions(params)
+            }
+            arr.put(t)
+        }
+        out.put("tools", arr)
+        return out
+    }
+
+    private fun stripDescriptions(o: JSONObject) {
+        o.remove("description")
+        val props = o.optJSONObject("properties")
+        if (props != null) for (k in props.keys()) props.optJSONObject(k)?.let { stripDescriptions(it) }
+        o.optJSONArray("items")?.let { items -> for (i in 0 until items.length()) items.optJSONObject(i)?.let { stripDescriptions(it) } }
+    }
+
+    /** 系统提示压缩：空白归一、去空行、去重行（语义不变）。 */
+    private fun shrinkSystem(body: JSONObject): JSONObject {
+        val msgs = body.optJSONArray("messages") ?: return body
+        val out = JSONObject(body.toString())
+        val arr = org.json.JSONArray()
+        for (i in 0 until msgs.length()) {
+            val m = msgs.getJSONObject(i)
+            if (m.optString("role") != "system") { arr.put(m); continue }
+            val lines = m.optString("content").split("\n").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            arr.put(JSONObject(m.toString()).put("content", lines.joinToString("\n")))
+        }
+        out.put("messages", arr)
+        return out
+    }
+
     /** 瓦片组合流水线：工具裁剪 → 中间压缩 → 事实表 → 计划。 */
     private fun applyTiles(ctx: Context, body: JSONObject): JSONObject {
         val effective = if (mode == "custom" && tiles.isNotEmpty()) tiles else presetTiles(mode)
         lastTiles = effective.joinToString(",")
         var out = body
+        if (effective.contains("shrink_tools")) out = shrinkTools(out)
+        if (effective.contains("shrink_sys")) out = shrinkSystem(out)
         if (effective.contains("tools")) out = pruneToolResults(out)
         if (effective.contains("middle")) out = compressMiddle(out, 3, effective.contains("tools"))
         if (effective.contains("facts")) out = appendFacts(out)
