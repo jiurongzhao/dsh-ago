@@ -51,7 +51,56 @@ object LlmGateway {
     @Volatile private var digestEnabled: Boolean = true
     private val cache = java.util.LinkedHashMap<String, CacheEntry>(16, 0.75f, true)
 
-    private data class CacheEntry(val body: String, val at: Long, val routed: String)
+    private data class CacheEntry(val body: String, val at: Long, val routed: String, val sig: LongArray, val text: String)
+
+    // ---- MinHash-LSH 近似去重（Broder 1997；Indyk-Motwani LSH 1998）----
+    private val LSH_BANDS = 8
+    private val LSH_ROWS = 8            // 8×8=64 个哈希
+    private val lsh = HashMap<Long, MutableList<String>>()   // band key -> cache key list
+    private val rnd = java.util.Random(0x5EEDL)
+    private val hashCoeff = LongArray(64) { rnd.nextLong() or 1L }
+    private val hashOffset = LongArray(64) { rnd.nextLong() }
+
+    private fun shingles(text: String, k: Int = 3): List<Long> {
+        val norm = text.lowercase().replace(Regex("\\s+"), " ").trim()
+        if (norm.length < k) return listOf(norm.hashCode().toLong())
+        val set = LinkedHashSet<Long>()
+        for (i in 0..norm.length - k) set.add(norm.substring(i, i + k).hashCode().toLong())
+        return set.toList()
+    }
+
+    private fun minhash(sig: LongArray, text: String): LongArray {
+        val sh = shingles(text)
+        val out = LongArray(64)
+        for (h in 0 until 64) {
+            var m = Long.MAX_VALUE
+            for (v in sh) {
+                val x = v * hashCoeff[h] + hashOffset[h]
+                if (x < m) m = x
+            }
+            out[h] = m
+        }
+        return out
+    }
+
+    private fun bandKeys(sig: LongArray): List<Long> {
+        val keys = ArrayList<Long>(LSH_BANDS)
+        for (b in 0 until LSH_BANDS) {
+            var h = 1125899906842597L
+            for (r in 0 until LSH_ROWS) h = h * 31 + sig[b * LSH_ROWS + r]
+            keys.add(h)
+        }
+        return keys
+    }
+
+    private fun jaccardEstimate(a: LongArray, b: LongArray): Double {
+        var same = 0
+        for (i in a.indices) if (a[i] == b[i]) same++
+        return same.toDouble() / a.size
+    }
+
+    /** 文本相关度（用于摘要后内容的近似判断）：MinHash 估计的 Jaccard。 */
+    fun similarity(x: String, y: String): Double = jaccardEstimate(minhash(LongArray(64), x), minhash(LongArray(64), y))
 
     fun configureCache(enabled: Boolean?, ttlSec: Long?, max: Int?, digest: Boolean?) {
         if (enabled != null) cacheEnabled = enabled
@@ -69,6 +118,13 @@ object LlmGateway {
         }
     }
 
+    private fun promptText(body: JSONObject): String {
+        val msgs = body.optJSONArray("messages") ?: return ""
+        val sb = StringBuilder()
+        for (i in 0 until msgs.length()) sb.append(msgs.getJSONObject(i).optString("content")).append('\n')
+        return sb.toString()
+    }
+
     private fun cacheKey(body: JSONObject): String? {
         if (!body.optBoolean("cache", false)) return null
         val msgs = body.optJSONArray("messages") ?: return null
@@ -79,14 +135,27 @@ object LlmGateway {
             .digest(sb.toString().toByteArray()).joinToString("") { "%02x".format(it) }
     }
 
-    private fun cacheGet(key: String): CacheEntry? = synchronized(cache) {
-        val e = cache[key] ?: return null
-        if (System.currentTimeMillis() - e.at > cacheTtlMs) { cache.remove(key); return null }
-        e
+    private fun cacheGet(key: String, text: String, threshold: Double = 0.85): CacheEntry? = synchronized(cache) {
+        cache[key]?.let { e ->
+            if (System.currentTimeMillis() - e.at > cacheTtlMs) { cache.remove(key); return null }
+            return e
+        }
+        // LSH 近似命中：同 band 的候选里做 MinHash Jaccard 估计
+        val sig = minhash(LongArray(64), text)
+        val candidates = HashSet<String>()
+        for (bk in bandKeys(sig)) lsh[bk]?.let { candidates.addAll(it) }
+        for (ck in candidates) {
+            val e = cache[ck] ?: continue
+            if (System.currentTimeMillis() - e.at > cacheTtlMs) { cache.remove(ck); continue }
+            if (jaccardEstimate(sig, e.sig) >= threshold) return e
+        }
+        null
     }
 
-    private fun cachePut(key: String, body: String, routed: String) = synchronized(cache) {
-        cache[key] = CacheEntry(body, System.currentTimeMillis(), routed)
+    private fun cachePut(key: String, body: String, routed: String, text: String = "") = synchronized(cache) {
+        val sig = minhash(LongArray(64), text)
+        cache[key] = CacheEntry(body, System.currentTimeMillis(), routed, sig, text)
+        for (bk in bandKeys(sig)) lsh.getOrPut(bk) { ArrayList() }.add(key)
         trimCacheLocked()
     }
 
@@ -174,7 +243,7 @@ object LlmGateway {
         .put("cacheHits", cacheHits)
         .put("cacheMisses", cacheMisses)
         .put("digestEnabled", digestEnabled)
-        .also { o -> synchronized(cache) { o.put("cacheSize", cache.size) } }
+        .also { o -> synchronized(cache) { o.put("cacheSize", cache.size); o.put("lshBands", lsh.size) } }
 
     /**
      * 路由并代理一次 chat/completions。body 是调用方给的 OpenAI 格式 JSON。
@@ -187,8 +256,9 @@ object LlmGateway {
         val localReady = LlmEngine.status(ctx).running
 
         val ckey = cacheKey(body)
+        val ptext = promptText(body)
         if (ckey != null) {
-            val hit = cacheGet(ckey)
+            val hit = cacheGet(ckey, ptext)
             if (hit != null) {
                 cacheHits++
                 lastDecision = "cache:${hit.routed}"
@@ -235,7 +305,7 @@ object LlmGateway {
         if (result == null) return JSONObject().put("ok", false).put("error", "gateway: no backend available")
         val r = JSONObject(result)
         r.put("_routed", decision)
-        if (ckey != null && decision.startsWith("cloud")) cachePut(ckey, result, decision)
+        if (ckey != null && decision.startsWith("cloud")) cachePut(ckey, result, decision, ptext)
         return r
     }
 
