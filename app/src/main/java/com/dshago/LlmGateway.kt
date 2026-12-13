@@ -866,7 +866,7 @@ object LlmGateway {
             if (role == "user") lastUser = content
             narrative.append(content).append("\n")
             Regex("(/[A-Za-z0-9_./-]{2,})").findAll(content).forEach { facts[it.groupValues[1]] = "路径" }
-            Regex("\\b([A-Z]{1,4}-[A-Z0-9]{2,})\\b").findAll(content).forEach { facts[it.groupValues[1]] = "标识" }
+            Regex("\\b([A-Z0-9]{1,8}-[A-Z0-9]{2,})\\b").findAll(content).forEach { facts[it.groupValues[1]] = "标识" }
             Regex("(预算|上限|延迟|内存|超时)[^，。；\\n]{0,18}").findAll(content).forEach {
                 val t = it.value.trim().replace(Regex("^后续第\\d+条[:：]?"), "")
                 // 语义去重：新片段与已有事实互相包含则跳过（避免每轮重复约束把事实表撑大）
@@ -884,7 +884,7 @@ object LlmGateway {
         val historyText = narrative.toString()
         val lines = historyText.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val uniqueRatio = if (lines.isEmpty()) 1.0 else lines.toSet().size.toDouble() / lines.size
-        val summary = if (uniqueRatio < 0.35) {
+        val summary = if (scpFactsOnly) "" else if (uniqueRatio < 0.35) {
             // 重复历史：事实已在事实表，不再让本地模型重复总结（省 token）
             "(历史为重复内容，已归并到事实表)"
         } else if (historyText.length > 1200 && LlmEngine.status(ctx).running) {
