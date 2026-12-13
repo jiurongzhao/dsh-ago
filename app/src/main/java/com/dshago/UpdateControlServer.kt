@@ -826,6 +826,13 @@ object UpdateControlServer {
                 LlmGateway.configureSupervisor(if (o.has("supervisorEnabled")) o.optBoolean("supervisorEnabled") else null)
             }
             runCatching {
+                LlmGateway.configureContext(
+                    mode = if (o.has("contextMode")) o.optString("contextMode") else null,
+                    msgs = if (o.has("autoScpMsgs")) o.optInt("autoScpMsgs") else null,
+                    chars = if (o.has("autoScpChars")) o.optInt("autoScpChars") else null,
+                )
+            }
+            runCatching {
                 LlmGateway.configureScp(
                     enabled = if (o.has("scpEnabled")) o.optBoolean("scpEnabled") else null,
                     factsOnly = if (o.has("scpFactsOnly")) o.optBoolean("scpFactsOnly") else null,

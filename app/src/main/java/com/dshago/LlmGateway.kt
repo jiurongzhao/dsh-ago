@@ -271,6 +271,10 @@ object LlmGateway {
         }
     }
 
+    @Volatile private var contextMode: String = "auto"   // auto | direct | scp
+    @Volatile private var autoScpMsgs: Int = 8
+    @Volatile private var autoScpChars: Int = 2000
+    @Volatile private var lastContext: String = "-"
     @Volatile private var scpEnabled: Boolean = false
     @Volatile private var scpFactsOnly: Boolean = false
     @Volatile private var scpBuilds: Long = 0
@@ -356,6 +360,12 @@ object LlmGateway {
 
     /** 文本相关度（用于摘要后内容的近似判断）：MinHash 估计的 Jaccard。 */
     fun similarity(x: String, y: String): Double = jaccardEstimate(minhash(LongArray(64), x), minhash(LongArray(64), y))
+
+    fun configureContext(mode: String?, msgs: Int?, chars: Int?) {
+        if (mode != null && mode in setOf("auto", "direct", "scp")) contextMode = mode
+        if (msgs != null && msgs > 0) autoScpMsgs = msgs
+        if (chars != null && chars > 0) autoScpChars = chars
+    }
 
     fun configureScp(enabled: Boolean?, factsOnly: Boolean? = null) {
         if (enabled != null) scpEnabled = enabled
@@ -621,6 +631,10 @@ object LlmGateway {
         .put("planSize", SharedPlan.list().size)
         .put("plan", org.json.JSONArray(SharedPlan.list().toList()))
         .put("buildMarker", BUILD_MARKER)
+        .put("contextMode", contextMode)
+        .put("autoScpMsgs", autoScpMsgs)
+        .put("autoScpChars", autoScpChars)
+        .put("lastContext", lastContext)
         .put("scpFactsOnly", scpFactsOnly)
         .put("scpBuilds", scpBuilds)
         .put("scpStableChars", scpStableChars)
@@ -790,10 +804,17 @@ object LlmGateway {
         val result = try {
             when (decision) {
                 "cloud" -> {
-                    val prepared0 = when {
-                        scpEnabled -> buildScpPacket(ctx, body)
-                        localCompress -> localCompressBody(ctx, body)
-                        else -> compactForEscalation(body)
+                    val useScp = when {
+                        scpEnabled -> true                     // 显式开启
+                        contextMode == "scp" -> true           // 强制 SCP
+                        contextMode == "direct" -> false       // 强制直发
+                        else -> isLongConversation(body)       // auto：长对话才压缩
+                    }
+                    lastContext = if (useScp) "scp" else "direct"
+                    val prepared0 = if (useScp) {
+                        buildScpPacket(ctx, body)
+                    } else {
+                        body                                   // 直发：原样透传（含云端缓存）
                     }
                     val prepared = injectPlan(prepared0)
                     val r = if (supervisorEnabled) runSupervisor(ctx, prepared) else callCloud(ctx, prepared)
@@ -1009,6 +1030,15 @@ object LlmGateway {
         callLocalCompletion(ctx, prompt, maxTokens)
 
     /** 调本地模型做一次补全（压缩用）；失败返回 null。 */
+    /** 长对话判定：消息条数或总字符数超阈值 → 用 SCP 压缩包，否则直发。 */
+    private fun isLongConversation(body: JSONObject): Boolean {
+        val msgs = body.optJSONArray("messages") ?: return false
+        if (msgs.length() > autoScpMsgs) return true
+        var chars = 0
+        for (i in 0 until msgs.length()) chars += msgs.getJSONObject(i).optString("content").length
+        return chars > autoScpChars
+    }
+
     /** 把共享计划注入云端请求（作为最前面的 system 消息）。 */
     private fun injectPlan(body: JSONObject): JSONObject {
         val plan = SharedPlan.text()
