@@ -641,8 +641,11 @@ object LlmGateway {
             Regex("(/[A-Za-z0-9_./-]{2,})").findAll(content).forEach { facts[it.groupValues[1]] = "路径" }
             Regex("\\b([A-Z]{1,4}-[A-Z0-9]{2,})\\b").findAll(content).forEach { facts[it.groupValues[1]] = "标识" }
             Regex("(预算|上限|延迟|内存|超时)[^，。；\\n]{0,18}").findAll(content).forEach {
-                val t = it.value.trim()
-                if (t.length in 4..40) facts[t] = "约束"
+                val t = it.value.trim().replace(Regex("^后续第\\d+条[:：]?"), "")
+                // 语义去重：新片段与已有事实互相包含则跳过（避免每轮重复约束把事实表撑大）
+                if (t.length in 4..40 && facts.keys.none { k -> k.contains(t) || t.contains(k) }) {
+                    facts[t] = "约束"
+                }
             }
         }
         val tools = body.optJSONArray("tools")
@@ -661,7 +664,7 @@ object LlmGateway {
             if (toolNames.isNotEmpty()) append("\n## 可用工具\n").append(toolNames.toString().trimEnd(','))
             if (facts.isNotEmpty()) {
                 append("\n## 事实表\n")
-                for ((k, v) in facts.entries.sortedBy { it.key }.take(40)) append("- $k = $v\n")
+                for ((k, v) in facts.entries.sortedBy { it.key }.take(12)) append("- $k = $v\n")
             }
         }
         val delta = "## 历史要点\n" + summary + "\n## 当前任务\n" + lastUser
