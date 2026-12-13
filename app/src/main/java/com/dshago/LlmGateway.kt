@@ -347,6 +347,7 @@ object LlmGateway {
     @Volatile private var mode: String = "cache"   // cache|memory|compress|frugal|local|hybrid|custom
     @Volatile private var tiles: List<String> = emptyList()   // 自由组合的能力瓦片
     @Volatile private var lastTiles: String = ""
+    @Volatile private var lastToolsDropped: Boolean = false
     @Volatile private var lastEngine: String = "-"
     @Volatile private var autoScpMsgs: Int = 8
     @Volatile private var autoScpChars: Int = 2000
@@ -454,18 +455,19 @@ object LlmGateway {
         "frugal" -> listOf("prefix", "cache", "middle", "tools", "rule")
         "hybrid" -> listOf("prefix", "cache", "middle", "tools", "facts", "plan", "rule", "local", "cloudsum")
         "lean" -> listOf("prefix", "cache", "tools", "middle", "shrink_tools", "shrink_sys", "rule")
+        "chat" -> listOf("prefix", "cache", "shrink_sys", "tools_off", "middle", "rule")
         "local" -> listOf("prefix", "middle", "rule", "local")
         else -> tiles.ifEmpty { listOf("prefix", "cache") }
     }
 
     fun configureMode(m: String?) {
-        if (m != null && m in setOf("cache", "memory", "compress", "frugal", "lean", "local", "hybrid", "custom")) mode = m
+        if (m != null && m in setOf("cache", "memory", "compress", "frugal", "lean", "chat", "local", "hybrid", "custom")) mode = m
     }
 
     /** 瓦片自由组合：prefix(始终保留) / tools / middle / facts / plan / rule|local|cloudsum / cache */
     fun configureTiles(list: List<String>?) {
         if (list == null) return
-        val allowed = setOf("tools", "middle", "facts", "plan", "rule", "local", "cloudsum", "cache", "prefix", "shrink_tools", "shrink_sys")
+        val allowed = setOf("tools", "tools_off", "middle", "facts", "plan", "rule", "local", "cloudsum", "cache", "prefix", "shrink_tools", "shrink_sys")
         tiles = list.map { it.lowercase() }.filter { it in allowed }
     }
 
@@ -802,6 +804,7 @@ object LlmGateway {
         .put("lastMode", mode)
         .put("tiles", tiles)
         .put("lastTiles", lastTiles)
+        .put("lastToolsDropped", lastToolsDropped)
         .put("lastModeReason", lastModeReason)
         .put("longSessionMsgs", longSessionMsgs)
         .put("longSessionChars", longSessionChars)
@@ -1061,11 +1064,34 @@ object LlmGateway {
         return out
     }
 
+    /** 动作意图检测：出现动作词才保留工具，否则纯问答可剥离 schema。 */
+    private fun looksLikeAction(body: JSONObject): Boolean {
+        val msgs = body.optJSONArray("messages") ?: return true
+        var lastUser = ""
+        for (i in msgs.length() - 1 downTo 0) {
+            if (msgs.getJSONObject(i).optString("role") == "user") { lastUser = msgs.getJSONObject(i).optString("content"); break }
+        }
+        if (lastUser.length > 600) return true                      // 长输入保守保留
+        val kw = listOf("运行","执行","跑","读","写","改","查","删","建","装","编译","构建","测试","部署","启动","停止","安装","看","找","搜索","下载","上传","调用","命令","脚本","文件","目录","bash","shell","git","npm","python","curl","ls","cd","cat","grep","build","test","run","install")
+        return kw.any { lastUser.contains(it, ignoreCase = true) }
+    }
+
+    /** 纯问答轮剥离工具 schema（前缀缓存会失效，故仅问答时用；省 ~400 token）。 */
+    private fun stripToolsIfQuestion(body: JSONObject): JSONObject {
+        if (looksLikeAction(body)) return body
+        if (!body.has("tools")) return body
+        val out = JSONObject(body.toString()); out.remove("tools"); out.remove("tool_choice")
+        lastToolsDropped = true
+        return out
+    }
+
     /** 瓦片组合流水线：工具裁剪 → 中间压缩 → 事实表 → 计划。 */
     private fun applyTiles(ctx: Context, body: JSONObject): JSONObject {
         val effective = if (mode == "custom" && tiles.isNotEmpty()) tiles else presetTiles(mode)
         lastTiles = effective.joinToString(",")
         var out = body
+        lastToolsDropped = false
+        if (effective.contains("tools_off")) out = stripToolsIfQuestion(out)
         if (effective.contains("shrink_tools")) out = shrinkTools(out)
         if (effective.contains("shrink_sys")) out = shrinkSystem(out)
         if (effective.contains("tools")) out = pruneToolResults(out)
