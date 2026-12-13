@@ -75,16 +75,93 @@ object LlmGateway {
     @Volatile private var cacheHits: Long = 0
     @Volatile private var cacheMisses: Long = 0
     @Volatile private var digestEnabled: Boolean = true
+    @Volatile private var lcLoaded = false
     @Volatile private var supervisorEnabled: Boolean = false
     @Volatile private var controlCalls: Long = 0
 
     /** 云端可深度控制的本地模型状态：提示词、记忆、参数、工具链、模型名。 */
+    /** 本地工具链（云端可启用/执行；白名单固定，避免任意执行）。 */
+    object LocalTools {
+        val names = listOf("time_now", "calc", "echo", "memory_dump")
+        fun run(ctx: Context, name: String, args: JSONObject): JSONObject = when (name) {
+            "time_now" -> json("ok" to true, "output" to java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date()))
+            "echo" -> json("ok" to true, "output" to args.optString("text"))
+            "memory_dump" -> json("ok" to true, "output" to org.json.JSONArray(LocalControl.memory().toList()))
+            "calc" -> {
+                val e = args.optString("expr").replace(" ", "")
+                if (!Regex("^[0-9+\\-*/().]{1,64}$").matches(e)) json("ok" to false, "error" to "非法表达式")
+                else runCatching { json("ok" to true, "output" to calcEval(e)) }.getOrElse { json("ok" to false, "error" to (it.message ?: "eval error")) }
+            }
+            else -> json("ok" to false, "error" to "未知工具")
+        }
+
+        /** 递归下降计算器（仅 + - * / 括号与数字）。 */
+        private class Parser(private val s: String) {
+            var i = 0
+            fun expr(): Double {
+                var v = term()
+                while (i < s.length && (s[i] == '+' || s[i] == '-')) { val op = s[i]; i++; val r = term(); v = if (op == '+') v + r else v - r }
+                return v
+            }
+            fun term(): Double {
+                var v = factor()
+                while (i < s.length && (s[i] == '*' || s[i] == '/')) { val op = s[i]; i++; val r = factor(); v = if (op == '*') v * r else v / r }
+                return v
+            }
+            fun factor(): Double {
+                if (s[i] == '(') { i++; val v = expr(); i++; return v }
+                if (s[i] == '-') { i++; return -factor() }
+                val start = i
+                while (i < s.length && (s[i].isDigit() || s[i] == '.')) i++
+                return s.substring(start, i).toDouble()
+            }
+        }
+
+        fun calcEval(e: String): Double = Parser(e).expr()
+    }
+    private val LOCAL_TOOL_NAMES = LocalTools.names.toSet()
+
     object LocalControl {
         @Volatile var systemPrompt: String = "你是本地小助手，回答简洁。"
         @Volatile var temperature: Double = 0.0
         @Volatile var maxTokens: Int = 256
         @Volatile var modelName: String = "model.gguf"
         private val memoryList = java.util.concurrent.CopyOnWriteArrayList<String>()
+        private val toolsList = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+        /** 持久化到 SharedPreferences（重启 App 不丢云端设定的记忆/提示词/参数/工具链）。 */
+        fun save(ctx: Context) {
+            runCatching {
+                val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                prefs.edit()
+                    .putString("lc_system", systemPrompt)
+                    .putFloat("lc_temp", temperature.toFloat())
+                    .putInt("lc_maxTokens", maxTokens)
+                    .putString("lc_model", modelName)
+                    .putString("lc_memory", org.json.JSONArray(memoryList.toList()).toString())
+                    .putString("lc_tools", org.json.JSONArray(toolsList.toList()).toString())
+                    .apply()
+            }
+        }
+
+        fun load(ctx: Context) {
+            runCatching {
+                val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                prefs.getString("lc_system", null)?.let { systemPrompt = it }
+                temperature = (prefs.getFloat("lc_temp", temperature.toFloat())).toDouble()
+                maxTokens = prefs.getInt("lc_maxTokens", maxTokens)
+                prefs.getString("lc_model", null)?.let { modelName = it }
+                prefs.getString("lc_memory", null)?.let { arr ->
+                    memoryList.clear(); val a = org.json.JSONArray(arr); for (i in 0 until a.length()) memoryList.add(a.optString(i))
+                }
+                prefs.getString("lc_tools", null)?.let { arr ->
+                    toolsList.clear(); val a = org.json.JSONArray(arr); for (i in 0 until a.length()) toolsList.add(a.optString(i))
+                }
+            }
+        }
+
+        fun tools(): List<String> = toolsList.toList()
+        fun memory(): List<String> = memoryList.toList()
 
         fun memoryCount(): Int = memoryList.size
 
@@ -95,6 +172,8 @@ object LlmGateway {
             "temperature" to temperature,
             "maxTokens" to maxTokens,
             "memory" to org.json.JSONArray(memoryList.toList()),
+            "tools" to org.json.JSONArray(toolsList.toList()),
+            "toolCount" to toolsList.size,
         )
 
         /** 云端控制指令执行入口。 */
@@ -102,10 +181,11 @@ object LlmGateway {
             controlCalls += 1
             return when (action) {
                 "status" -> json("ok" to true, "state" to status(ctx))
-                "set_system" -> { systemPrompt = args.optString("text", systemPrompt); json("ok" to true, "systemPrompt" to systemPrompt) }
+                "set_system" -> { systemPrompt = args.optString("text", systemPrompt); save(ctx); json("ok" to true, "systemPrompt" to systemPrompt) }
                 "add_memory" -> {
                     val t = args.optString("text").trim()
                     if (t.isNotEmpty()) { memoryList.add(t); while (memoryList.size > 50) memoryList.removeAt(0) }
+                    save(ctx)
                     json("ok" to true, "memorySize" to memoryList.size)
                 }
                 "set_memory" -> {
@@ -113,22 +193,35 @@ object LlmGateway {
                     if (arr != null) for (i in 0 until arr.length()) memoryList.add(arr.optString(i))
                     json("ok" to true, "memorySize" to memoryList.size)
                 }
-                "set_temperature" -> { temperature = args.optDouble("value", temperature); json("ok" to true, "temperature" to temperature) }
-                "set_max_tokens" -> { maxTokens = args.optInt("value", maxTokens).coerceIn(8, 2048); json("ok" to true, "maxTokens" to maxTokens) }
+                "set_temperature" -> { temperature = args.optDouble("value", temperature); save(ctx); json("ok" to true, "temperature" to temperature) }
+                "set_max_tokens" -> { maxTokens = args.optInt("value", maxTokens).coerceIn(8, 2048); save(ctx); json("ok" to true, "maxTokens" to maxTokens) }
                 "set_model" -> {
                     val m = args.optString("name", modelName)
-                    if (m.endsWith(".gguf") && Regex("^[A-Za-z0-9_.-]+$").matches(m)) { modelName = m; json("ok" to true, "model" to m) }
+                    if (m.endsWith(".gguf") && Regex("^[A-Za-z0-9_.-]+$").matches(m)) { modelName = m; save(ctx); json("ok" to true, "model" to m) }
                     else json("ok" to false, "error" to "非法模型名")
                 }
                 "start_model" -> LlmEngine.start(ctx, modelName)
                 "stop_model" -> { LlmEngine.stop(ctx); json("ok" to true) }
                 "invoke" -> {
                     val prompt = args.optString("prompt")
-                    val sys = systemPrompt + (if (memoryList.isEmpty()) "" else "\n已知事实：\n" + memoryList.joinToString("\n"))
+                    val sys = systemPrompt +
+                        (if (toolsList.isEmpty()) "" else "\n可用工具：" + toolsList.joinToString(",")) +
+                        (if (memoryList.isEmpty()) "" else "\n已知事实：\n" + memoryList.joinToString("\n"))
                     val out = if (LlmEngine.status(ctx).running) callLocalCompletionPublic(ctx, sys + "\n用户：" + prompt, maxTokens) else null
                     json("ok" to (out != null), "output" to (out ?: ""), "error" to (if (out == null) "本地模型未运行" else ""))
                 }
-                "reset" -> { memoryList.clear(); systemPrompt = "你是本地小助手，回答简洁。"; temperature = 0.0; maxTokens = 256; json("ok" to true) }
+                "set_tools" -> {
+                    toolsList.clear(); val arr = args.optJSONArray("names")
+                    if (arr != null) for (i in 0 until arr.length()) { val n = arr.optString(i); if (n in LOCAL_TOOL_NAMES) toolsList.add(n) }
+                    save(ctx)
+                    json("ok" to true, "tools" to org.json.JSONArray(toolsList.toList()))
+                }
+                "tool_exec" -> {
+                    val name = args.optString("name")
+                    if (name !in toolsList) json("ok" to false, "error" to "工具未启用: $name（先 set_tools）")
+                    else LocalTools.run(ctx, name, args.optJSONObject("args") ?: JSONObject())
+                }
+                "reset" -> { memoryList.clear(); toolsList.clear(); systemPrompt = "你是本地小助手，回答简洁。"; temperature = 0.0; maxTokens = 256; save(ctx); json("ok" to true) }
                 else -> json("ok" to false, "error" to "unknown action: $action")
             }
         }
@@ -583,6 +676,7 @@ object LlmGateway {
     fun configureSjf(enabled: Boolean?) { if (enabled != null) sjfEnabled = enabled }
 
     private fun routeImpl(ctx: Context, body: JSONObject): JSONObject {
+        if (!lcLoaded) { LocalControl.load(ctx); lcLoaded = true }
         val t0 = System.currentTimeMillis()
         val force = body.optString("force", "")
         val maxTokens = body.optLong("max_tokens", 256)
@@ -701,12 +795,15 @@ object LlmGateway {
                 .put("type", "object")
                 .put("properties", JSONObject()
                     .put("action", JSONObject().put("type", "string")
-                        .put("enum", org.json.JSONArray(listOf("status","set_system","add_memory","set_memory","set_temperature","set_max_tokens","set_model","start_model","stop_model","invoke","reset"))))
+                        .put("enum", org.json.JSONArray(listOf("status","set_system","add_memory","set_memory","set_temperature","set_max_tokens","set_model","start_model","stop_model","invoke","set_tools","tool_exec","reset"))))
                     .put("text", JSONObject().put("type", "string"))
                     .put("prompt", JSONObject().put("type", "string"))
                     .put("name", JSONObject().put("type", "string"))
                     .put("value", JSONObject().put("type", "number"))
-                    .put("items", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string"))))
+                    .put("items", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")))
+                    .put("names", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")))
+                    .put("args", JSONObject().put("type", "object"))
+                    .put("expr", JSONObject().put("type", "string")))
                 .put("required", org.json.JSONArray(listOf("action")))))
 
     /**
@@ -777,7 +874,12 @@ object LlmGateway {
             toolNames.append(fn.optString("name")).append(',')
         }
         val historyText = narrative.toString()
-        val summary = if (historyText.length > 1200 && LlmEngine.status(ctx).running) {
+        val lines = historyText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val uniqueRatio = if (lines.isEmpty()) 1.0 else lines.toSet().size.toDouble() / lines.size
+        val summary = if (uniqueRatio < 0.35) {
+            // 重复历史：事实已在事实表，不再让本地模型重复总结（省 token）
+            "(历史为重复内容，已归并到事实表)"
+        } else if (historyText.length > 1200 && LlmEngine.status(ctx).running) {
             callLocalCompletion(ctx, "把下面历史压缩成不超过 120 字的要点，只保留事实、约束与结论：\n" + historyText.take(12000), 180)
                 ?: historyText.take(600)
         } else historyText.take(600)
