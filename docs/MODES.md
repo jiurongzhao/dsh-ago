@@ -146,3 +146,25 @@ lean 模式同一前缀重复请求：`prompt=1101, cache_hit=896`（81% 命中�
 | 长对话/agent（可等 30s） | hybrid（本地 7B 压缩，省 70–87% token） |
 | 长对话但要快 | frugal/lean（规则压缩，省 40–60%，<1s） |
 | 完全离线 | local（仅简单任务） |
+
+## 默认策略：auto（2026-12-14 03:1x 验证）
+
+`mode=auto`（默认）按**当前请求规模**自动选择，不再需要手动切：
+
+```
+长会话 ⇔ 消息 > 8 条 或 字符 > 2000
+  长 → hybrid 瓦片（prefix+cache+middle+tools+facts+plan+rule+local+cloudsum）
+  短 → lean 瓦片（prefix+cache+tools+middle+shrink_tools+shrink_sys+rule）
+```
+
+真机验证：
+
+| 请求 | auto 选择 | 结果 |
+|---|---|---|
+| 短（2 条） | lean 瓦片 | prompt 36，0.4s，答对 |
+| 长（9 条 ~2.6KB） | hybrid 瓦片 | prompt 268，0.7s，答对（规则压缩路径；若本地 7B 在跑则走本地压缩，token 更低但慢 30–47s） |
+
+注意点（已修）：
+- 显式 `POST /llm/config {"mode":"..."}` 优先于持久化的旧值（避免 auto 被旧的 hybrid 覆盖）；
+- `resetBudget:true` 同时清空会话 token 统计，避免历史累积干扰判定；
+- 短输入低于目标字数时不做压缩（避免反向增 token）。
