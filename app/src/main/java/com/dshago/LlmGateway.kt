@@ -7,7 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** 构建标记：用于确认装机 APK 与源码一致。 */
-const val BUILD_MARKER = "modes-v5-auto-20261214"
+const val BUILD_MARKER = "modes-v6-auto2-20261214"
 
 private fun json(vararg pairs: Pair<String, Any?>): org.json.JSONObject {
     val o = org.json.JSONObject()
@@ -723,7 +723,7 @@ object LlmGateway {
     }
 
     fun configureBudget(tokens: Long?, usd: Double?, inPerM: Double?, outPerM: Double?, reset: Boolean, wallMs: Long? = null) {
-        if (reset) { usedTokens = 0; usedUsd = 0.0; usedWallMs = 0; exhausted = false; savingMode = false; synchronized(sessionLock) { sessions.clear() } }
+        if (reset) { usedTokens = 0; usedUsd = 0.0; usedWallMs = 0; exhausted = false; savingMode = false; synchronized(sessionLock) { sessions.clear(); sessionTokens.clear() } }
         if (wallMs != null && wallMs >= 0) budgetWallMs = wallMs
         if (tokens != null && tokens >= 0) budgetTokens = tokens
         if (usd != null && usd >= 0) budgetUsd = usd
@@ -1719,10 +1719,10 @@ object LlmGateway {
         var chars = 0
         for (i in 0 until msgs.length()) chars += msgs.getJSONObject(i).optString("content").length
         val sessTok = sessionTokens[sessionKey(body)] ?: 0L
+        // 只用「当前请求规模」判定；会话累计 token 只作信息展示（避免历史累积把小请求误判为长会话）
         return when {
             msgs.length() > longSessionMsgs -> "long" to "msgs=${msgs.length()}>$longSessionMsgs"
             chars > longSessionChars -> "long" to "chars=$chars>$longSessionChars"
-            sessTok >= longSessionTokens -> "long" to "sessionTokens=$sessTok>=$longSessionTokens"
             else -> "short" to "msgs=${msgs.length()},chars=$chars,tok=$sessTok"
         }
     }
