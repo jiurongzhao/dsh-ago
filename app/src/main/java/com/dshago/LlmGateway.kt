@@ -228,6 +228,7 @@ object LlmGateway {
     }
 
     @Volatile private var scpEnabled: Boolean = false
+    @Volatile private var scpFactsOnly: Boolean = false
     @Volatile private var scpBuilds: Long = 0
     @Volatile private var scpStableChars: Long = 0
     @Volatile private var scpDeltaChars: Long = 0
@@ -312,7 +313,10 @@ object LlmGateway {
     /** 文本相关度（用于摘要后内容的近似判断）：MinHash 估计的 Jaccard。 */
     fun similarity(x: String, y: String): Double = jaccardEstimate(minhash(LongArray(64), x), minhash(LongArray(64), y))
 
-    fun configureScp(enabled: Boolean?) { if (enabled != null) scpEnabled = enabled }
+    fun configureScp(enabled: Boolean?, factsOnly: Boolean? = null) {
+        if (enabled != null) scpEnabled = enabled
+        if (factsOnly != null) scpFactsOnly = factsOnly
+    }
     fun configureSupervisor(enabled: Boolean?) { if (enabled != null) supervisorEnabled = enabled }
 
     fun configureCompress(enabled: Boolean?, threshold: Int?) {
@@ -570,6 +574,7 @@ object LlmGateway {
         .put("supervisorEnabled", supervisorEnabled)
         .put("controlCalls", controlCalls)
         .put("localControl", ctxRef.get()?.let { LocalControl.status(it) } ?: JSONObject().put("status", "idle"))
+        .put("scpFactsOnly", scpFactsOnly)
         .put("scpBuilds", scpBuilds)
         .put("scpStableChars", scpStableChars)
         .put("scpDeltaChars", scpDeltaChars)
@@ -900,7 +905,11 @@ object LlmGateway {
                 for ((k, v) in facts.entries.sortedBy { it.key }.take(12)) append("- $k = $v\n")
             }
         }
-        val delta = "## 历史要点\n" + summary + "\n## 当前任务\n" + lastUser
+        val delta = if (scpFactsOnly) {
+            "## 当前任务\n" + lastUser
+        } else {
+            "## 历史要点\n" + summary + "\n## 当前任务\n" + lastUser
+        }
         val out = JSONObject(body.toString())
         val arr = org.json.JSONArray()
         arr.put(JSONObject().put("role", "system").put("content", stable))
