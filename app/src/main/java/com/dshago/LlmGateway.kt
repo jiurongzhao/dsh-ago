@@ -344,6 +344,7 @@ object LlmGateway {
     @Volatile private var longSessionTokens: Long = 4000    // 会话累计 token 超此值也算长会话
     @Volatile private var lastMode: String = "-"
     @Volatile private var lastModeReason: String = "-"
+    @Volatile private var mode: String = "cache"   // cache|memory|compress|frugal|local|hybrid
     @Volatile private var lastEngine: String = "-"
     @Volatile private var autoScpMsgs: Int = 8
     @Volatile private var autoScpChars: Int = 2000
@@ -443,6 +444,10 @@ object LlmGateway {
     }
 
     fun configureEngine(targetChars: Int?) { if (targetChars != null && targetChars > 0) contextTargetChars = targetChars }
+
+    fun configureMode(m: String?) {
+        if (m != null && m in setOf("cache", "memory", "compress", "frugal", "local", "hybrid")) mode = m
+    }
 
     fun configureSessions(msgs: Int?, chars: Int?, tokens: Long?) {
         if (msgs != null && msgs > 0) longSessionMsgs = msgs
@@ -884,6 +889,43 @@ object LlmGateway {
 
     fun configureSjf(enabled: Boolean?) { if (enabled != null) sjfEnabled = enabled }
 
+    /**
+     * 前缀保留式压缩：system 消息原样保留，最近 K 条原样保留，只压缩中间历史。
+     * 保持稳定前缀 → 云端 prefix cache 仍能命中（省钱关键）。
+     */
+    private fun compressMiddle(body: JSONObject, keepRecent: Int = 3, frugal: Boolean = false): JSONObject {
+        val msgs = body.optJSONArray("messages") ?: return body
+        val out = JSONObject(body.toString())
+        val sysMsgs = org.json.JSONArray(); val others = ArrayList<JSONObject>()
+        for (i in 0 until msgs.length()) {
+            val m = msgs.getJSONObject(i)
+            if (m.optString("role") == "system") sysMsgs.put(m) else others.add(m)
+        }
+        if (others.size <= keepRecent + 1) return body
+        val recent = others.takeLast(keepRecent)
+        var middle = others.dropLast(keepRecent)
+        if (frugal) {
+            val toolIdx = middle.indices.filter { middle[it].optString("role") == "tool" }
+            val keepTools = toolIdx.takeLast(2).toSet()
+            middle = middle.filterIndexed { idx, m -> m.optString("role") != "tool" || idx in keepTools }
+                .map { m ->
+                    val c = m.optString("content")
+                    if (c.length > 1500) JSONObject(m.toString()).put("content", c.take(1500) + "…[截断]") else m
+                }
+        }
+        val text = middle.joinToString("\n") { it.optString("content") }
+        val inner = JSONObject().put("messages", org.json.JSONArray().put(JSONObject().put("role", "user").put("content", text)))
+        val summary = runCatching {
+            ContextEngine.ruleSummary(inner, 900).optJSONArray("messages")?.optJSONObject(1)?.optString("content")
+        }.getOrNull() ?: text.take(900)
+        val arr = org.json.JSONArray()
+        for (i in 0 until sysMsgs.length()) arr.put(sysMsgs.getJSONObject(i))
+        arr.put(JSONObject().put("role", "user").put("content", "[历史摘要]\n" + summary.removePrefix("## 历史要点（TextRank+MMR）\n").substringBefore("\n## 当前任务")))
+        for (m in recent) arr.put(m)
+        out.put("messages", arr)
+        return out
+    }
+
     /** 确保本地控制状态已从 SharedPreferences 载入（控制端点/启动时调用）。 */
     fun ensureControlLoaded(ctx: Context) { if (!lcLoaded) { LocalControl.load(ctx); SharedPlan.load(ctx); lcLoaded = true } }
 
@@ -953,30 +995,26 @@ object LlmGateway {
         val result = try {
             when (decision) {
                 "cloud" -> {
-                    val (mode, reason) = sessionMode(body)
-                    lastMode = mode; lastModeReason = reason
-                    val longMode = when {
-                        contextMode == "direct" -> false
-                        contextMode == "scp" || contextMode in setOf("rule", "local", "cloud", "hybrid") -> true
-                        scpEnabled -> true
-                        else -> mode == "long"
+                    val m = mode
+                    lastMode = m
+                    lastModeReason = "profile"
+                    val prepared0 = when {
+                        exhausted -> body                                 // 交给下层回退（本地/失败）
+                        m == "cache" -> body                              // 纯前缀缓存
+                        m == "memory" -> body                             // 计划由 injectPlan 追加
+                        m == "compress" -> compressMiddle(body, 3, false) // 中间历史压成摘要
+                        m == "frugal" -> compressMiddle(body, 3, true)    // 再裁剪工具结果
+                        m == "hybrid" -> ContextEngine.hybrid(ctx, body)  // 全局压缩（含事实表/计划）
+                        else -> body
                     }
-                    lastContext = if (longMode) "scp" else "direct"
-                    val engine = if (longMode) {
-                        when {
-                            // 预算耗尽：本地压缩 → 规则（都不花云 token）
-                            exhausted -> if (LlmEngine.status(ctx).running) "local" else "rule"
-                            // 省钱模式：云端摘要最省 token
-                            savingMode -> "cloud"
-                            contextMode in setOf("rule", "local", "cloud", "hybrid") -> contextMode
-                            else -> "cloud"
-                        }
-                    } else "direct"
-                    lastEngine = engine
-                    val prepared0 = if (engine == "direct") body else when (engine) {
-                        "scp" -> buildScpPacket(ctx, body)
-                        else -> ContextEngine.hybrid(ctx, body)
+                    lastEngine = when (m) {
+                        "cache", "memory" -> "direct"
+                        "compress" -> "compress-middle"
+                        "frugal" -> "frugal-tools"
+                        "hybrid" -> "hybrid"
+                        else -> "direct"
                     }
+                    lastContext = if (prepared0 === body) "direct" else "compressed"
                                 if (tokensPerMin > 0 && !bucketAllow(ewmaPromptTokens.toLong().coerceAtLeast(64))) {
                         savingMode = true
                     }

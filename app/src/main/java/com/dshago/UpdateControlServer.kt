@@ -829,6 +829,9 @@ object UpdateControlServer {
                 LlmGateway.configureEngine(if (o.has("contextTargetChars")) o.optInt("contextTargetChars") else null)
             }
             runCatching {
+                LlmGateway.configureMode(if (o.has("mode")) o.optString("mode") else null)
+            }
+            runCatching {
                 LlmGateway.configureSessions(
                     msgs = if (o.has("longSessionMsgs")) o.optInt("longSessionMsgs") else null,
                     chars = if (o.has("longSessionChars")) o.optInt("longSessionChars") else null,
