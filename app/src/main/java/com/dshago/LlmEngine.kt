@@ -54,6 +54,9 @@ object LlmEngine {
 
     data class Status(val ready: Boolean, val running: Boolean, val port: Int, val model: String)
 
+    /** 进程启动时间（/healthz 用）。 */
+    fun startedAtMs(): Long = android.os.SystemClock.elapsedRealtime()
+
     /** 当前端口（0 = 未运行），供网关读取。 */
     fun port(): Int = if (process?.isAlive == true) port else 0
 

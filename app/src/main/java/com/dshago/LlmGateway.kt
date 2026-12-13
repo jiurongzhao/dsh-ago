@@ -41,6 +41,27 @@ object LlmGateway {
     @Volatile private var priceOutPerM: Double = 1.10     // 输出 $/M tokens
     @Volatile private var savingMode: Boolean = false     // >90% 预算 → 强制本地
     @Volatile private var exhausted: Boolean = false      // 预算耗尽 → 只允许本地
+    @Volatile private var budgetWallMs: Long = 0          // 云端墙钟预算（0=不限）
+    @Volatile private var usedWallMs: Long = 0
+
+    /** 会话级预算（P2 增强）：session -> [tokens, usdMicros, wallMs] */
+    private val sessions = HashMap<String, LongArray>()
+    private val sessionLock = Any()
+
+    private fun sessionKey(body: JSONObject): String =
+        (body.optString("session").ifBlank { body.optString("user") }).ifBlank { "default" }
+
+    private fun sessionBudgetExceeded(key: String): Boolean = synchronized(sessionLock) {
+        val s = sessions[key] ?: return false
+        (budgetTokens > 0 && s[0] >= budgetTokens) || (budgetUsd > 0 && s[1] / 1e6 >= budgetUsd)
+    }
+
+    private fun accountSession(key: String, tokens: Long, usd: Double, wallMs: Long) = synchronized(sessionLock) {
+        val s = sessions.getOrPut(key) { LongArray(3) }
+        s[0] += tokens
+        s[1] += (usd * 1e6).toLong()
+        s[2] += wallMs
+    }
 
     // ---- P3：只读结果缓存（精确匹配）+ 升级状态摘要 ----
     @Volatile private var cacheEnabled: Boolean = true
@@ -110,11 +131,37 @@ object LlmGateway {
         synchronized(cache) { if (cache.size > cacheMax) trimCacheLocked() }
     }
 
+    // TinyLFU（Einziger et al. 2015）：4 行计数草图，估算访问频率
+    private val cmHashes = LongArray(4) { rnd.nextLong() or 1L }
+    private val cmCounters = IntArray(4 * 4096)
+
+    private fun cmIncrement(key: String) {
+        for (h in 0 until 4) {
+            val idx = h * 4096 + ((key.hashCode().toLong() * cmHashes[h]) and 0xFFF).toInt()
+            val c = cmCounters[idx]
+            if (c < 15) cmCounters[idx] = c + 1   // 4-bit 饱和计数
+        }
+    }
+
+    private fun cmEstimate(key: String): Int {
+        var m = Int.MAX_VALUE
+        for (h in 0 until 4) {
+            val idx = h * 4096 + ((key.hashCode().toLong() * cmHashes[h]) and 0xFFF).toInt()
+            if (cmCounters[idx] < m) m = cmCounters[idx]
+        }
+        return m
+    }
+
     private fun trimCacheLocked() {
         while (cache.size > cacheMax) {
-            val it = cache.keys.iterator()
-            if (!it.hasNext()) break
-            it.next(); it.remove()
+            // 淘汰：频率最低者（TinyLFU 近似），同频按 LRU 顺序（访问序 map 的第一个）
+            var victim: String? = null
+            var victimFreq = Int.MAX_VALUE
+            for (k in cache.keys) {
+                val f = cmEstimate(k)
+                if (f < victimFreq) { victimFreq = f; victim = k }
+            }
+            victim?.let { cache.remove(it) } ?: break
         }
     }
 
@@ -136,6 +183,7 @@ object LlmGateway {
     }
 
     private fun cacheGet(key: String, text: String, threshold: Double = 0.85): CacheEntry? = synchronized(cache) {
+        cmIncrement(key)
         cache[key]?.let { e ->
             if (System.currentTimeMillis() - e.at > cacheTtlMs) { cache.remove(key); return null }
             return e
@@ -154,6 +202,7 @@ object LlmGateway {
 
     private fun cachePut(key: String, body: String, routed: String, text: String = "") = synchronized(cache) {
         val sig = minhash(LongArray(64), text)
+        cmIncrement(key)
         cache[key] = CacheEntry(body, System.currentTimeMillis(), routed, sig, text)
         for (bk in bandKeys(sig)) lsh.getOrPut(bk) { ArrayList() }.add(key)
         trimCacheLocked()
@@ -195,8 +244,9 @@ object LlmGateway {
         return n
     }
 
-    fun configureBudget(tokens: Long?, usd: Double?, inPerM: Double?, outPerM: Double?, reset: Boolean) {
-        if (reset) { usedTokens = 0; usedUsd = 0.0; exhausted = false; savingMode = false }
+    fun configureBudget(tokens: Long?, usd: Double?, inPerM: Double?, outPerM: Double?, reset: Boolean, wallMs: Long? = null) {
+        if (reset) { usedTokens = 0; usedUsd = 0.0; usedWallMs = 0; exhausted = false; savingMode = false; synchronized(sessionLock) { sessions.clear() } }
+        if (wallMs != null && wallMs >= 0) budgetWallMs = wallMs
         if (tokens != null && tokens >= 0) budgetTokens = tokens
         if (usd != null && usd >= 0) budgetUsd = usd
         if (inPerM != null && inPerM >= 0) priceInPerM = inPerM
@@ -207,17 +257,20 @@ object LlmGateway {
     private fun refreshBudgetFlags() {
         val tokenPct = if (budgetTokens > 0) usedTokens.toDouble() / budgetTokens else 0.0
         val usdPct = if (budgetUsd > 0) usedUsd / budgetUsd else 0.0
-        val pct = maxOf(tokenPct, usdPct)
+        val wallPct = if (budgetWallMs > 0) usedWallMs.toDouble() / budgetWallMs else 0.0
+        val pct = maxOf(tokenPct, usdPct, wallPct)
         exhausted = pct >= 1.0
         savingMode = !exhausted && pct >= 0.9
     }
 
-    private fun accountCloud(usage: JSONObject?) {
-        if (usage == null) return
-        val pt = usage.optLong("prompt_tokens", 0)
-        val ct = usage.optLong("completion_tokens", 0)
+    private fun accountCloud(usage: JSONObject?, wallMs: Long, session: String) {
+        val pt = usage?.optLong("prompt_tokens", 0) ?: 0
+        val ct = usage?.optLong("completion_tokens", 0) ?: 0
+        val usd = pt / 1_000_000.0 * priceInPerM + ct / 1_000_000.0 * priceOutPerM
         usedTokens += pt + ct
-        usedUsd += pt / 1_000_000.0 * priceInPerM + ct / 1_000_000.0 * priceOutPerM
+        usedUsd += usd
+        usedWallMs += wallMs
+        accountSession(session, pt + ct, usd, wallMs)
         refreshBudgetFlags()
     }
 
@@ -237,6 +290,9 @@ object LlmGateway {
         .put("usedTokens", usedTokens)
         .put("budgetUsd", budgetUsd)
         .put("usedUsd", usedUsd)
+        .put("budgetWallMs", budgetWallMs)
+        .put("usedWallMs", usedWallMs)
+        .put("sessions", synchronized(sessionLock) { sessions.size })
         .put("savingMode", savingMode)
         .put("exhausted", exhausted)
         .put("cacheEnabled", cacheEnabled)
@@ -245,10 +301,77 @@ object LlmGateway {
         .put("digestEnabled", digestEnabled)
         .also { o -> synchronized(cache) { o.put("cacheSize", cache.size); o.put("lshBands", lsh.size) } }
 
+    /** P1：/v1/models —— 本地可用模型 + 云端是否配置。 */
+    fun models(ctx: Context): JSONObject {
+        val arr = org.json.JSONArray()
+        val dir = java.io.File(ctx.filesDir, "llm")
+        dir.listFiles()?.filter { it.name.endsWith(".gguf") }?.forEach {
+            arr.put(JSONObject().put("id", it.name).put("object", "model").put("owned_by", "local"))
+        }
+        if (hasCloud(ctx)) arr.put(JSONObject().put("id", "cloud").put("object", "model").put("owned_by", "cloud"))
+        return JSONObject().put("object", "list").put("data", arr)
+    }
+
     /**
      * 路由并代理一次 chat/completions。body 是调用方给的 OpenAI 格式 JSON。
      * 返回上游原始 JSON（透传）；异常返回 {ok:false,error:…}。
      */
+    private fun decide(ctx: Context, body: JSONObject): String {
+        val force = body.optString("force", "")
+        val maxTokens = body.optLong("max_tokens", 256)
+        val localReady = LlmEngine.status(ctx).running
+        return when {
+            force == "local" -> "local"
+            force == "cloud" && hasCloud(ctx) && !exhausted -> "cloud"
+            !hasCloud(ctx) -> "local"
+            exhausted -> "local"
+            sessionBudgetExceeded(sessionKey(body)) -> "local"
+            savingMode && localReady -> "local"
+            localReady && maxTokens <= 256 -> "local"
+            hasCloud(ctx) -> "cloud"
+            else -> "local"
+        }
+    }
+
+    /**
+     * P1 流式代理（SSE 透传）：body 带 stream=true 时走这里，逐块转发不缓冲。
+     * 返回 false 表示无法流式（调用方回退到普通 route）。
+     */
+    fun streamRoute(ctx: Context, body: JSONObject, out: java.io.OutputStream): Boolean {
+        val t0 = System.currentTimeMillis()
+        val decision = decide(ctx, body)
+        lastDecision = decision
+        val url = if (decision == "cloud") {
+            if (!hasCloud(ctx)) return false
+            cloudUrl(ctx).trimEnd('/') + "/v1/chat/completions"
+        } else {
+            val port = LlmEngine.port()
+            if (port <= 0) return false
+            "http://127.0.0.1:$port/v1/chat/completions"
+        }
+        return runCatching {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.connectTimeout = 10_000
+            conn.readTimeout = 300_000
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Accept", "text/event-stream")
+            if (decision == "cloud") {
+                val key = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CLOUD_KEY, "") ?: ""
+                if (key.isNotBlank()) conn.setRequestProperty("Authorization", "Bearer $key")
+            }
+            conn.outputStream.use { it.write(body.toString().toByteArray()) }
+            if (conn.responseCode !in 200..299) { conn.disconnect(); return false }
+            out.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n".toByteArray())
+            conn.inputStream.use { it.copyTo(out, 8192) }
+            out.flush()
+            lastMs = System.currentTimeMillis() - t0
+            if (decision == "local") localCount++ else cloudCount++
+            true
+        }.getOrDefault(false)
+    }
+
     fun route(ctx: Context, body: JSONObject): JSONObject {
         val t0 = System.currentTimeMillis()
         val force = body.optString("force", "")
@@ -274,7 +397,8 @@ object LlmGateway {
             force == "local" -> "local"
             force == "cloud" && hasCloud(ctx) && !exhausted -> "cloud"
             !hasCloud(ctx) -> "local"
-            exhausted -> "local"                       // 预算耗尽：只允许本地
+            exhausted -> "local"                       // 全局预算耗尽：只允许本地
+            sessionBudgetExceeded(sessionKey(body)) -> "local"   // 会话预算耗尽：只允许本地
             savingMode && localReady -> "local"        // 省钱模式：优先本地
             localReady && maxTokens <= 256 -> "local"
             hasCloud(ctx) -> "cloud"
@@ -300,7 +424,7 @@ object LlmGateway {
         lastMs = System.currentTimeMillis() - t0
         if (decision.startsWith("local")) localCount++ else if (decision.startsWith("cloud")) {
             cloudCount++
-            runCatching { accountCloud(JSONObject(result).optJSONObject("usage")) }
+            runCatching { accountCloud(JSONObject(result).optJSONObject("usage"), lastMs, sessionKey(body)) }
         }
         if (result == null) return JSONObject().put("ok", false).put("error", "gateway: no backend available")
         val r = JSONObject(result)

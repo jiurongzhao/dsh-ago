@@ -691,6 +691,45 @@ object UpdateControlServer {
             writeJson(out, 200, LlmEngine.bench(ctx, prompt, n.coerceIn(1, 512)))
             return
         }
+        // ---- 云原生端点：健康/就绪/Prometheus 指标 ----
+        if (path == "/healthz") {
+            writeJson(out, 200, JSONObject().put("ok", true).put("uptimeMs", System.currentTimeMillis() - LlmEngine.startedAtMs()))
+            return
+        }
+        if (path == "/readyz") {
+            val st = LlmEngine.status(ctx)
+            val ready = st.ready
+            writeJson(out, if (ready) 200 else 503, JSONObject().put("ok", ready).put("llmReady", ready).put("llmRunning", st.running))
+            return
+        }
+        if (path == "/metrics") {
+            val st = LlmEngine.status(ctx)
+            val gw = LlmGateway.stats()
+            val text = buildString {
+                appendLine("# TYPE dshago_llm_running gauge")
+                appendLine("dshago_llm_running ${if (st.running) 1 else 0}")
+                appendLine("# TYPE dshago_llm_port gauge")
+                appendLine("dshago_llm_port ${st.port}")
+                appendLine("# TYPE dshago_gateway_local_total counter")
+                appendLine("dshago_gateway_local_total ${gw.optLong("localCount")}")
+                appendLine("# TYPE dshago_gateway_cloud_total counter")
+                appendLine("dshago_gateway_cloud_total ${gw.optLong("cloudCount")}")
+                appendLine("# TYPE dshago_gateway_fallback_total counter")
+                appendLine("dshago_gateway_fallback_total ${gw.optLong("fallbackCount")}")
+                appendLine("# TYPE dshago_cache_hits_total counter")
+                appendLine("dshago_cache_hits_total ${gw.optLong("cacheHits")}")
+                appendLine("# TYPE dshago_budget_used_tokens gauge")
+                appendLine("dshago_budget_used_tokens ${gw.optLong("usedTokens")}")
+            }
+            val bytes = text.toByteArray()
+            out.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+            out.write(bytes); out.flush()
+            return
+        }
+        if (path == "/llm/gateway/v1/models") {
+            writeJson(out, 200, LlmGateway.models(ctx))
+            return
+        }
         if (path == "/llm/gateway/stats") {
             writeJson(out, 200, LlmGateway.stats())
             return
@@ -699,6 +738,12 @@ object UpdateControlServer {
             if (request.method != "POST") { writeJson(out, 405, errorJson("method not allowed")); return }
             val body = runCatching { org.json.JSONObject(String(request.body, Charsets.UTF_8)) }.getOrNull()
                 ?: return writeJson(out, 400, errorJson("bad json"))
+            if (body.optBoolean("stream", false)) {
+                if (!LlmGateway.streamRoute(ctx, body, out)) {
+                    writeJson(out, 502, errorJson("gateway: stream unavailable"))
+                }
+                return
+            }
             val res = LlmGateway.route(ctx, body)
             LlmGateway.logDecision(request.body.size)
             writeJson(out, 200, res)
@@ -747,6 +792,7 @@ object UpdateControlServer {
                     inPerM = if (o.has("priceInPerM")) o.optDouble("priceInPerM") else null,
                     outPerM = if (o.has("priceOutPerM")) o.optDouble("priceOutPerM") else null,
                     reset = o.optBoolean("resetBudget", false),
+                    wallMs = if (o.has("budgetWallMs")) o.optLong("budgetWallMs") else null,
                 )
             }
             if (o.has("cloudUrl") || o.has("cloudKey")) {
