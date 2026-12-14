@@ -1,0 +1,131 @@
+{
+  "mode": "live",
+  "base": "http://127.0.0.1:18091",
+  "generatedAt": "2026-12-14T18:21:28.479Z",
+  "summary": {
+    "total": 16,
+    "pass": 15,
+    "skip": 1,
+    "fail": 0
+  },
+  "results": [
+    {
+      "name": "OPTIONS 预检免鉴权",
+      "status": "PASS",
+      "notes": [
+        "status=200 body={\"ok\":true}"
+      ]
+    },
+    {
+      "name": "公共端点免鉴权(/healthz /readyz /metrics)",
+      "status": "PASS",
+      "notes": [
+        "healthz status=200",
+        "readyz status=200",
+        "metrics status=200 ctype-text=true"
+      ]
+    },
+    {
+      "name": "无 token 拒绝且不泄露内部细节",
+      "status": "PASS",
+      "notes": [
+        "status=401",
+        "body={\"ok\":false,\"error\":\"unauthorized\"}"
+      ]
+    },
+    {
+      "name": "有 token 放行 /llm/status",
+      "status": "PASS",
+      "notes": [
+        "status=200 ok=true"
+      ]
+    },
+    {
+      "name": "GET /llm/status 形状",
+      "status": "PASS",
+      "notes": [
+        "缺失=无"
+      ]
+    },
+    {
+      "name": "GET /llm/gateway/health 形状",
+      "status": "PASS",
+      "notes": [
+        "缺失=无"
+      ]
+    },
+    {
+      "name": "GET /llm/gateway/stats 必需字段",
+      "status": "PASS",
+      "notes": [
+        "缺失=无 共7项"
+      ]
+    },
+    {
+      "name": "/llm/config 语义参数回环(0.92/0.04)",
+      "status": "PASS",
+      "notes": [
+        "config status=200",
+        "echo minSim=0.92 margin=0.04",
+        "已恢复原始语义参数"
+      ]
+    },
+    {
+      "name": "/llm/config compressAlgo(无字段→SKIP)",
+      "status": "SKIP",
+      "notes": [
+        "真机不支持 compressAlgo（用 localCompress/compressThresholdChars），跳过"
+      ]
+    },
+    {
+      "name": "/llm/config lookupExpr 非法→ok:false",
+      "status": "PASS",
+      "notes": [
+        "status=200 ok=false error=非法 lookupExpr（形如 -4,2）"
+      ]
+    },
+    {
+      "name": "/llm/config 非 POST→405",
+      "status": "PASS",
+      "notes": [
+        "status=405"
+      ]
+    },
+    {
+      "name": "cache/probe 中文文本(URL 编码)",
+      "status": "PASS",
+      "notes": [
+        "status=200 缺失=无"
+      ]
+    },
+    {
+      "name": "cache/probe 无 text 不崩溃",
+      "status": "PASS",
+      "notes": [
+        "status=200 wouldHit=false"
+      ]
+    },
+    {
+      "name": "GET /llm/gateway/v1/models 形状",
+      "status": "PASS",
+      "notes": [
+        "status=200 object=list"
+      ]
+    },
+    {
+      "name": "GET /llm/state/list 形状",
+      "status": "PASS",
+      "notes": [
+        "status=200 ok=true"
+      ]
+    },
+    {
+      "name": "drain/resume 回环(恢复原值)",
+      "status": "PASS",
+      "notes": [
+        "drain status=200 draining=true",
+        "resume status=200 draining=false"
+      ]
+    }
+  ]
+}
