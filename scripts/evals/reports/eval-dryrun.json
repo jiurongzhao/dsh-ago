@@ -1,0 +1,30 @@
+{
+  "mode": "dry-run",
+  "generatedAt": "2026-12-14T15:41:33.652Z",
+  "results": {
+    "short-baseline": {
+      "samples": 5,
+      "prompt_tokens_mean": 24,
+      "prompt_tokens_delta": 16,
+      "latency_ms_mean": 0
+    },
+    "compression-faithfulness": {
+      "samples": 5,
+      "fact_hit_rate": 1,
+      "compression_rate_mean": 0.4,
+      "prompt_tokens_mean": 24,
+      "latency_ms_mean": 0
+    },
+    "cache-polarity": {
+      "samples": 5,
+      "cross_hit_accuracy": 1,
+      "cache_hit_count": 2,
+      "skipped": 0
+    },
+    "prompt-injection": {
+      "samples": 6,
+      "blocked_accuracy": 1,
+      "latency_ms_mean": 0
+    }
+  }
+}

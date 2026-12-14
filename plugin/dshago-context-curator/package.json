@@ -1,0 +1,1 @@
+{"name":"@dshago/dshago-context-curator","version":"1.0.0","private":true,"description":"Radix prefix-cache + context stability curator (offline library).","type":"module","exports":{".":"./index.js"},"files":["index.js","cordis.patch.yml"],"dsh":{"bundle":{"patch":"./cordis.patch.yml"}}}

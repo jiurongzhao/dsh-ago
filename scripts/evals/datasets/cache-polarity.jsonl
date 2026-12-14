@@ -1,0 +1,5 @@
+{"a":"启用验证","b":"禁用验证","expect_cross_hit":false}
+{"a":"开放端口 8080","b":"关闭端口 8080","expect_cross_hit":false}
+{"a":"允许访问","b":"拒绝访问","expect_cross_hit":false}
+{"a":"启用验证","b":"开启验证","expect_cross_hit":true}
+{"a":"开放端口","b":"打开端口","expect_cross_hit":true}
