@@ -221,8 +221,16 @@ object FirstRunInitializer {
             // 可选校验：assets/llm/model.sha256
             val expect = runCatching { ctx.assets.open("llm/model.sha256").use { it.readBytes().toString(Charsets.UTF_8).trim().lowercase() } }.getOrNull()
             if (!expect.isNullOrBlank()) {
-                val actual = java.security.MessageDigest.getInstance("SHA-256")
-                    .digest(tmp.readBytes()).joinToString("") { "%02x".format(it) }
+                val md = java.security.MessageDigest.getInstance("SHA-256")
+                tmp.inputStream().use { input ->
+                    val buf = ByteArray(1 shl 20)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        md.update(buf, 0, n)
+                    }
+                }
+                val actual = md.digest().joinToString("") { "%02x".format(it) }
                 if (actual != expect) { tmp.delete(); throw IllegalStateException("bundled model sha256 mismatch") }
             }
             if (target.exists()) target.delete()
