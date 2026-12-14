@@ -46,8 +46,15 @@ object FirstRunInitializer {
     /** 等待服务就绪的上限。 */
     const val MAX_READY_MS = 60_000L
 
-    /** 事务升级后的健康检查上限（起不来则回滚）。 */
-    private const val HEALTH_TIMEOUT_MS = 20_000L
+    /**
+     * 事务升级后的健康检查上限（起不来则回滚）。
+     * 真机冷启动（8GB 设备：解压 689MB + node + DSH + 插件）实测需要 30–60s，
+     * 20s 会必然误判失败并触发误回滚，故放宽到 90s（轮询仍每 [POLL_MS] 探测一次）。
+     */
+    private const val HEALTH_TIMEOUT_MS = 90_000L
+
+    /** 回滚前停服务后等待确认进程退出的时间。 */
+    private const val ROLLBACK_STOP_WAIT_MS = 2_000L
 
     /** 轮询间隔。 */
     private const val POLL_MS = 1_000L
@@ -474,22 +481,45 @@ object FirstRunInitializer {
         if (swapped && started) {
             val healthy = waitReady(ctx, HEALTH_TIMEOUT_MS)
             if (!healthy) {
-                log("新 runtime 健康检查失败，开始回滚")
+                log("新 runtime 健康检查失败（${HEALTH_TIMEOUT_MS}ms 内未就绪或进程提前退出），开始回滚")
                 onProgress("运行环境启动失败，正在回滚…", 76)
                 val cur = runtimeDir(ctx)
                 val prev = runtimePrev(ctx)
                 val bad = runtimeBad(ctx)
-                bad.deleteRecursively()
                 // 首次安装没有旧 runtime 可回滚：先把新目录挪走只会把 App 弄成「无 runtime」，
                 // 下次启动还得重解压。这种情况保留现状（失败可能只是 8080 被别的 App 占用）。
                 if (!prev.exists()) {
                     log("无旧 runtime 可回滚（首次安装），保留当前目录")
-                } else if (cur.exists() && cur.renameTo(bad) && prev.renameTo(cur)) {
-                    swapped = false
-                    startService(ctx)
-                    log("已回滚到旧 runtime，重启服务")
                 } else {
-                    log("回滚失败（目录不可用），保留现场 runtime.bad/runtime.prev")
+                    // 回滚前必须先停掉正在运行的服务并确认进程退出，再 rename 目录；
+                    // 否则会把运行中 node 的 vendor-current 挪走，触发 Cannot find module 崩溃。
+                    if (!cur.exists()) {
+                        log("回滚失败：当前 runtime 目录不存在")
+                    } else if (!stopService(ctx)) {
+                        log("回滚中止：停止旧服务失败，node 进程仍存活，保留当前目录避免破坏运行中进程")
+                    } else {
+                        bad.deleteRecursively()
+                        val movedCur = cur.renameTo(bad)
+                        if (movedCur && prev.renameTo(cur)) {
+                            swapped = false
+                            log("停止旧服务后回滚：新 runtime 移至 runtime.bad，旧 runtime 已换回 runtime")
+                            val restarted = startService(ctx)
+                            log("已回滚到旧 runtime，重启服务（started=$restarted）")
+                            val oldHealthy = waitReady(ctx, HEALTH_TIMEOUT_MS)
+                            if (oldHealthy) {
+                                log("回滚后旧 runtime 健康检查通过（${HEALTH_TIMEOUT_MS}ms 内端口就绪）")
+                                onProgress("已回滚到旧运行环境", 80)
+                            } else {
+                                log("回滚后旧 runtime 健康检查仍未通过（${HEALTH_TIMEOUT_MS}ms）")
+                                onProgress("回滚后旧运行环境未就绪", 80)
+                            }
+                        } else {
+                            if (!cur.exists() && prev.exists()) {
+                                prev.renameTo(cur)
+                            }
+                            log("回滚失败（目录不可用），保留现场 runtime.bad/runtime.prev")
+                        }
+                    }
                 }
             } else {
                 // 健康：保留 prev 一份用于下次升级回滚；清理更老的 bad
@@ -548,6 +578,28 @@ object FirstRunInitializer {
         return ok
     }
 
+    /**
+     * 回滚前停掉正在运行的服务：复用 [RootNodeLauncher.stopService] 的 pid 文件 + /proc 精确杀进程逻辑，
+     * 再等待 [ROLLBACK_STOP_WAIT_MS] 并确认 node 进程退出，确保后续 rename 不会挪走运行中进程的目录。
+     * @return true 表示已确认无本 App 的 node 进程在运行，可以安全 rename
+     */
+    private fun stopService(ctx: Context): Boolean {
+        val ok = RootNodeLauncher.stopService(ctx)
+        log("停止旧服务：stopService=$ok，等待 ${ROLLBACK_STOP_WAIT_MS}ms 确认进程退出")
+        Thread.sleep(ROLLBACK_STOP_WAIT_MS)
+        if (RootNodeLauncher.isNodeRunning(ctx)) {
+            log("停止旧服务后仍有 node 进程存活，重试一次")
+            RootNodeLauncher.stopService(ctx)
+            Thread.sleep(ROLLBACK_STOP_WAIT_MS)
+        }
+        if (RootNodeLauncher.isNodeRunning(ctx)) {
+            log("停止旧服务失败：node 进程仍在运行")
+            return false
+        }
+        log("旧服务已停止，node 进程已退出")
+        return true
+    }
+
     /** 写初始化标记（内容 = versionName）。 */
     private fun writeMarker(ctx: Context) {
         runCatching {
@@ -568,7 +620,7 @@ object FirstRunInitializer {
         while (System.currentTimeMillis() < deadline) {
             val code = probe(ctx)
             if (code in 200..399) return true
-            // node 已经退出（端口冲突、缺库、崩溃）时没必要再等满 20s
+            // node 已经退出（端口冲突、缺库、崩溃）时没必要再等满 timeoutMs
             if (RootNodeLauncher.childDead()) {
                 log("node 子进程已退出，健康检查提前失败")
                 return false

@@ -360,6 +360,14 @@ object RootNodeLauncher {
     /** 是否有本 App 的 node 在跑（pid 文件 + /proc 校验；不碰会误匹配 su/sh 包装进程的 pgrep）。 */
     fun isNodeRunning(ctx: Context): Boolean = nodePids(ctx).isNotEmpty()
 
+    /**
+     * 停掉本 App 启动的 node 服务（pid 文件 + /proc 扫描 + dsh 子进程 + 等待端口释放）。
+     *
+     * 供 [FirstRunInitializer] 回滚前调用：必须先停服务并确认进程退出，再 rename runtime 目录；
+     * 否则正在运行的 node 会因模块目录被挪走而崩溃（Cannot find module .../yaml/dist/index.js）。
+     */
+    fun stopService(ctx: Context): Boolean = stopNode(ctx)
+
     /** 停掉所有本 App 的 node（pid 文件 + /proc 扫描），最多等 [STOP_TIMEOUT_MS]，返回是否已无残留。 */
     private fun stopNode(ctx: Context): Boolean {
         var pids = nodePids(ctx)
