@@ -93,6 +93,12 @@ object LlmGateway {
     @Volatile private var cacheMax: Int = 32
     @Volatile private var cacheHits: Long = 0
     @Volatile private var cacheMisses: Long = 0
+    // ---- 已验证语义缓存：余弦 top1/top2 + 极性签名 ----
+    @Volatile private var semanticVerify: Boolean = true
+    @Volatile private var semanticMinSim: Double = 0.92
+    @Volatile private var semanticMargin: Double = 0.04
+    private val cacheSemanticHits = java.util.concurrent.atomic.AtomicLong(0)
+    private val cacheSemanticRejected = java.util.concurrent.atomic.AtomicLong(0)
     @Volatile private var digestEnabled: Boolean = true
     @Volatile private var lcLoaded = false
     @Volatile private var supervisorEnabled: Boolean = false
@@ -662,6 +668,34 @@ object LlmGateway {
         .replace(Regex("[。！？!?，,；;：:]+$"), "")
         .trim()
 
+    private fun polaritySig(s: String): String {
+        val pos = arrayOf("启用", "开启", "打开", "允许", "增加", "加", "是", "对")
+        val neg = arrayOf("禁用", "关闭", "关掉", "禁止", "停用", "删除", "删", "减", "否", "不", "别", "勿", "未", "没")
+        var p = 0
+        var n = 0
+        for (w in pos) p += occurrences(s, w)
+        for (w in neg) n += occurrences(s, w)
+        val nums = Regex("\\d+").findAll(s).map { it.value }.sorted().toList()
+        val toks = mutableSetOf<String>()
+        Regex("`[^`]+`").findAll(s).forEach { m -> toks.add(m.value.removeSurrounding("`")) }
+        Regex("\"[^\"]+\"").findAll(s).forEach { m -> toks.add(m.value.removeSurrounding("\"")) }
+        Regex("'[^']+'").findAll(s).forEach { m -> toks.add(m.value.removeSurrounding("'")) }
+        Regex("[A-Za-z0-9_./:-]{3,}").findAll(s).forEach { m -> toks.add(m.value) }
+        return "p=$p;n=$n;num=${nums.joinToString(",")};tok=${toks.sorted().joinToString("|")}"
+    }
+
+    private fun occurrences(s: String, w: String): Int {
+        var c = 0
+        var i = 0
+        while (true) {
+            val j = s.indexOf(w, i)
+            if (j < 0) break
+            c++
+            i = j + w.length
+        }
+        return c
+    }
+
     private fun cacheKey(body: JSONObject): String? {
         if (!body.optBoolean("cache", false)) return null
         val msgs = body.optJSONArray("messages") ?: return null
@@ -681,19 +715,42 @@ object LlmGateway {
             if (System.currentTimeMillis() - e.at > cacheTtlMs) { cache.remove(key); return null }
             return e
         }
-        // LSH 近似命中：同 band 的候选里做 MinHash Jaccard 估计
+        // LSH 近似命中：同 band 的候选里做 MinHash Jaccard 估计（命中前做极性校验）
         val sig = minhash(LongArray(64), text)
         val candidates = HashSet<String>()
         for (bk in bandKeys(sig)) lsh[bk]?.let { candidates.addAll(it) }
         for (ck in candidates) {
             val e = cache[ck] ?: continue
             if (System.currentTimeMillis() - e.at > cacheTtlMs) { cache.remove(ck); continue }
-            if (jaccardEstimate(sig, e.sig) >= threshold) return e
-            // 4) 真语义缓存：embedding 余弦相似度（可用时）
-            val ctx0 = ctxRef.get()
-            if (ctx0 != null) {
-                val sim = EmbeddingEngine.cosine(ctx0, text, e.text)
-                if (sim >= 0.92) return e
+            if (jaccardEstimate(sig, e.sig) >= threshold) {
+                if (!semanticVerify || polaritySig(text) == polaritySig(e.text)) return e
+                cacheSemanticRejected.incrementAndGet()
+                continue
+            }
+        }
+        // 已验证语义缓存：对 LSH 候选 + 带 text 条目算余弦相似度，取 top1/top2 用 margin 判据
+        val ctx0 = ctxRef.get()
+        if (ctx0 != null) {
+            val seen = HashSet<String>(candidates)
+            for ((ck, e) in cache) if (e.text.isNotBlank()) seen.add(ck)
+            val scored = ArrayList<Pair<String, Double>>(seen.size)
+            for (ck in seen) {
+                val e = cache[ck] ?: continue
+                if (System.currentTimeMillis() - e.at > cacheTtlMs) { cache.remove(ck); continue }
+                if (e.text.isBlank()) continue
+                scored.add(ck to EmbeddingEngine.cosine(ctx0, text, e.text))
+            }
+            if (scored.isNotEmpty()) {
+                scored.sortByDescending { it.second }
+                val (bk, top1) = scored[0]
+                val top2 = if (scored.size > 1) scored[1].second else 0.0
+                val be = cache[bk]
+                if (be != null && top1 >= semanticMinSim && top1 - top2 >= semanticMargin &&
+                    (!semanticVerify || polaritySig(text) == polaritySig(be.text))) {
+                    cacheSemanticHits.incrementAndGet()
+                    return be
+                }
+                cacheSemanticRejected.incrementAndGet()
             }
         }
         null
@@ -794,6 +851,12 @@ object LlmGateway {
 
     fun configureRateLimit(perMin: Long?) { if (perMin != null) tokensPerMin = perMin }
 
+    fun configureCacheVerify(verify: Boolean?, minSim: Double?, margin: Double?) {
+        if (verify != null) semanticVerify = verify
+        if (minSim != null) semanticMinSim = minSim.coerceIn(0.5, 1.0)
+        if (margin != null) semanticMargin = margin.coerceIn(0.0, 0.5)
+    }
+
     fun cloudUrl(ctx: Context): String =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CLOUD_URL, "") ?: ""
 
@@ -826,6 +889,11 @@ object LlmGateway {
         .put("cacheEnabled", cacheEnabled)
         .put("cacheHits", cacheHits)
         .put("cacheMisses", cacheMisses)
+        .put("semanticVerify", semanticVerify)
+        .put("semanticMinSim", semanticMinSim)
+        .put("semanticMargin", semanticMargin)
+        .put("cacheSemanticHits", cacheSemanticHits.get())
+        .put("cacheSemanticRejected", cacheSemanticRejected.get())
         .put("digestEnabled", digestEnabled)
         .put("semanticCache", EmbeddingEngine.available())
         .put("scpEnabled", scpEnabled)
@@ -1019,6 +1087,35 @@ object LlmGateway {
     /** 清空网关缓存（测试/调优用）。 */
     fun clearCache() = synchronized(cache) { cache.clear(); cmCounters.fill(0) }
 
+    fun cacheProbe(text: String): JSONObject = synchronized(cache) {
+        val ctx0 = ctxRef.get()
+        val pol = polaritySig(text)
+        val out = JSONObject().put("ok", true)
+            .put("top1", 0.0).put("top2", 0.0).put("margin", 0.0)
+            .put("polarity", pol).put("wouldHit", false).put("candidateKey", "")
+        if (ctx0 != null) {
+            val keys = cache.keys.toList()
+            val scored = ArrayList<Pair<String, Double>>()
+            for (ck in keys) {
+                val e = cache[ck] ?: continue
+                if (System.currentTimeMillis() - e.at > cacheTtlMs) { cache.remove(ck); continue }
+                if (e.text.isBlank()) continue
+                scored.add(ck to EmbeddingEngine.cosine(ctx0, text, e.text))
+            }
+            if (scored.isNotEmpty()) {
+                scored.sortByDescending { it.second }
+                val (ck, top1) = scored[0]
+                val top2 = if (scored.size > 1) scored[1].second else 0.0
+                val e = cache[ck]
+                val wouldHit = e != null && top1 >= semanticMinSim && top1 - top2 >= semanticMargin &&
+                    (!semanticVerify || pol == polaritySig(e.text))
+                out.put("top1", top1).put("top2", top2).put("margin", top1 - top2)
+                    .put("wouldHit", wouldHit).put("candidateKey", ck)
+            }
+        }
+        out
+    }
+
     /** 确保本地控制状态已从 SharedPreferences 载入（控制端点/启动时调用）。 */
     fun ensureControlLoaded(ctx: Context) {
         if (!lcLoaded) {
@@ -1048,6 +1145,8 @@ object LlmGateway {
                 .putBoolean("cfg.digest", digestEnabled)
                 .putBoolean("cfg.cache", cacheEnabled)
                 .putLong("cfg.cacheTtl", cacheTtlMs).putLong("cfg.cacheMax", cacheMax.toLong())
+                .putBoolean("cfg.semanticVerify", semanticVerify)
+                .putFloat("cfg.semanticMinSim", semanticMinSim.toFloat()).putFloat("cfg.semanticMargin", semanticMargin.toFloat())
                 .apply()
         }
     }
@@ -1087,6 +1186,9 @@ object LlmGateway {
             cacheEnabled = p.getBoolean("cfg.cache", cacheEnabled)
             cacheTtlMs = p.getLong("cfg.cacheTtl", cacheTtlMs)
             cacheMax = p.getLong("cfg.cacheMax", cacheMax.toLong()).toInt()
+            semanticVerify = p.getBoolean("cfg.semanticVerify", semanticVerify)
+            semanticMinSim = p.getFloat("cfg.semanticMinSim", semanticMinSim.toFloat()).toDouble().coerceIn(0.5, 1.0)
+            semanticMargin = p.getFloat("cfg.semanticMargin", semanticMargin.toFloat()).toDouble().coerceIn(0.0, 0.5)
         }.onFailure { lastLoadError = it.message ?: "load-failed" }
     }
 
