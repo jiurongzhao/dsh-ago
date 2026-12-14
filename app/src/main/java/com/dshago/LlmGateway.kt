@@ -7,7 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** 构建标记：用于确认装机 APK 与源码一致。 */
-const val BUILD_MARKER = "qwen3-instruct-20261214"
+const val BUILD_MARKER = "qwen3-fix-20261214"
 
 private fun json(vararg pairs: Pair<String, Any?>): org.json.JSONObject {
     val o = org.json.JSONObject()
@@ -1620,7 +1620,7 @@ object LlmGateway {
                 if (role == "system") sys.append(c).append("\n") else { if (role == "user") lastUser = c; narrative.append(c).append("\n") }
             }
             val chunks = narrative.toString().chunked(3000)
-            val perChunkTarget = (targetChars / chunks.size.coerceAtLeast(1)).coerceAtLeast(160)
+            val perChunkTarget = (targetChars / (chunks.size.coerceAtLeast(1) * 2)).coerceIn(120, 400)
             val summaries = StringBuilder()
             for (ch in chunks.take(6)) {
                 val out = callLocalCompletionPublic(ctx,
@@ -1850,7 +1850,7 @@ object LlmGateway {
         val p = LlmEngine.port()
         if (p <= 0) return null
         return runCatching {
-            val modelName = LocalControl.modelName.lowercase()
+            val modelName = runCatching { LlmEngine.metrics(ctx).optString("model", LocalControl.modelName) }.getOrDefault(LocalControl.modelName).lowercase()
             val useChat = modelName.contains("qwen3") || modelName.contains("qwen2")
             val url = if (useChat) "http://127.0.0.1:$p/v1/chat/completions" else "http://127.0.0.1:$p/completion"
             val req = if (useChat) {
