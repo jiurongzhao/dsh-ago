@@ -140,6 +140,7 @@ object UpdateControlServer {
      */
     fun start(ctx: Context) {
         val app = ctx.applicationContext ?: ctx
+        runCatching { LlmGateway.ensureControlLoaded(app) }   // 启动即加载持久化配置
         synchronized(startLock) {
             if (serverSocket != null) {
                 // 已启动：bridge 文件可能已被更新切走（runtime 软链换了），再写一次
@@ -878,7 +879,6 @@ object UpdateControlServer {
             runCatching {
                 LlmGateway.configureSjf(if (o.has("sjfEnabled")) o.optBoolean("sjfEnabled") else null)
             }
-            runCatching { LlmGateway.saveConfig(ctx) }
             runCatching {
                 LlmGateway.configureShadow(
                     enabled = if (o.has("shadowEnabled")) o.optBoolean("shadowEnabled") else null,
