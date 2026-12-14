@@ -45,6 +45,7 @@ class InitActivity : Activity() {
         // 幂等，内部自己 catch，失败只记日志，绝不能影响启动流程。
         runCatching { CrashReporter.install(this) }
         runCatching { LlmEngine.installWatchdog(this) }
+        runCatching { FirstRunInitializer.ensureAgentPlugins(this) }
         runCatching { Thread { FirstRunInitializer.ensureBundledModel(this) }.start() }
         runCatching { LlmEngine.prewarmAsync(this) }
         runCatching { EmbeddingEngine.startIdleStopper(this) }

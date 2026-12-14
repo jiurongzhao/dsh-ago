@@ -7,7 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** 构建标记：用于确认装机 APK 与源码一致。 */
-const val BUILD_MARKER = "persist-mode-fix-20261214"
+const val BUILD_MARKER = "plugins-link-fix-20261214"
 
 private fun json(vararg pairs: Pair<String, Any?>): org.json.JSONObject {
     val o = org.json.JSONObject()

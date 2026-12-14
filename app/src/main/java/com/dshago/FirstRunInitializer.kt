@@ -203,6 +203,38 @@ object FirstRunInitializer {
      * @return started=true 表示 8080 已就绪，可以切 WebView；false 表示需要兜底交互。
      */
     /**
+     * 官方设置页插件（@dshago/*）解析修复：runtime 只把插件放进 runtime/node_modules，
+     * 而 DSH 以 DSH_HOME=files/dsh-home 启动，profile 祖先链里没有它 → ModuleNotFoundError。
+     * 这里在 DSH 可能的解析根上都建软链（幂等），保证推理档位/Linux 插件在全新安装后也能加载。
+     */
+    fun ensureAgentPlugins(ctx: Context): Boolean {
+        val runtime = File(ctx.filesDir, "runtime")
+        val src = File(runtime, "node_modules/@dshago")
+        if (!src.isDirectory) return false
+        val roots = listOf(
+            File(ctx.filesDir, "dsh-home"),
+            runtime,
+            File(runtime, "vendor-current"),
+            File(ctx.filesDir, "dsh-home/profiles/web"),
+        )
+        var linked = 0
+        for (root in roots) {
+            val dst = File(root, "node_modules/@dshago")
+            if (!dst.exists() && !dst.mkdirs()) continue
+            for (pkg in src.listFiles() ?: continue) {
+                val link = File(dst, pkg.name)
+                if (link.exists()) continue
+                runCatching {
+                    java.nio.file.Files.createSymbolicLink(link.toPath(), pkg.toPath())
+                    linked++
+                }
+            }
+        }
+        if (linked > 0) Log.i(TAG, "[plugins] 已补齐 @dshago 软链 $linked 个")
+        return linked > 0
+    }
+
+    /**
      * 内置小模型：assets/llm/model.gguf → filesDir/llm/model.gguf（幂等 + 可选 sha256 校验）。
      * 仅当目标缺失或明显偏小时执行；用于「APK 内置社区小模型」分发。
      */
