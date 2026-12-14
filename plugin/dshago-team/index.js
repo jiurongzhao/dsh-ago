@@ -205,3 +205,9 @@ export function dispatch(tasks, workers) {
   }
   return { layers, unassigned };
 }
+
+// Host 面为空：本包是离线 Contract Net + blackboard 任务分配库（Blackboard /
+// ContractNet / BudgetBucket / dispatch），通过命名导出供 AGO 管线调用，自身不注册
+// Host service / Client 模块。空 apply 只是让 DSH 把它当 bundle 正常加载而不报错；
+// 注册成真正的 DSH 工具留待后续步骤。
+export function apply() {}

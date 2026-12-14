@@ -130,3 +130,8 @@ export function planDag(toolCalls) {
 }
 
 export default { toolIndex, selectTools, planDag };
+
+// Host 面为空：本包是离线工具库（toolIndex / selectTools / planDag），通过命名导出
+// 供 AGO 管线调用，自身不注册 Host service / Client 模块。空 apply 只是让 DSH 把它
+// 当 bundle 正常加载而不报错；把库能力注册成真正的 DSH 工具留待后续步骤。
+export function apply() {}

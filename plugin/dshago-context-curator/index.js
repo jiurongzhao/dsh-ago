@@ -191,3 +191,9 @@ export {
   cacheAwareOrder,
   estimateSavings,
 };
+
+// Host 面为空：本包是离线 Radix 前缀缓存 + 上下文稳定性 curator（RadixTree /
+// stablePrefixCheck / cacheAwareOrder / estimateSavings），通过命名导出供 AGO 管线
+// 调用，自身不注册 Host service / Client 模块。空 apply 只是让 DSH 把它当 bundle
+// 正常加载而不报错；注册成真正的 DSH 工具留待后续步骤。
+export function apply() {}
