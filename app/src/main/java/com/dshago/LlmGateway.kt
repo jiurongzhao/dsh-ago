@@ -1694,15 +1694,15 @@ object LlmGateway {
 
         /**
          * LLMLingua 式本地压缩：整段/合并分块 + 全局字数预算（本地模型产出要点）。
-         * 安全边界：短输入原样返回；任一模块失败/异常都回退原始 body，不抛异常。
+         * 安全边界：短输入原样返回；任一模块失败/异常都回退规则压缩 ruleSummary，不抛异常。
          */
         fun localCompress(ctx: Context, body: JSONObject, targetChars: Int): JSONObject =
-            runCatching { localCompressImpl(ctx, body, targetChars) }.getOrElse { body }
+            runCatching { localCompressImpl(ctx, body, targetChars) }.getOrElse { ruleSummary(body, targetChars) }
 
         private fun localCompressImpl(ctx: Context, body: JSONObject, targetChars: Int): JSONObject {
             if (!LlmEngine.status(ctx).running) return ruleSummary(body, targetChars)
             if (totalChars(body) < targetChars) return body
-            val msgs = body.optJSONArray("messages") ?: return body
+            val msgs = body.optJSONArray("messages") ?: return ruleSummary(body, targetChars)
             var lastUser = ""; val sys = StringBuilder(); val narrative = StringBuilder()
             for (i in 0 until msgs.length()) {
                 val m = msgs.getJSONObject(i); val role = m.optString("role"); val c = m.optString("content")
@@ -1715,9 +1715,9 @@ object LlmGateway {
                 text.endsWith(lastUser + "\n")) {
                 text = text.dropLast(lastUser.length + 1)
             }
-            if (text.isBlank()) return body
+            if (text.isBlank()) return ruleSummary(body, targetChars)
             val chunks = planLocalChunks(text)
-            if (chunks.isEmpty()) return body
+            if (chunks.isEmpty()) return ruleSummary(body, targetChars)
             // 全历史共用一份预算；块多时每块下限 60 字，避免小块被压成空。
             val summaryBudget = (targetChars / 5).coerceIn(120, LC_SUMMARY_MAX_CHARS)
             val perChunkTarget = maxOf(60, summaryBudget / chunks.size)
@@ -1726,12 +1726,12 @@ object LlmGateway {
             val summaries = ArrayList<String>(chunks.size)
             for (ch in chunks) {
                 val out = callLocalCompletionPublic(ctx, localCompressPrompt(ch, perChunkTarget), maxTokens)
-                // 任一块失败即整体回退原文：宁可云端 prompt 变大，也不静默丢历史。
-                if (out.isNullOrBlank()) return body
+                // 任一块失败即整体回退规则压缩：不把完整长历史原样发给云端。
+                if (out.isNullOrBlank()) return ruleSummary(body, targetChars)
                 summaries.add(trimLocalSummary(out.trim(), perChunkTarget))
             }
             val summary = summaries.joinToString("\n")
-            if (summary.isBlank()) return body
+            if (summary.isBlank()) return ruleSummary(body, targetChars)
             val facts = factsOf(text + " " + lastUser)
             val out = JSONObject(body.toString()); val arr = org.json.JSONArray()
             arr.put(org.json.JSONObject().put("role", "system").put("content",
