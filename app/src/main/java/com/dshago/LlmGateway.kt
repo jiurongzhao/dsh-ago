@@ -1030,10 +1030,14 @@ object LlmGateway {
         }
     }
 
+    @Volatile private var lastLoadError: String = ""
+    @Volatile private var loadDoneAt: Long = 0
+
     private fun loadConfig(ctx: Context) {
         runCatching {
             val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            if (!p.contains("cfg.budgetTokens")) return
+            loadDoneAt = System.currentTimeMillis()
+            if (!p.contains("cfg.budgetTokens")) { lastLoadError = "no-cfg-keys"; return }
             budgetTokens = p.getLong("cfg.budgetTokens", budgetTokens)
             budgetUsd = p.getFloat("cfg.budgetUsd", budgetUsd.toFloat()).toDouble()
             budgetWallMs = p.getLong("cfg.budgetWallMs", budgetWallMs)
@@ -1057,7 +1061,7 @@ object LlmGateway {
             cacheEnabled = p.getBoolean("cfg.cache", cacheEnabled)
             cacheTtlMs = p.getLong("cfg.cacheTtl", cacheTtlMs)
             cacheMax = p.getLong("cfg.cacheMax", cacheMax.toLong()).toInt()
-        }
+        }.onFailure { lastLoadError = it.message ?: "load-failed" }
     }
 
     // ---- 网关看门狗：云端可达性 + 本地健康，自检结果供 /llm/gateway/health ----
@@ -1099,6 +1103,8 @@ object LlmGateway {
         .put("cloudReachable", cloudReachable)
         .put("selfCheckFailures", selfCheckFailures)
         .put("lastSelfCheckMs", lastSelfCheckMs)
+        .put("loadDoneAt", loadDoneAt)
+        .put("lastLoadError", lastLoadError)
         .put("mode", mode)
         .put("tiles", org.json.JSONArray(tiles))
         .put("localModel", LocalControl.modelName)
