@@ -154,6 +154,7 @@ lean 模式同一前缀重复请求：`prompt=1101, cache_hit=896`（81% 命中�
 ```
 长会话 ⇔ 消息 > 8 条 或 字符 > 2000
   长 → hybrid 瓦片（prefix+cache+middle+tools+facts+plan+rule+local+cloudsum）
+       本地不可用（residency=off 或模型文件缺失）→ frugal 瓦片（规则压缩）
   短 → lean 瓦片（prefix+cache+tools+middle+shrink_tools+shrink_sys+rule）
 ```
 
@@ -188,5 +189,19 @@ lean 模式同一前缀重复请求：`prompt=1101, cache_hit=896`（81% 命中�
 
 ## 默认模式（更新）
 
-- `auto`：短会话 → `lean`；长会话 → `frugal`（规则压缩，<1s）；**仅省钱模式/预算耗尽**才切 `hybrid`（本地 Qwen3 压缩，31s 换 −60% token）；
+出厂默认：`mode=auto` + `localResidency=ondemand`（两者均无需手动切换）。
+
+默认链路按**当前请求规模 + 本地可用性**确定：
+
+| 条件 | 生效预设 | 行为 |
+|---|---|---|
+| 短会话（消息 ≤ 8 条且字符 ≤ 2000） | `lean` | 不压缩，保留工具与前缀缓存，延迟最低 |
+| 长会话 + 本地可用 | `hybrid` | 本地 Qwen3-1.7B 压缩；`ondemand` 后台自动拉起本地模型，首次请求走规则回退，就绪后云端 token 降 60%~87% |
+| 长会话 + `localResidency=off` | `frugal` | 不启动本地，走规则压缩（<1s），避免等待 |
+| 长会话 + 本地模型文件缺失（`LlmEngine.status(ctx).ready == false`） | `frugal` | 直接规则压缩，避免等待本地启动 |
+
+即：**短 → lean；长 → hybrid（ondemand 自动拉起）；本地不可用 → frugal；10 分钟空闲自动卸载**。
+
+- 空闲卸载由 `LlmEngine.idleUnloadMs` 控制，默认 10 分钟；看门狗每 60s 检查一次，超时自动停掉推理进程释放内存，下次长会话再按需拉起；
+- `GET /llm/gateway/stats` 的 `lastModeReason` 会写明选择原因，例如 `long+hybrid(local-ready)`、`long+frugal(local-off)`、`long+frugal(local-missing)`；
 - 本地模型：内置 Qwen3-1.7B 为唯一本地模型（7B/1.5B 已删）。

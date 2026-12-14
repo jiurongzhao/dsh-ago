@@ -1242,10 +1242,10 @@ object LlmGateway {
         return out
     }
 
-    /** 请求是否真的需要本地模型：瓦片含 local、模式 local/hybrid、省钱/预算耗尽或显式 force=local。 */
-    private fun requestNeedsLocal(body: JSONObject): Boolean =
+    /** 请求是否真的需要本地模型：生效瓦片含 local、模式 local/hybrid、省钱/预算耗尽或显式 force=local。 */
+    private fun requestNeedsLocal(body: JSONObject, effective: List<String>): Boolean =
         savingMode || exhausted || mode == "local" || mode == "hybrid" ||
-            tiles.contains("local") || body.optString("force") == "local"
+            effective.contains("local") || tiles.contains("local") || body.optString("force") == "local"
 
     /**
      * 动态驻留：需要本地但未运行时按策略拉起。
@@ -1253,10 +1253,12 @@ object LlmGateway {
      * - ondemand：只排队后台启动，本次请求继续走现有回退（规则压缩），下次请求可用本地；
      * - always：排队后最多等待 LOCAL_START_WAIT_MS，超时仍走回退。
      */
-    private fun maybeAutoStartLocal(ctx: Context, body: JSONObject) {
+    private fun maybeAutoStartLocal(ctx: Context, body: JSONObject, effective: List<String>) {
         if (localResidency == "off") return
-        if (!requestNeedsLocal(body)) return
-        if (LlmEngine.status(ctx).running) return
+        if (!requestNeedsLocal(body, effective)) return
+        val engine = LlmEngine.status(ctx)
+        if (!engine.ready) return   // 本地文件缺失：不拉起也不等待，直接走规则回退
+        if (engine.running) return
         if (!LlmEngine.isStarting() && LlmEngine.startAsync(ctx)) {
             localAutoStarts.incrementAndGet()
             Log.i(TAG, "本地驻留（$localResidency）：后台启动本地模型")
@@ -1286,8 +1288,16 @@ object LlmGateway {
                 val (m, reason) = sessionMode(body)
                 lastModeReason = reason
                 if (m == "long") {
-                    // 长会话：规则压缩（<1s）优先；省钱/预算耗尽才动用本地 7B/Qwen3（省 token 但慢 30s+）
-                    if (savingMode || exhausted) presetTiles("hybrid") else presetTiles("frugal")
+                    // 长会话默认 hybrid（本地压缩，ondemand 自动拉起）；本地不可用则退回 frugal，避免等待。
+                    val localReady = LlmEngine.status(ctx).ready
+                    if (localResidency == "off" || !localReady) {
+                        lastModeReason = "long+frugal(" +
+                            (if (localResidency == "off") "local-off" else "local-missing") + ") [$reason]"
+                        presetTiles("frugal")
+                    } else {
+                        lastModeReason = "long+hybrid(local-ready) [$reason]"
+                        presetTiles("hybrid")
+                    }
                 } else presetTiles("lean")
             }
             else -> presetTiles(mode)
@@ -1300,7 +1310,7 @@ object LlmGateway {
         if (effective.contains("shrink_tools")) out = shrinkTools(out)
         if (effective.contains("shrink_sys")) out = shrinkSystem(out)
         if (effective.contains("tools")) out = pruneToolResults(out)
-        maybeAutoStartLocal(ctx, body)
+        maybeAutoStartLocal(ctx, body, effective)
         if (effective.contains("middle")) {
             out = when {
                 effective.contains("local") && LlmEngine.status(ctx).running ->
