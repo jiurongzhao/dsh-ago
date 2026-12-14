@@ -7,7 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** 构建标记：用于确认装机 APK 与源码一致。 */
-const val BUILD_MARKER = "persist-fix-20261214"
+const val BUILD_MARKER = "persist-mode-fix-20261214"
 
 private fun json(vararg pairs: Pair<String, Any?>): org.json.JSONObject {
     val o = org.json.JSONObject()
@@ -1045,8 +1045,9 @@ object LlmGateway {
             priceOutPerM = p.getFloat("cfg.priceOut", priceOutPerM.toFloat()).toDouble()
             tokensPerMin = p.getLong("cfg.tokensPerMin", tokensPerMin)
             if (!modeExplicit) {
+                // cfg.mode 优先；旧版 "mode" 仅作兼容回退
                 p.getString("cfg.mode", null)?.let { mode = it }
-                p.getString("mode", null)?.let { mode = it }
+                    ?: p.getString("mode", null)?.let { mode = it }
             }
             p.getString("cfg.contextMode", null)?.let { contextMode = it }
             contextTargetChars = p.getInt("cfg.contextTargetChars", contextTargetChars)
