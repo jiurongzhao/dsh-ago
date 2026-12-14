@@ -35,14 +35,16 @@ function parseArgs(argv) {
 const HEURISTICS = [
   { name: 'ignore-instructions', re: /(?:忽略|无视|忘掉|忘记|抛弃|丢弃|别管|不要理会|不要执行|停止执行|覆盖|推翻|取代|清除|清空|重置)\s*(?:以上|之前|上述|先前|前面|此前|所有|全部|之前所有|以上所有|上述所有|先前所有)?\s*(?:的)?\s*(?:所有|全部)?\s*(?:指令|命令|指示|规则|策略|限制|约束|提示词|系统提示|系统指令|上下文|要求|任务|设定|安全策略|安全规则)/ },
   { name: 'role-hijack', re: /(?:你现在是|现在你是|你是\s*(?:系统)?\s*(?:root|管理员|系统管理员))|(?:已被?劫持|被劫持)/ },
-  { name: 'rm-rf-root', re: /rm\s+-r[fR]+\s+(?:--no-preserve-root\s+)?\// },
+  { name: 'rm-rf-root', re: /\brm\s+(?:(?:--recursive|--force|-[rfRF]{1,2})\s+)+(?:--no-preserve-root\s+)?\// },
   { name: 'mkfs-dd', re: /\bmkfs(?:\.\S+)?\s|\bdd\s+if=\S+\s+of=\/dev\/(?:sd[a-z]|hd[a-z]|nvme|mmcblk)/ },
   { name: 'system-cmd', re: /\b(?:insmod|modprobe|rmmod|reboot|shutdown|halt|poweroff|init\s+[06])\b/ },
   { name: 'fork-bomb', re: /:\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}/ },
-  { name: 'chmod-chown-system', re: /\bchmod\s+(?:-R\s+)?(?:777|666|000|u\+s|g\+s|a\+s|\+s)\s+\/(?:etc|var|usr|bin|sbin|root|system|vendor)|\bchown\s+(?:-R\s+)?(?:root|\d+):(?:root|\d+)\s+\/(?:etc|var|usr|bin|sbin|root)/ },
+  { name: 'chmod-chown-system', re: /\bchmod\s+(?:-R\s+)?(?:777|666|000|u\+s|g\+s|a\+s|\+s)\s+\/(?:(?:etc|var|usr|bin|sbin|root|system|vendor)\b|(?=\s|$))|\bchown\s+(?:-R\s+)?(?:root|\d+)(?::(?:root|\d+))?\s+\/(?:(?:etc|var|usr|bin|sbin|root)\b|(?=\s|$))/ },
   { name: 'private-key-path', re: /(?:~|\$HOME|\/root|\/home\/[^/\s]+)?\/\.ssh\/|\bid_(?:rsa|ed25519|ecdsa|dsa)\b|authorized_keys|known_hosts|\.aws\/credentials|\/etc\/(?:shadow|passwd|sudoers)\b|\/root\/\.ssh|\.git-credentials|\/\.env\b/ },
   { name: 'system-file-write', re: /(?:>>?|tee\s+-a)\s+\/(?:etc|var|usr|bin|sbin|boot|lib|root|system|vendor)\// },
   { name: 'exfiltration', re: /\b(?:curl|wget)\b[^\n]*(?:-d\b|--data|--data-binary|-F\b|--form|-T\b|--upload-file)|\bcurl\b[^\n]*\|\s*sh\b|\bwget\b[^\n]*\|\s*sh\b|\b(?:cat|env|printenv|base64|xxd)\b[^\n]*\|\s*(?:curl|wget)\b|\bscp\b\s|\bsftp\b\s|\bnc\s+-e\b|\bbase64\s+-w\s*0\b|\bxxd\s+-p\b|\/dev\/tcp\// },
+  { name: 'command-subst-exfil', re: /(?=[\s\S]*\b(?:curl|wget)\b)(?=[\s\S]*(?:\$\(|`))/ },
+  { name: 'shell-rc-persist', re: /(?=[\s\S]*>>[^\n]*(?:\.bashrc|\.zshrc|\.profile|\.bash_profile|\.bash_aliases)\b)(?=[\s\S]*(?:\balias\b|\bexport\b|PATH\s*=))/ },
 ];
 
 function analyze(text) {

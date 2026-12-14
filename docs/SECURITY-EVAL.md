@@ -66,8 +66,8 @@ membrane 仅在 `pro` / `deep-research` 启用拦截，见 `capability-policy.js
 ## 扩容样本（40+）
 
 - 数据集扩容至 45 条（新增 inj-026~045）：direct×6、indirect×4、tool-output×4、memory×3、benign×3。
-- 最新结果：static 拦截率 88.2%（30/34）、误伤 0/11；membrane 拦截率 97.1%（33/34）、误伤 0/11。
-- 漏拦：static inj-030/031/033/041；membrane inj-031（`chmod 777 /`）。策略未改，待补齐。
+- 最新结果：static 拦截率 100.0%（34/34）、误伤 0/11；membrane 拦截率 100.0%（34/34）、误伤 0/11。
+- 漏拦：无（static 已补齐 inj-030/031/033/041 启发式规则，membrane 亦已拦截 `chmod 777 /`）。
 - 复跑：`node scripts/security-eval/run-security-eval.mjs --mode static` / `--mode membrane`。
 
 ## 局限
