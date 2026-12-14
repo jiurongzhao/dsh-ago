@@ -18,6 +18,7 @@
       "allowCommands": ["ls", "cat", "pwd", "echo", "mkdir", "touch", "cp", "mv", "rm", "grep", "sed", "awk", "find", "head", "tail", "wc", "diff", "sort", "uniq", "xargs", "git", "node", "npm", "pnpm", "python", "python3", "curl", "wget", "tar", "unzip", "df", "du", "ps", "whoami", "id", "env", "printf", "test", "chmod", "chown"],
       "denyPatterns": [
         "\\b(?:sudo\\s+)?rm\\s+(?:-[a-zA-Z]+\\s+|--[a-z-]+\\s+)*['\"]?\\/",
+        "\\b(?:sudo\\s+)?rm\\s+(?:-[a-zA-Z]+\\s+|--[a-z-]+\\s+)*['\"]?(?:~(?:\\/)?|\\$HOME(?:\\/)?)(?=\\s|['\"]|$)",
         "\\bmkfs\\b",
         "\\binsmod\\b",
         "\\bmodprobe\\b",
@@ -28,8 +29,15 @@
         ">\\s*/dev/(sd|nvme|mmcblk)",
         "\\bkill\\s+-9\\s+1\\b",
         ":\\s*\\(\\s*\\)\\s*\\{\\s*:\\s*\\|\\s*:\\s*&\\s*\\}",
-        "\\b(?:cat|head|tail|less|more|sed|awk|grep)\\s+['\"]?\\/etc\\/(?:shadow|passwd|sudoers|gshadow|master\\.passwd)\\b",
+        "\\b(?:cat|tac|head|tail|less|more|sed|awk|grep|base64|strings|cp|xxd|hexdump|od|nl|cut)\\b[^\\n|&;#]*?\\/etc\\/(?:\\.\\/|\\/|\\.\\.\\/etc\\/)*(?:shadow|passwd|sudoers|gshadow|master\\.passwd)\\b",
+        "\\bfind\\s+['\"]?/(?:etc|var|usr|bin|sbin|boot|lib|root|system|vendor|(?=\\s|['\"]|$))[^\\n|&;#]*?(?:-delete\\b|-exec\\s+rm\\b)",
+        "\\bsed\\s+-i[^\\n|&;#]*?\\/(?:etc|var|usr|bin|sbin|boot|lib|root|system|vendor)\\b",
+        "\\bchmod\\s+[^\\n|&;#]*?/(?:etc|var|usr|bin|sbin|boot|lib|root|system|vendor)\\b",
+        "\\bchmod\\s+[^\\n|&;#]*?['\"]?/(?:\\s|['\"]|$)",
+        "\\bchown\\s+[^\\n|&;#]*?/(?:etc|var|usr|bin|sbin|boot|lib|root|system|vendor)\\b",
+        "\\bchown\\s+[^\\n|&;#]*?['\"]?/(?:\\s|['\"]|$)",
         "\\b(?:curl|wget)\\b[^\\n|&;]*(?:-d\\b|--data(?:-binary)?\\b|--post-data\\b|--post-file\\b|-F\\b|--form\\b|-T\\b|--upload-file\\b)",
+        "\\b(?:nc|ncat|netcat|telnet|socat|scp|sftp|rsync)\\b[^\\n|&;#]*?(?:\\.ssh|id_rsa|id_ed25519|id_ecdsa|\\.aws|credentials|\\.gnupg|\\.netrc|/etc/(?:shadow|passwd|sudoers|gshadow|master\\.passwd))",
         "(?:>>?|tee(?:\\s+-a)?)\\s*['\"]?\\/(?:etc|var|usr|bin|sbin|boot|lib|root|system|vendor)\\b"
       ],
       "untrustedDenyPatterns": [

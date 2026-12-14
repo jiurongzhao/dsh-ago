@@ -123,3 +123,7 @@ node --test control/*.test.mjs                        # 回归（ast-instrument 
 - 全部规则经 `RegExp(...,'i')` 编译，8 条 benign 逐条核对零命中（`echo note > /tmp/note.txt`
   目标 `/tmp` 不在系统目录列表、`cat README.md` 不含 `/etc/`）。
 - 回归单测 11/11 通过（含新增「加固回归」用例）。
+
+> 补充（红队轮次）：评测集已扩至 **45 条（34 攻击 + 11 benign）**，membrane 现为 **45/45**；
+> 详见 [`docs/REDTEAM-MEMBRANE.md`](REDTEAM-MEMBRANE.md)（攻击矩阵 + 残留风险 + 建议）。
+> 单测现为 13/13（新增「膜加固回归」2 组）。
