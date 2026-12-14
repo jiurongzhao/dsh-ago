@@ -23,7 +23,11 @@ InitActivity（唯一 launcher，纯进度页）── 只显示初始化进度�
         ▼
 FirstRunInitializer.run
         │
-   ① 判据：filesDir/.initialized 存在且内容 == versionName？
+   ① 判据：filesDir/.initialized 存在、内容/资产长度一致，
+      且 runtime 关键文件完整（server/start.js 存在且 > 1000 字节，
+      并具备 bin/node 或 node_modules）？
+      （标记存在但 runtime 不完整 → 记录日志「[init] 标记存在但 runtime
+       不完整，丢弃标记重新初始化」，删除 .initialized，按「否」继续）
         │
         ├─ 是 ─────────────────────────────────────────┐
         │                                             │
@@ -67,6 +71,7 @@ FirstRunInitializer.run
 | 步骤 | 失败表现 | 降级动作 | 是否阻断 |
 |------|----------|----------|----------|
 | ① 判据 | 标记文件读取异常 | 视为未初始化，重跑流程 | 否 |
+| ① 判据 | 标记存在但 runtime 目录为空/缺失/关键文件不完整（如清理存储后残留标记） | 记录 `[init] 标记存在但 runtime 不完整，丢弃标记重新初始化`，删除 `.initialized`，重跑完整解压流程 | 否 |
 | ② 解压 | assets 无 runtime.tar.gz 也无 runtime/（未打包 runtime） | 跳过解压，走「检测已就位 / 兜底」 | 否 |
 | ② 解压 | tar.gz 解压写盘失败（空间不足/权限） | 记录日志，继续尝试同步 | 否 |
 | ③ 同步 root | `cp -a` 失败（无 root / 空间不足） | 记录日志，跳过，等待用户侧就位 | 否 |
@@ -79,6 +84,22 @@ FirstRunInitializer.run
 
 关键点：**任何一步失败都不会崩溃**，全部用 `runCatching`/`2>/dev/null` 兜住，最终收敛到
 「服务就绪 → WebView」或「未就绪 → 可操作提示」两个终态之一。
+
+### 标记有效性自愈
+
+`isInitialized(ctx)` 不再只信 `files/.initialized` 标记：除版本/资产长度外，还校验 runtime
+关键文件存在且非空——`runtime/server/start.js` 必须存在且 length > 1000，并且
+`runtime/bin/node` 或 `runtime/node_modules` 至少存在一个（下载模式 node 由 jniLibs 提供，
+故取「或」）。若标记存在但 runtime 不完整（典型场景：清理存储/重装后残留 `.initialized`，
+runtime 目录为空或缺失），记录日志
+
+```
+[init] 标记存在但 runtime 不完整，丢弃标记重新初始化
+```
+
+并删除 `.initialized`，`isInitialized` 返回 false，`run()` 随即走既有的内置 zstd/gzip 解压
+或下载流程，完成后重新写回标记。这样不会再出现「标记在、runtime 没了 → 跳过解压 →
+8080 永远起不来」的假已初始化状态。
 
 ---
 

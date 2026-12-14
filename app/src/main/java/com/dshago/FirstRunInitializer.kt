@@ -63,11 +63,24 @@ object FirstRunInitializer {
         ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
     }.getOrDefault("0")
 
-    /** 是否已初始化（标记文件存在且版本一致）。 */
+    /**
+     * 是否已初始化（标记文件存在、版本/资产长度一致，且 runtime 关键文件完整）。
+     *
+     * 自愈：runtime 目录被清空/缺失但 .initialized 残留时（清理存储/重装残留），
+     * 必须丢弃过期标记并返回 false，让 [run] 走重新解压流程；否则会跳过解压，
+     * 8080 永远起不来。校验不通过时顺手删除 .initialized。
+     */
     fun isInitialized(ctx: Context): Boolean {
         val marker = File(ctx.filesDir, MARKER_NAME)
         if (!marker.exists()) return false
         val text = runCatching { marker.readText().trim() }.getOrNull() ?: return false
+        if (!isRuntimeComplete(ctx)) {
+            log("标记存在但 runtime 不完整，丢弃标记重新初始化")
+            if (runCatching { marker.delete() }.getOrDefault(false)) {
+                log("已删除过期标记 $MARKER_NAME")
+            }
+            return false
+        }
         // 新格式：JSON，按 assets 长度判断是否真的需要重新解压（版本升级但资产未变则跳过）。
         if (text.startsWith("{")) {
             return runCatching {
@@ -77,6 +90,20 @@ object FirstRunInitializer {
             }.getOrDefault(false)
         }
         return text == currentVersion(ctx)
+    }
+
+    /**
+     * runtime 关键文件完整性校验：至少 server/start.js 存在且非空（> 1000 字节），
+     * 并且 bin/node 或 node_modules 至少存在一个（下载模式 node 由 jniLibs 提供，
+     * 目录里可能没有 bin/node，因此两者取「或」）。
+     */
+    private fun isRuntimeComplete(ctx: Context): Boolean {
+        val runtime = runtimeDir(ctx)
+        val startJs = File(runtime, "server/start.js")
+        if (!startJs.isFile || startJs.length() <= 1000L) return false
+        val hasNode = File(runtime, "bin/node").isFile
+        val hasNodeModules = File(runtime, "node_modules").isDirectory
+        return hasNode || hasNodeModules
     }
 
     /** runtime 资产长度（无资产返回 -1）。 */
