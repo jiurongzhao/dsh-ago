@@ -3065,6 +3065,73 @@ if (CONTROL_TICKET_OFF) {
   console.warn('[start] DSHAGO_CONTROL_TICKET_OFF=1：控制面门禁被强制关闭（应急回退，用完请移除）');
 }
 
+// ------------------------------------------------- 控制面 v1（Wave4 平台化 MVP）
+// 平台化控制面：版本化路由 + capabilities 发现 + 统一错误结构。
+// 兼容策略：旧的 /__dshago/{mode,health,linux,tier,operator,flags,bridge,...} 全部保留原名，
+// v1 只在 /__dshago/v1/ 前缀下新增，绝不迁移/删除旧路由，现有客户端调用行为不变。
+// v1 路径走同一控制票据门禁：isControlPath 用 startsWith('/__dshago/')，天然覆盖 v1。
+const V1_PREFIX = '/__dshago/v1';
+const V1_CAPABILITIES_ROUTE = '/__dshago/v1/capabilities';
+const V1_HEALTH_ROUTE = '/__dshago/v1/health';
+const V1_MODE_ROUTE = '/__dshago/v1/mode';
+const V1_ENDPOINTS = [V1_CAPABILITIES_ROUTE, V1_HEALTH_ROUTE, V1_MODE_ROUTE];
+
+/** app/runtime 版本信息：dsh-ago 无独立 app 版本号，取部署 runtime 版本；runtime 取 Node。 */
+function appVersionInfo() {
+  const runtimeManifest = readJsonQuiet(path.join(__dirname, '..', 'runtime', 'manifest.json'));
+  const version = process.env.DSHAGO_APP_VERSION
+    || (runtimeManifest && runtimeManifest.version ? String(runtimeManifest.version) : null)
+    || 'unknown';
+  return { version, runtime: process.version };
+}
+
+/** v1 统一错误结构：{ok:false, error:{code,message}}（code ∈ route-not-found/method-not-allowed/bad-request）。 */
+function v1Error(res, status, code, message) {
+  sendModeJson(res, status, { ok: false, error: { code, message } });
+}
+
+/** GET /__dshago/v1/capabilities：平台能力发现。 */
+function serveV1Capabilities(req, res) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    v1Error(res, 405, 'method-not-allowed', 'capabilities 仅支持 GET/HEAD');
+    return;
+  }
+  sendModeJson(res, 200, {
+    ok: true,
+    apiVersion: 'v1',
+    app: appVersionInfo(),
+    capabilities: {
+      mode: true,
+      linux: true,
+      health: true,
+      tier: true,
+      operator: true,
+      flags: true,
+      bridges: true,
+      pluginInstall: true,
+      endpoints: V1_ENDPOINTS,
+    },
+  });
+}
+
+/** GET /__dshago/v1/health：复用旧 health 逻辑（只读观测）。 */
+function serveV1Health(req, res) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    v1Error(res, 405, 'method-not-allowed', 'health 仅支持 GET/HEAD');
+    return;
+  }
+  serveHealth(req, res);
+}
+
+/** GET /__dshago/v1/mode：复用旧 mode GET（只读档位）。 */
+function serveV1Mode(req, res) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    v1Error(res, 405, 'method-not-allowed', 'mode 仅支持 GET/HEAD');
+    return;
+  }
+  serveMode(req, res);
+}
+
 proxyServer = http.createServer((req, res) => {
   let url;
   try {
@@ -3092,6 +3159,14 @@ proxyServer = http.createServer((req, res) => {
   }
   if (isControlPath(url.pathname) && !ctrlGate.check(req, url)) {
     denyControl(req, res, url);
+    return;
+  }
+  // 控制面 v1（Wave4）：统一版本化路由 + 统一错误结构，仅对 /__dshago/v1/ 前缀生效。
+  if (url.pathname === V1_PREFIX || url.pathname.startsWith(`${V1_PREFIX}/`)) {
+    if (url.pathname === V1_CAPABILITIES_ROUTE) { serveV1Capabilities(req, res); return; }
+    if (url.pathname === V1_HEALTH_ROUTE) { serveV1Health(req, res); return; }
+    if (url.pathname === V1_MODE_ROUTE) { serveV1Mode(req, res); return; }
+    v1Error(res, 404, 'route-not-found', `unknown v1 route: ${url.pathname}`);
     return;
   }
   if (url.pathname === FLAGS_ROUTE) {

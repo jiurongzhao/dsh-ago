@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dshago.dev/schema/plugin-manifest.schema.json",
+  "title": "dsh-ago Plugin Manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "version", "capabilities"],
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^@dshago/[a-z0-9-]+$",
+      "description": "插件名：@dshago 作用域下的小写字母/数字/连字符。"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$",
+      "description": "语义化版本（semver）。"
+    },
+    "description": {
+      "type": "string"
+    },
+    "dshago": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "minVersion": {
+          "type": "string",
+          "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$",
+          "description": "所需最低 dsh-ago 版本。"
+        }
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "mode.read",
+          "mode.write",
+          "tool.register",
+          "ui.settings",
+          "memory.read",
+          "memory.write",
+          "stats.read",
+          "exec"
+        ]
+      },
+      "description": "插件声明需要的能力。"
+    },
+    "contributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tools": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["description"],
+            "properties": {
+              "description": { "type": "string" },
+              "parameters": { "type": "object" }
+            },
+            "additionalProperties": true
+          }
+        },
+        "ui": {
+          "type": "object",
+          "description": "设置页/UI 贡献点（结构由 host 解释）。"
+        },
+        "routes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["path"],
+            "properties": {
+              "path": { "type": "string", "pattern": "^/" },
+              "method": {
+                "type": "string",
+                "enum": ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    "permissions": {
+      "type": "object",
+      "description": "可选：更细粒度的授权声明（结构由 host 解释）。"
+    }
+  }
+}

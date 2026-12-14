@@ -1,0 +1,13 @@
+{
+  "name": "@dshago/plugin-sdk",
+  "version": "0.1.0",
+  "description": "dsh-ago 插件最小 SDK：manifest 校验 + mock host（平台化 MVP / Wave4）。",
+  "type": "module",
+  "main": "validate.mjs",
+  "exports": {
+    ".": "./validate.mjs",
+    "./validate": "./validate.mjs",
+    "./mock-host": "./mock-host.mjs"
+  },
+  "license": "MIT"
+}

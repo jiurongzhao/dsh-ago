@@ -1,0 +1,19 @@
+{
+  "name": "@dshago/hello-plugin",
+  "version": "0.1.0",
+  "description": "示例插件：注册 hello 工具并读取当前推理档位与统计。",
+  "dshago": {
+    "minVersion": "0.3.45"
+  },
+  "capabilities": ["stats.read", "mode.read"],
+  "contributes": {
+    "tools": {
+      "hello": {
+        "description": "返回问候与当前推理档位。",
+        "parameters": {
+          "name": { "type": "string", "description": "可选称呼" }
+        }
+      }
+    }
+  }
+}
