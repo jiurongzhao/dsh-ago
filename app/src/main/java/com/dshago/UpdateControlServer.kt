@@ -738,6 +738,9 @@ object UpdateControlServer {
             val res = if (path.endsWith("save")) LlmEngine.stateSave(ctx, name) else LlmEngine.stateRestore(ctx, name)
             writeJson(out, if (res.optBoolean("ok")) 200 else 500, res); return
         }
+        if (path == "/llm/gateway/health") {
+            writeJson(out, 200, LlmGateway.health()); return
+        }
         if (path == "/llm/cache/clear") {
             if (request.method != "POST") { writeJson(out, 405, errorJson("method not allowed")); return }
             LlmGateway.clearCache()
@@ -875,6 +878,7 @@ object UpdateControlServer {
             runCatching {
                 LlmGateway.configureSjf(if (o.has("sjfEnabled")) o.optBoolean("sjfEnabled") else null)
             }
+            runCatching { LlmGateway.saveConfig(ctx) }
             runCatching {
                 LlmGateway.configureShadow(
                     enabled = if (o.has("shadowEnabled")) o.optBoolean("shadowEnabled") else null,

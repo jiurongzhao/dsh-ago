@@ -7,7 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** 构建标记：用于确认装机 APK 与源码一致。 */
-const val BUILD_MARKER = "modes-v7-auto3-20261214"
+const val BUILD_MARKER = "gw-hardened-v1-20261214"
 
 private fun json(vararg pairs: Pair<String, Any?>): org.json.JSONObject {
     val o = org.json.JSONObject()
@@ -878,6 +878,7 @@ object LlmGateway {
             sessionBudgetExceeded(sessionKey(body)) -> "local"
             savingMode && localReady -> "local"
             localReady && maxTokens <= 256 -> "local"
+            hasCloud(ctx) && !cloudReachable && !localReady -> "cloud"   // 云端暂不可达但无本地：仍尝试
             hasCloud(ctx) -> "cloud"
             else -> "local"
         }
@@ -998,7 +999,107 @@ object LlmGateway {
     fun clearCache() = synchronized(cache) { cache.clear(); cmCounters.fill(0) }
 
     /** 确保本地控制状态已从 SharedPreferences 载入（控制端点/启动时调用）。 */
-    fun ensureControlLoaded(ctx: Context) { if (!lcLoaded) { LocalControl.load(ctx); SharedPlan.load(ctx); loadMode(ctx); lcLoaded = true } }
+    fun ensureControlLoaded(ctx: Context) {
+        if (!lcLoaded) {
+            LocalControl.load(ctx); SharedPlan.load(ctx); loadMode(ctx); loadConfig(ctx); lcLoaded = true
+        }
+    }
+
+    /** 全量配置持久化（重启 App 后保留）。 */
+    fun saveConfig(ctx: Context) {
+        runCatching {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putLong("cfg.budgetTokens", budgetTokens).putFloat("cfg.budgetUsd", budgetUsd.toFloat())
+                .putLong("cfg.budgetWallMs", budgetWallMs)
+                .putFloat("cfg.priceIn", priceInPerM.toFloat()).putFloat("cfg.priceOut", priceOutPerM.toFloat())
+                .putLong("cfg.tokensPerMin", tokensPerMin)
+                .putString("cfg.mode", mode)
+                .putString("cfg.tiles", org.json.JSONArray(tiles).toString())
+                .putString("cfg.contextMode", contextMode)
+                .putInt("cfg.contextTargetChars", contextTargetChars)
+                .putInt("cfg.autoScpMsgs", autoScpMsgs).putInt("cfg.autoScpChars", autoScpChars)
+                .putInt("cfg.longSessionMsgs", longSessionMsgs).putInt("cfg.longSessionChars", longSessionChars)
+                .putLong("cfg.longSessionTokens", longSessionTokens)
+                .putBoolean("cfg.supervisor", supervisorEnabled)
+                .putBoolean("cfg.scp", scpEnabled)
+                .putBoolean("cfg.localCompress", localCompress)
+                .putBoolean("cfg.digest", digestEnabled)
+                .putBoolean("cfg.cache", cacheEnabled)
+                .putLong("cfg.cacheTtl", cacheTtlMs).putLong("cfg.cacheMax", cacheMax.toLong())
+                .apply()
+        }
+    }
+
+    private fun loadConfig(ctx: Context) {
+        runCatching {
+            val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (!p.contains("cfg.budgetTokens")) return
+            budgetTokens = p.getLong("cfg.budgetTokens", budgetTokens)
+            budgetUsd = p.getFloat("cfg.budgetUsd", budgetUsd.toFloat()).toDouble()
+            budgetWallMs = p.getLong("cfg.budgetWallMs", budgetWallMs)
+            priceInPerM = p.getFloat("cfg.priceIn", priceInPerM.toFloat()).toDouble()
+            priceOutPerM = p.getFloat("cfg.priceOut", priceOutPerM.toFloat()).toDouble()
+            tokensPerMin = p.getLong("cfg.tokensPerMin", tokensPerMin)
+            if (!modeExplicit) mode = p.getString("cfg.mode", mode) ?: mode
+            p.getString("cfg.contextMode", null)?.let { contextMode = it }
+            contextTargetChars = p.getInt("cfg.contextTargetChars", contextTargetChars)
+            autoScpMsgs = p.getInt("cfg.autoScpMsgs", autoScpMsgs); autoScpChars = p.getInt("cfg.autoScpChars", autoScpChars)
+            longSessionMsgs = p.getInt("cfg.longSessionMsgs", longSessionMsgs)
+            longSessionChars = p.getInt("cfg.longSessionChars", longSessionChars)
+            longSessionTokens = p.getLong("cfg.longSessionTokens", longSessionTokens)
+            supervisorEnabled = p.getBoolean("cfg.supervisor", supervisorEnabled)
+            scpEnabled = p.getBoolean("cfg.scp", scpEnabled)
+            localCompress = p.getBoolean("cfg.localCompress", localCompress)
+            digestEnabled = p.getBoolean("cfg.digest", digestEnabled)
+            cacheEnabled = p.getBoolean("cfg.cache", cacheEnabled)
+            cacheTtlMs = p.getLong("cfg.cacheTtl", cacheTtlMs)
+            cacheMax = p.getLong("cfg.cacheMax", cacheMax.toLong()).toInt()
+        }
+    }
+
+    // ---- 网关看门狗：云端可达性 + 本地健康，自检结果供 /llm/gateway/health ----
+    @Volatile private var cloudReachable: Boolean = true
+    @Volatile private var lastSelfCheckMs: Long = 0
+    @Volatile private var selfCheckFailures: Int = 0
+    @Volatile private var watchdogStarted: Boolean = false
+
+    fun startWatchdog(ctx: Context) {
+        if (watchdogStarted) return
+        watchdogStarted = true
+        val app = ctx.applicationContext
+        Thread({
+            while (true) {
+                try { selfCheck(app) } catch (_: Throwable) {}
+                Thread.sleep(60_000)
+            }
+        }, "dshago-gw-watchdog").apply { isDaemon = true; start() }
+    }
+
+    private fun selfCheck(ctx: Context) {
+        lastSelfCheckMs = System.currentTimeMillis()
+        // 云端可达性：GET /v1/models（带 key），5s 超时
+        val url = cloudUrl(ctx).trimEnd('/') + "/v1/models"
+        val key = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CLOUD_KEY, "") ?: ""
+        val ok = runCatching {
+            val conn = URL(url).openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 5000; conn.readTimeout = 5000
+            if (key.isNotBlank()) conn.setRequestProperty("Authorization", "Bearer $key")
+            val code = conn.responseCode; runCatching { conn.disconnect() }
+            code in 200..299
+        }.getOrDefault(false)
+        cloudReachable = ok
+        if (!ok) selfCheckFailures++ else selfCheckFailures = 0
+    }
+
+    fun health(): JSONObject = JSONObject()
+        .put("ok", true)
+        .put("cloudReachable", cloudReachable)
+        .put("selfCheckFailures", selfCheckFailures)
+        .put("lastSelfCheckMs", lastSelfCheckMs)
+        .put("mode", mode)
+        .put("tiles", org.json.JSONArray(tiles))
+        .put("localModel", LocalControl.modelName)
+        .put("planSize", SharedPlan.size())
 
     /** 工具结果裁剪（agent 会话最大浪费点）：只留最近 2 条完整输出，其余截断。 */
     private fun pruneToolResults(body: JSONObject): JSONObject {
@@ -1141,6 +1242,7 @@ object LlmGateway {
 
     private fun routeImpl(ctx: Context, body: JSONObject): JSONObject {
         ensureControlLoaded(ctx)
+        startWatchdog(ctx)
         val t0 = System.currentTimeMillis()
         val force = body.optString("force", "")
         val maxTokens = body.optLong("max_tokens", 256)
@@ -1197,6 +1299,7 @@ object LlmGateway {
             sessionBudgetExceeded(sessionKey(body)) -> "local"   // 会话预算耗尽：只允许本地
             savingMode && localReady -> "local"        // 省钱模式：优先本地
             localReady && maxTokens <= 256 -> "local"
+            hasCloud(ctx) && !cloudReachable && !localReady -> "cloud"   // 云端暂不可达但无本地：仍尝试
             hasCloud(ctx) -> "cloud"
             else -> "local"
         }
