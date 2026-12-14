@@ -144,18 +144,23 @@ if not os.path.isdir(assets):
     print('assets: 目录不存在，跳过')
     raise SystemExit(0)
 with zipfile.ZipFile(apk, 'a', compression=zipfile.ZIP_DEFLATED) as z:
+    existing = set(z.namelist())
     count = 0
+    skipped = 0
     for root, _, files in os.walk(assets):
         for name in sorted(files):
             src = os.path.join(root, name)
             rel = os.path.relpath(src, assets).replace(os.sep, '/')
             arc = 'assets/' + rel
+            if arc in existing:
+                skipped += 1
+                continue
             size = os.path.getsize(src)
             comp = zipfile.ZIP_STORED if size > 8 * 1024 * 1024 else zipfile.ZIP_DEFLATED
             z.write(src, arc, compress_type=comp)
             count += 1
             print('added %s (%d B, %s)' % (arc, size, 'STORED' if comp == zipfile.ZIP_STORED else 'DEFLATED'))
-    print('assets total:', count)
+    print('assets total: added=%d skipped=%d' % (count, skipped))
 PYASSETS
 
 # 7. keytool 生成签名用的 keystore（已存在则复用，保证可覆盖安装）
