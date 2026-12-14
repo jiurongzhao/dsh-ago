@@ -34,6 +34,10 @@ object RootNodeLauncher {
     /** 停旧 node 的等待上限（kill -9 是即时的，留足余量给 /proc 刷新）。 */
     private const val STOP_TIMEOUT_MS = 6_000L
 
+    /** 升级残留：停旧 APK 服务后有界等待退出（最多 10s、每 500ms 检查一次）。 */
+    private const val STALE_STOP_WAIT_MS = 10_000L
+    private const val STALE_POLL_MS = 500L
+
     /** root 路径各步 su 超时（探测/chmod/启动，均不含授权弹框等待，弹框在 ensure 里）。 */
     private const val PROBE_TIMEOUT_MS = 20_000L
     private const val CHMOD_TIMEOUT_MS = 30_000L
@@ -93,22 +97,28 @@ object RootNodeLauncher {
             return true
         }
         if (isRunning(ctx)) {
-            Log.i(TAG, "[init] start.js 已在运行，跳过启动")
-            return true
+            return handleRunning(ctx)
         }
         // 当前部署形态：node 从 App 私有 runtime 直接 exec（App uid 子进程，不需要 root）。
         // **这条路径零 su**（每 5s 的监控线程也因此不会再弹 Magisk 框）。
         // 有 root 时也优先它 —— 否则 RootBootstrap 拿到 root 后会走 launchRoot，往
         // /data/local/tmp 再解压一份 1GB runtime，并和私有实例抢 7070（2026-12-09 实测：
         // 内核更新回滚后监控线程把整包又解压到 /data/local/tmp，1.6GB / 约 30s）。
+        return startPrivateOrNoRoot(ctx)
+    }
+
+    /**
+     * 从当前 App 私有 runtime 启动（缺失时回退无 root 路径）。供 [launch] 与升级残留重启共用。
+     *
+     * 私有 runtime 缺失（老部署 / 未解压）：**这里也不查 root 状态、不调 su**（launch 会被
+     * DshServerService 监控线程每 5s 调一次，属于后台路径）。root 部署只在用户/agent 明确触发
+     * 时走 [launchWithRoot]。
+     */
+    private fun startPrivateOrNoRoot(ctx: Context): Boolean {
         val privateDir = File(ctx.filesDir, "runtime")
         if (nodeBin(privateDir) != null && File(privateDir, "server/start.js").isFile) {
             return startFrom(ctx, privateDir)
         }
-
-        // 私有 runtime 缺失（老部署 / 未解压）：**这里也不查 root 状态、不调 su**
-        // （launch 会被 DshServerService 监控线程每 5s 调一次，属于后台路径）。
-        // root 部署只在用户/agent 明确触发时走 [launchWithRoot]。
         Log.w(TAG, "[init] 私有 runtime 缺失：走无 root 路径（root 部署需显式触发 launchWithRoot）")
         return launchNoRoot(ctx)
     }
@@ -124,8 +134,7 @@ object RootNodeLauncher {
             return true
         }
         if (isRunning(ctx)) {
-            Log.i(TAG, "[init] start.js 已在运行，跳过启动")
-            return true
+            return handleRunning(ctx)
         }
         if (!RootBootstrap.hasRootCached(ctx) && !RootBootstrap.ensure(ctx)) {
             Log.w(TAG, "[init] 显式 root 启动失败（UNKNOWN/DENIED 且未获授权）")
@@ -190,6 +199,77 @@ object RootNodeLauncher {
         runCatching { conn.disconnect() }
         code in 200..399 && (body.contains("__DSH_BOOT__") || body.contains("/__dshago/"))
     }.getOrDefault(false)
+
+    /**
+     * 运行中服务的来源校验（修复升级残留：旧 APK 的 node 进程仍在跑，复用会导致 Web 会话
+     * `Failed to fetch`）。来源 = 运行中 node 进程的 argv[0]（/proc/<pid>/cmdline）。
+     * 若它来自 /data/app/ 下**非当前 APK** 的安装目录（升级后旧目录已删除，但旧进程 cmdline
+     * 仍指向旧路径），则停止并重启；否则保持原「跳过启动」逻辑。
+     */
+    private fun handleRunning(ctx: Context): Boolean {
+        val stale = staleApkSource(ctx)
+        if (stale != null) {
+            Log.i(
+                TAG,
+                "[init] 检测到旧 APK 残留服务（running=$stale current=${ctx.applicationInfo.nativeLibraryDir}），停止并重启",
+            )
+            restartFromStaleApk(ctx)
+            return true
+        }
+        Log.i(TAG, "[init] 服务来自当前 APK，跳过启动")
+        return true
+    }
+
+    /**
+     * 停掉旧 APK 残留服务（start.js + DSH 子进程，复用 [stopService]），
+     * 有界等待退出（最多 [STALE_STOP_WAIT_MS]、每 [STALE_POLL_MS] 检查一次）后，
+     * 从当前 APK 的私有 runtime 重新启动 node。
+     */
+    private fun restartFromStaleApk(ctx: Context) {
+        restarting = true
+        try {
+            val stopped = stopService(ctx)
+            Log.i(TAG, "[init] 停止旧 APK 残留服务：stopService=$stopped")
+            val deadline = System.currentTimeMillis() + STALE_STOP_WAIT_MS
+            while (System.currentTimeMillis() < deadline && nodePids(ctx).isNotEmpty()) {
+                Thread.sleep(STALE_POLL_MS)
+            }
+            if (nodePids(ctx).isNotEmpty()) {
+                Log.w(TAG, "[init] 旧 APK 残留 node 停止失败（仍存活），仍尝试重启（可能端口冲突）")
+            }
+            val started = startPrivateOrNoRoot(ctx)
+            Log.i(TAG, "[init] 停止并重启完成：started=$started")
+        } finally {
+            restarting = false
+        }
+    }
+
+    /** 当前 APK 安装目录（sourceDir 的父目录，如 /data/app/com.dshago-<hash> 或 /data/app/~~xxx/<pkg>-<hash>）。 */
+    private fun currentApkDir(ctx: Context): String? = runCatching {
+        val src = ctx.applicationInfo.sourceDir
+        if (src.isNullOrBlank()) return null
+        File(src).parentFile?.absolutePath
+    }.getOrNull()
+
+    /** 运行中 node 进程 argv[0]（node 二进制路径）；读不到返回 null。 */
+    private fun nodeArgv0(pid: Int): String? = runCatching {
+        File("/proc/$pid/cmdline").readBytes().toString(Charsets.UTF_8).replace('\u0000', ' ')
+    }.getOrNull()?.trim()?.split(Regex("\\s+"))?.firstOrNull()
+
+    /**
+     * 是否存在来自**旧 APK 安装目录**的 node 残留。升级后旧 APK 目录被删除，但旧 node 进程
+     * 仍在跑，其 argv[0] 仍指向 /data/app/com.dshago-<oldhash>/lib/arm64/libnode.so。
+     * 只要有一个运行中 node 的 argv[0] 位于 /data/app/ 且不属于当前 APK 目录，即视为残留。
+     * @return 残留进程的 argv[0]（用于日志），否则 null
+     */
+    private fun staleApkSource(ctx: Context): String? {
+        val current = currentApkDir(ctx) ?: return null
+        for (pid in nodePids(ctx)) {
+            val argv0 = nodeArgv0(pid) ?: continue
+            if (argv0.startsWith("/data/app/") && !argv0.startsWith("$current/")) return argv0
+        }
+        return null
+    }
 
     // ---------------------------------------------------------------- root 路径
     /**
