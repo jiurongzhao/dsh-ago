@@ -7,7 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** 构建标记：用于确认装机 APK 与源码一致。 */
-const val BUILD_MARKER = "qwen3-fix-20261214"
+const val BUILD_MARKER = "auto-frugal-20261214"
 
 private fun json(vararg pairs: Pair<String, Any?>): org.json.JSONObject {
     val o = org.json.JSONObject()
@@ -1214,7 +1214,10 @@ object LlmGateway {
             mode == "auto" -> {
                 val (m, reason) = sessionMode(body)
                 lastModeReason = reason
-                presetTiles(if (m == "long") "hybrid" else "lean")
+                if (m == "long") {
+                    // 长会话：规则压缩（<1s）优先；省钱/预算耗尽才动用本地 7B/Qwen3（省 token 但慢 30s+）
+                    if (savingMode || exhausted) presetTiles("hybrid") else presetTiles("frugal")
+                } else presetTiles("lean")
             }
             else -> presetTiles(mode)
         }
