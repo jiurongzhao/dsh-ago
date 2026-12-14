@@ -13,63 +13,31 @@
 | 网关并发 | 40 并发 40/40 成功 |
 | 可靠性 | 配置持久化、初始化自愈、90s 健康检查+安全回滚、插件自愈、悬浮窗幂等 |
 
-## 1. 四大旗舰 + 评测底座放大器
+## 1. 旗舰清单（①–⑰ 已验收 / 离线库 / 进行中）
 
-> 说明：下列旗舰为「目标 / 设计指标」，由第三方子智能体实现、root 验收，不标「已完成」。
+> 三态说明：**✅已验收**＝已接网关或真机实测达标；**⚠️离线库**＝纯 Kotlin/ESM 库已提交并评测，但尚未接进网关；**🔄进行中**＝实现或评测仍在跑、未提交。由第三方子智能体实现、root 逐项验收；提交号截至 `d8094e2`。
 
-### ① RAPTOR 分层摘要记忆树
-
-- **卖点**：长会话记忆不再线性膨胀，而是被压缩成可检索的多层摘要树。
-- **借鉴**：RAPTOR——Recursive Abstractive Processing for Tree-Organized Retrieval（Stanford，ICLR 2024）。
-- **我们怎么做**：对会话块聚类→本地小模型逐层抽象摘要→构建树形索引；检索时从根到叶按相似度下钻，命中后再回填原文。
-- **目标指标**：长会话上下文在保持检索精度的前提下，云端 prompt 进一步压缩（目标向 −90% 靠近）；树检索延迟与压缩率解耦。
-- **与小模型互补**：摘要生成由本地 Qwen3-1.7B 在空闲/后台完成，几乎不占云端 token，不打扰大模型推理。
-
-### ② CaMeL 能力控制膜
-
-- **卖点**：把「可信控制流」与「不可信数据」在运行时分离，用 capability 强制策略，prompt 注入下仍守得住边界。
-- **借鉴**：CaMeL——capability-based 防御，围绕 LLM 建保护层、运行时强制 capability 安全策略（Oxford 等，arXiv 2025）；落地为项目自研 `control/hook.mjs` 控制膜。
-- **我们怎么做**：`--import` 注入 DSH 子进程，分档策略、字段级 deny/redact/audit、文件/网络策略与沙箱，不改 vendor。
-- **目标指标**：能力协商覆盖核心工具与数据出口，违规调用拦截（拦截率目标 100%），误拦率可控。
-- **与小模型互补**：本地小模型可做廉价的策略预筛/哨兵，把可疑数据流在进云前先过滤一遍。
-
-### ③ 验证型语义缓存 vCache
-
-- **卖点**：语义缓存不再是「碰运气」——命中结果带形式化正确性保证，错误命中 = 0。
-- **借鉴**：vCache——Verified Semantic Prompt Caching（arXiv:2502.03771，2025）；对照 GPTCache 等「静态阈值」语义缓存。
-- **我们怎么做**：在现有精确缓存之上，用嵌入相似度 + 验证决策策略（对不确定性区域加采样/验证）决定命中与否，把错误率压到用户给定 δ 之下。
-- **目标指标**：错误命中 0（形式化保证），在保证下最大化命中率。
-- **与小模型互补**：本地小模型可承担轻量「等价性/验证」二次确认，进一步压低误命中的尾部风险。
-
-### ④ 免训练投机解码 + KV 量化
-
-- **卖点**：不训模型、不换权重，靠推理期算法把本地 decode 提速。
-- **借鉴**：Prompt Lookup Decoding（Saxena 等，2024）+ KIVI 无训练非对称 2bit KV 量化（Rice/Texas A&M 等，ICML 2024）。
-- **我们怎么做**：用「提示前缀匹配」生成草稿 token 投机验证；KV cache 按 key/value 分布差异做非对称量化，降内存放长上下文。
-- **目标指标**：decode ≥1.5×；KV 内存显著下降，8GB 手机上撑更长会话。
-- **与小模型互补**：直接作用在本地 llama-server 上，让 1.7B 的「脏活」跑得更快更省内存。
-
-### ⑤ 评测底座放大器 RAGAS
-
-- **卖点**：旗舰好不好不靠嘴说，靠一套可复跑的评测底座。
-- **借鉴**：RAGAS——Automated Evaluation of Retrieval Augmented Generation（EACL 2024）。
-- **我们怎么做**：用 RAGAS 类指标（忠实度/答案相关度/上下文召回）搭基准，对①②③的压缩、缓存、记忆改动作前后对比。
-- **目标指标**：每条旗舰改动都出前后对测评测，作为 root 验收的量化证据。
-- **与小模型互补**：评测采样可优先走本地模型，压测评成本。
-
-## 2. Wave2 agent 侧加强（⑥–⑫）
-
-| # | 旗舰 | 借鉴（年份/出处） | 算法/数据结构 | 目标指标 |
+| # | 旗舰 | 借鉴（年份/出处） | 实测 / 验收结果 | 状态 |
 | --- | --- | --- | --- | --- |
-| ⑥ | Memory OS | MemGPT（Berkeley，2023）+ 双时态图谱 | 分级存储分页、事件/知识双图 | 长程记忆召回与上下文越界控制 |
-| ⑦ | Context Curator + Radix 前缀缓存 | Manus 上下文策展、SGLang RadixAttention（NeurIPS 2024） | Radix Tree 前缀共享、上下文裁剪 | 重复前缀零重算、curated 上下文更小 |
-| ⑧ | Tool RAG + DAG | Gorilla（NeurIPS 2024）、LLMCompiler（ICML 2024） | 工具检索 + DAG 拓扑并行 | 工具选择准确率、并行调用延迟下降 |
-| ⑨ | 技能库 | Voyager（2023）、ExpeL（AAAI 2024）、AWM（2024） | 技能代码库 + 经验教训库 | 复用成功率、跨任务迁移 |
-| ⑩ | Bandit 路由 + Local Sentinel | RouteLLM（ICLR 2025）、Hybrid LLM（ICLR 2024）、Conformal、SLM-as-guard | LinUCB/Thompson + 保形预测 | 成本-质量帕累托、路由错误率下降 |
-| ⑪ | Contract Net 多智能体 | Contract Net Protocol（Smith，1980） | 任务招标/中标/执行 | 分工成功率、冗余派活降低 |
-| ⑫ | OTel GenAI 可观测性 | OpenTelemetry GenAI 语义约定（2024–2025） | span/指标/日志 + token 记账 | 端到端链路可追踪、成本可归因 |
+| ① | 验证型语义缓存 vCache | vCache（arXiv:2502.03771） | LlmGateway 已接：top1/top2 边际 + 极性签名；默认 `semanticVerify=true, minSim=0.92, margin=0.04`；probe/cache 计数与 config 持久化；LlmGateway 与 UpdateControlServer 端点已提交 | ✅已验收 |
+| ② | 免训练投机解码 + KV 量化 | Prompt Lookup Decoding、KIVI（ICML 2024） | KV 量化 q8_0/q4_0 + ubatch 512 + threads 6 默认开启，真机手工启动 health=200；Prompt Lookup flag 当前设备二进制不支持、默认关闭 | ✅已验收 |
+| ③ | RAPTOR 分层摘要记忆树 | RAPTOR（ICLR 2024） | Kotlin 库 `RaptorMemory.kt` 已提交；评测 top-1 召回 3/3、token −91%（267→25） | ⚠️离线库 |
+| ④ | CaMeL 能力控制膜 | CaMeL（arXiv 2025）、Spotlighting | 已提交（capability-engine/policy/hook + 10 单测；pro/deep 生效、fail-open）；security-eval 基线 11/17，6 漏拦由 harden 加固中 | ⚠️已提交（加固中） |
+| ⑤ | 评测底座放大器 | RAGAS（EACL 2024） | `scripts/evals` dry-run 通过；bench 套件 dry-run：custom 2159 / lean −49% / frugal −44% / hybrid −78%；本地 prefill 109–126 tok/s、decode 24 tok/s | ✅已验收 |
+| ⑥ | Memory OS | MemGPT（Berkeley 2023）+ 双时态图谱 | 与③同库：分级存储分页、事件/知识双图 | ⚠️离线库 |
+| ⑦ | Context Curator + Radix 前缀缓存 | Manus、SGLang RadixAttention（NeurIPS 2024） | Radix 稳定前缀 84.7–91.6% vs 重排 8–9%；token 节省 1505–6530 | ✅已验收 |
+| ⑧ | Tool RAG + DAG | Gorilla（NeurIPS 2024）、LLMCompiler（ICML 2024） | top-3 命中 5/5，token 节省 70% | ✅已验收 |
+| ⑨ | 技能库 | Voyager（2023）、ExpeL（AAAI 2024）、AWM（2024） | 5/5 命中，测试 5/5 | ✅已验收 |
+| ⑩ | Bandit 路由 + Local Sentinel | RouteLLM（ICLR 2025）、Hybrid LLM（ICLR 2024）、Conformal、SLM-as-guard | LinUCB 净奖励 0.679 vs fixed-cloud 0.651；Sentinel 拦截 10/10、误伤 0/10（security-eval 独立集 17 条） | ✅已验收 |
+| ⑪ | Contract Net 多智能体 | Contract Net Protocol（Smith 1980） | makespan −17.9%、成本 −20%（vs 静态均分） | ✅已验收 |
+| ⑫ | OTel GenAI 可观测性 | OpenTelemetry GenAI 语义约定（2024–2025） | 6/6 断言、成本归因精确、CUSUM 检出漂移 | ✅已验收 |
+| ⑬ | 次模压缩 | Nemhauser 次模贪心（1978） | CELF 覆盖率 60.3% vs 首尾截断 35.3%（→1.7×），冗余更低 | ⚠️离线库 |
+| ⑭ | 缓存索引与淘汰 | S3-FIFO、TinyLFU | 命中率 LRU 64.45% → S3-FIFO 67.10% → TinyLFU 70.50%；反极性误命中已由①语义/极性门控补上 | ⚠️离线库 |
+| ⑮ | Local Verifier | Conformal、logprob 校准 | 事实召回/精确 100%；注入拦截 100%、误伤 0；logprob 校准（a=2.27, b=−1.23） | ⚠️离线库 |
+| ⑯ | SPRT 级联 + 预算 Pacing | Wald SPRT、Online Knapsack、PID | 本地 70% 正确时成本 200→55、acc 73.5%；PID 预算超支 +100%→0% | ⚠️离线库 |
+| ⑰ | Query-aware 压缩 + 预算 DP | LongLLMLingua、Provence、Lost in the Middle | 已提交（query-aware 选句命中 97.5%/冗余 35.6%；预算DP 59.2%/24.3%）；离线库未接线；与⑬互补 | ⚠️离线库 |
 
-## 3. 经典数据结构 / 算法清单
+## 2. 经典数据结构 / 算法清单
 
 | 结构 / 算法 | 用途 |
 | --- | --- |
@@ -85,7 +53,7 @@
 | LinUCB / Thompson Sampling | 多臂老虎机：路由/模式在线选择，探索-利用平衡 |
 | CUSUM / EWMA | 变化点/异常检测：健康检查、流量异常、模型漂移预警 |
 
-## 4. 定位对比（纯官方 vs 纯本地 vs DSH AGO）
+## 3. 定位对比（纯官方 vs 纯本地 vs DSH AGO）
 
 | 维度 | 纯官方（云端 DSH） | 纯本地（单机小模型） | DSH AGO（混合） |
 | --- | --- | --- | --- |
@@ -96,10 +64,10 @@
 | 安全边界 | 云端策略 | 本地可控 | 控制膜 + 哨兵 + capability |
 | 隐私 | 数据出网 | 数据全本地 | 敏感路径可留本地、按需出网 |
 
-## 5. 约束（写作与验收边界）
+## 4. 约束（写作与验收边界）
 
 1. **不训练**：一切旗舰都是推理期算法/工程，不改权重、不微调，避免越界承诺。
 2. **8GB 手机**：内存、存储、发热是硬约束，指标须以真机实测为准，不引用云机/桌面数值。
-3. **第三方子智能体开发 + root 验收**：旗舰实现由子智能体负责，root 逐项验收；本文只写「目标/设计指标」，落地后回填「实测」。
+3. **第三方子智能体开发 + root 验收**：旗舰实现由子智能体负责，root 逐项验收；已验收项回填实测数字，未接线项标「离线库」，④CaMeL 已提交（策略加固中），⑰Query-aware 已提交（离线库）。
 
 > 关联：实测细节见 [`docs/INDEX.md`](INDEX.md) 各分类；论文对照见 [`docs/REFERENCES.md`](REFERENCES.md)。

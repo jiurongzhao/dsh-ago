@@ -1,6 +1,6 @@
 # 文档总索引（docs/INDEX）
 
-本索引收录 `docs/` 下的全部 75 篇 Markdown 文档（不含本索引自身），按主题分为 8 类，每篇给出一句话说明与状态标签。内容概括均依据各文档正文或文档头部的状态说明，未做推测性补充。
+本索引收录 `docs/` 下的全部 94 篇 Markdown 文档（不含本索引自身），按主题分为 9 类，每篇给出一句话说明与状态标签。内容概括均依据各文档正文或文档头部的状态说明，未做推测性补充。
 
 ## 状态标签说明
 
@@ -14,8 +14,9 @@
 
 1. 先读 **入门与总览**：`FIRST-RUN.md` → `KNOWN-LIMITS.md` → `FEATURES.md`，快速了解项目边界与当前功能入口。
 2. 需要运行/构建/排障时，按需查 **运行时、初始化与自愈**、**构建、发布与更新**、**测试、验收与排障**。
-3. 需要改代码或扩展能力时，读 **架构与设计**、**agent 插件与控制膜**、**本地模型与网关**。
-4. **历史与实验** 仅在追溯旧方案、旧决策或被废弃实现时阅读，不要作为当前行为依据。
+3. 需要改代码或扩展能力时，读 **架构与设计**、**agent 插件与控制膜**、**本地模型与网关**、**旗舰算法与评测底座**。
+4. 评估或复现旗舰算法时，读 **旗舰算法与评测底座** 的三态标注（已验收 / 离线库未接线 / 进行中），接线状态以 `HIGHLIGHTS.md` 与各文档正文为准。
+5. **历史与实验** 仅在追溯旧方案、旧决策或被废弃实现时阅读，不要作为当前行为依据。
 
 ---
 
@@ -68,7 +69,42 @@
 - [OPTIMIZATION-200.md](OPTIMIZATION-200.md) — 200 条云手机本地推理性能加强清单与可行性标注。 `legacy`
 - [PLAN-200.md](PLAN-200.md) — 基于 200 条清单的分波执行计划、验收证据与状态。 `legacy`
 
-## 5. agent 插件与控制膜
+## 5. 旗舰算法与评测底座（①–⑰）
+
+> 三态：**已验收**（已接网关 / 真机实测）、**离线库未接线**（纯 Kotlin/ESM 库已提交并评测，尚未接进网关）、**进行中**（实现/评测在跑）。本类全部标 `active`，接线状态以本段与各文档正文为准；①–⑰ 实测汇总见 [`HIGHLIGHTS.md`](HIGHLIGHTS.md)。
+
+**总览与草稿**
+
+- [HIGHLIGHTS.md](HIGHLIGHTS.md) — ①–⑰ 旗舰亮点与论文/项目映射，含实测数字与三态汇总。 `active`
+- [README-HIGHLIGHTS-DRAFT.md](README-HIGHLIGHTS-DRAFT.md) — README「核心亮点」重写草稿（已同步为已验收版本）。 `active`
+
+**已验收（已接网关 / 真机实测）**
+
+- [VERIFIED-CACHE.md](VERIFIED-CACHE.md) — ① 验证型语义缓存 vCache：top1/top2 边际 + 极性签名，默认 `semanticVerify=true, minSim=0.92, margin=0.04`；LlmGateway 与 UpdateControlServer 端点已提交。 `active`
+- [SPECULATIVE-DECODE.md](SPECULATIVE-DECODE.md) — ② 免训练投机解码 + KV 量化：q8_0/q4_0 + ubatch 512 + threads 6 默认开启，真机 health=200；Prompt Lookup 当前设备二进制不支持、默认关闭。 `active`
+- [CONTEXT-CURATOR.md](CONTEXT-CURATOR.md) — ⑦ Context Curator + Radix 前缀缓存：稳定前缀 84.7–91.6% vs 重排 8–9%，token 节省 1505–6530。 `active`
+- [TOOL-RAG.md](TOOL-RAG.md) — ⑧ Tool RAG + 工具调用 DAG：top-3 命中 5/5，token 节省 70%。 `active`
+- [SKILLS-LIBRARY.md](SKILLS-LIBRARY.md) — ⑨ 技能库 `@dshago/dshago-skills`：5/5 命中，测试 5/5。 `active`
+- [SENTINEL-BANDIT.md](SENTINEL-BANDIT.md) — ⑩ Bandit 路由 + Local Sentinel：LinUCB 净奖励 0.679 vs fixed-cloud 0.651；Sentinel 拦截 10/10、误伤 0/10。 `active`
+- [MULTIAGENT-TEAM.md](MULTIAGENT-TEAM.md) — ⑪ Contract Net 多智能体：makespan −17.9%、成本 −20%（vs 静态均分）。 `active`
+- [OBSERVABILITY.md](OBSERVABILITY.md) — ⑫ OTel GenAI 可观测性：6/6 断言、成本归因、CUSUM 漂移检出。 `active`
+- [EVAL-HARNESS.md](EVAL-HARNESS.md) — ⑤ 评测底座 `scripts/evals`：dry-run 通过；本地 prefill 109–126 tok/s、decode 24 tok/s。 `active`
+- [BENCH-SUITE.md](BENCH-SUITE.md) — ⑤ 统一基准套件 `scripts/bench`：custom 2159 / lean −49% / frugal −44% / hybrid −78% dry-run。 `active`
+
+**离线库未接线（已提交并评测）**
+
+- [MEMORY-OS.md](MEMORY-OS.md) — ③⑥ RAPTOR + Memory OS：top-1 召回 3/3、token −91%（267→25）；`RaptorMemory.kt` 已提交、尚未接进网关。 `active`
+- [CACHE-INDEX.md](CACHE-INDEX.md) — ⑭ 缓存索引与淘汰：LRU 64.45% → S3-FIFO 67.10% → TinyLFU 70.50%；反极性误命中已由①语义/极性门控补上。 `active`
+- [LOCAL-VERIFIER.md](LOCAL-VERIFIER.md) — ⑮ Local Verifier：事实召回/精确 100%、注入拦截 100%、误伤 0、logprob 校准；离线库未接线。 `active`
+- [SUBMODULAR-COMPRESS.md](SUBMODULAR-COMPRESS.md) — ⑬ 次模压缩 `SubmodularCompressor.kt`：CELF 覆盖率 60.3% vs 首尾截断 35.3%（→1.7×）；离线库未接线。 `active`
+- [SPRT-CASCADE.md](SPRT-CASCADE.md) — ⑯ SPRT 级联 + 预算 Pacing：本地 70% 正确时成本 200→55、acc 73.5%；PID 预算超支 +100%→0%；离线库未接线。 `active`
+
+**进行中**
+
+- [QUERY-AWARE-COMPRESS.md](QUERY-AWARE-COMPRESS.md) — ⑰ Query-aware 压缩 + 预算 DP：已提交，离线库未接线（选句 97.5%/冗余 35.6%，预算DP 59.2%/24.3%）；与⑬次模覆盖互补。 `active`
+- [SECURITY-EVAL.md](SECURITY-EVAL.md) — 提示注入防御评测 `scripts/security-eval`：static 17/17、membrane 基线 11/17，6 个漏拦策略加固中（harden）。 `active`
+
+## 6. agent 插件与控制膜
 
 - [REASONING-MODES.md](REASONING-MODES.md) — 官方设置页「推理模型」四档位插件及其与官方推理等级分离的设计。 `active`
 - [AGENT-AUTO-MODE.md](AGENT-AUTO-MODE.md) — 推理档位自动判定纯函数、预览/开关接口与健康观测。 `active`
@@ -82,7 +118,7 @@
 - [DEEP-CONTROL.md](DEEP-CONTROL.md) — 深控落地总览：四档策略到审计、PM、cgroup、rlimit、seccomp、ptrace。 `active`
 - [MODULE-HOOK.md](MODULE-HOOK.md) — L2 控制层实验性 PoC：Node ESM 加载钩子包装 vendor 导出点。 `active`
 
-## 6. 构建、发布与更新
+## 7. 构建、发布与更新
 
 - [BUILD.md](BUILD.md) — 从零构建并安装 APK 的完整步骤、外部产物准备与验证清单。 `active`
 - [MANUAL-BUILD.md](MANUAL-BUILD.md) — 不使用 Gradle 的手工 APK 构建流程与踩坑记录。 `active`
@@ -100,13 +136,13 @@
 - [UPDATE-DRILL.md](UPDATE-DRILL.md) — `update-vendor.sh` 链路历史演练实测存档（含旧终端注入上下文）。 `legacy`
 - [KERNEL-OPTIONS.md](KERNEL-OPTIONS.md) — 更换 WebView/Chromium 内核的四方案对比与网络/设备实测可达性记录。 `legacy`
 
-## 7. 测试、验收与排障
+## 8. 测试、验收与排障
 
 - [VERIFY.md](VERIFY.md) — `server/start.js` 反代链路的离线冒烟验证记录（假上游 + 真实 vendor）。 `active`
 - [REGRESSION.md](REGRESSION.md) — v0.3.34 真机回归记录与逐项验收结果。 `active`
 - [ACCEPTANCE-acme-gateway.md](ACCEPTANCE-acme-gateway.md) — 第三方 API provider（acme-gateway）接入与双线委托验收清单（密钥已脱敏）。 `active`
 
-## 8. 历史与实验（legacy / 已废弃）
+## 9. 历史与实验（legacy / 已废弃）
 
 - [HANDOFF.md](HANDOFF.md) — 2026-12-09 交接快照：当时架构、验证命令与给接手者的建议。 `legacy`
 - [ONBOARDING.md](ONBOARDING.md) — 已删除的原生登录页（`OnboardingActivity`）实现与设计对照留档。 `deprecated`

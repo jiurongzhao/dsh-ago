@@ -39,7 +39,7 @@
 | `tools/` | DSH hybrid provider 配置模板、llama.cpp 工具调用 schema/校验工具 |
 | `runtime/` | 运行时更新清单（`manifest.json` 与签名） |
 | `configs/`、`kernel/` | 终端调优配置、浏览器内核清单 |
-| `docs/` | 约 75 篇设计与实测文档（总索引见 [`docs/INDEX.md`](docs/INDEX.md)） |
+| `docs/` | 约 94 篇设计与实测文档（总索引见 [`docs/INDEX.md`](docs/INDEX.md)） |
 | `LICENSE`、`NOTICE` | 第三方代码许可证全文、来源/版本/非官方声明 |
 
 > **仓库不存放体积产物**：`vendor/`、`node_modules/`、`runtime.tar.gz/.zst`、模型 GGUF 等都在 `.gitignore` 中，由构建脚本或 Release 资产提供；详见 [`docs/BUILD.md`](docs/BUILD.md)、[`docs/MANUAL-BUILD.md`](docs/MANUAL-BUILD.md)。
@@ -59,6 +59,29 @@
 | **自愈与事务升级** | `.initialized` 标记校验 runtime 完整性；启动/升级健康检查 90s；失败先停服务再安全回滚；`@dshago` 插件自动投放；5s 看门狗守护 |
 | **按需权限** | 启动与后台零权限弹窗、零 `su` 探测；权限入口只在需要时由用户点击触发；无障碍服务默认空实现 |
 
+### 旗舰算法与评测底座（①–⑰）
+
+> 由第三方子智能体实现、root 逐项验收；三态：**✅已验收**（已接网关/真机实测）、**⚠️离线库**（纯 Kotlin/ESM 库已提交并评测、尚未接进网关）、**🔄进行中**。实测汇总见 [`docs/HIGHLIGHTS.md`](docs/HIGHLIGHTS.md)。
+
+| # | 旗舰 | 实测 / 验收 | 状态 |
+| --- | --- | --- | --- |
+| ① | 验证型语义缓存 vCache | LlmGateway 已接：top1/top2 边际 + 极性签名；默认 `semanticVerify=true, minSim=0.92, margin=0.04`；probe/cache 计数与 config 持久化 | ✅已验收 |
+| ② | 免训练投机解码 + KV 量化 | KV 量化 q8_0/q4_0 + ubatch 512 + threads 6 默认开启，真机 health=200；Prompt Lookup 当前设备二进制不支持、默认关闭 | ✅已验收 |
+| ③⑥ | RAPTOR + Memory OS | top-1 召回 3/3、token −91%（267→25） | ⚠️离线库 |
+| ④ | CaMeL 能力控制膜 | capability-engine + policy + hook 接入已提交（10 单测）；security-eval 基线 11/17、6 个漏拦由 harden 策略加固中 | ⚠️已提交（加固中） |
+| ⑤ | 评测底座 | `scripts/evals` dry-run 通过；bench 套件 custom 2159 / lean −49% / frugal −44% / hybrid −78%；本地 prefill 109–126、decode 24 tok/s | ✅已验收 |
+| ⑦ | Context Curator + Radix | 稳定前缀 84.7–91.6% vs 重排 8–9%；token 节省 1505–6530 | ✅已验收 |
+| ⑧ | Tool RAG + DAG | top-3 命中 5/5，token 节省 70% | ✅已验收 |
+| ⑨ | 技能库 | 5/5 命中，测试 5/5 | ✅已验收 |
+| ⑩ | Bandit 路由 + Sentinel | LinUCB 净奖励 0.679 vs fixed-cloud 0.651；Sentinel 拦截 10/10、误伤 0/10 | ✅已验收 |
+| ⑪ | Contract Net 多智能体 | makespan −17.9%、成本 −20% | ✅已验收 |
+| ⑫ | OTel 可观测性 | 6/6 断言、成本归因、CUSUM 漂移检出 | ✅已验收 |
+| ⑬ | 次模压缩 | CELF 覆盖率 60.3% vs 首尾截断 35.3%（→1.7×） | ⚠️离线库 |
+| ⑭ | 缓存索引与淘汰 | LRU 64.45% → S3-FIFO 67.10% → TinyLFU 70.50%；反极性误命中由①门控补上 | ⚠️离线库 |
+| ⑮ | Local Verifier | 事实召回/精确 100%；注入拦截 100%、误伤 0；logprob 校准 | ⚠️离线库 |
+| ⑯ | SPRT 级联 + Pacing | 本地 70% 正确时成本 200→55、acc 73.5%；PID 预算超支 +100%→0% | ⚠️离线库 |
+| ⑰ | Query-aware 压缩 + 预算 DP | 已提交（query-aware 选句命中 97.5%、冗余 35.6%；预算DP 59.2%/24.3%）；离线库未接线 | ⚠️离线库 |
+
 ---
 
 ## 功能全景表
@@ -71,6 +94,8 @@
 | 首启与引擎升级 | 优先 zstd 解压、回退 gzip；事务换入 `runtime.next`/`runtime.prev`；健康检查 90s；失败回滚 | `FirstRunInitializer.kt` | [`docs/FIRST-RUN.md`](docs/FIRST-RUN.md)、[`docs/ENGINE-UPGRADE.md`](docs/ENGINE-UPGRADE.md) |
 | 本地小模型 | Qwen3-1.7B-Instruct UD-Q4_K_XL；`llama-server` 管理；`files/llm/`；动态驻留/空载卸载/内存守卫 | `LlmEngine.kt`、`FirstRunInitializer.ensureBundledModel` | [`docs/LOCAL-RESIDENCY.md`](docs/LOCAL-RESIDENCY.md)、[`docs/MODES.md`](docs/MODES.md) |
 | App 内 LLM 网关 | OpenAI 兼容入口 `/llm/gateway/v1/chat/completions`；路由、预算、限速、缓存、共享计划、监督者 | `LlmGateway.kt`、`UpdateControlServer.kt` | [`docs/DSH-HYBRID-PROVIDER.md`](docs/DSH-HYBRID-PROVIDER.md)、[`docs/SUPERVISOR.md`](docs/SUPERVISOR.md) |
+| 验证型语义缓存 | top1/top2 边际 + 极性签名门控；默认 `semanticVerify=true, minSim=0.92, margin=0.04`；probe/cache 计数与 config 持久化 | `LlmGateway.kt`、`UpdateControlServer.kt` | [`docs/VERIFIED-CACHE.md`](docs/VERIFIED-CACHE.md) |
+| 投机解码 + KV 量化 | KV 量化 q8_0/q4_0 + ubatch 512 + threads 6 默认开启；Prompt Lookup 当前设备二进制不支持、默认关闭 | `LlmEngine.kt` | [`docs/SPECULATIVE-DECODE.md`](docs/SPECULATIVE-DECODE.md) |
 | 推理档位插件 | 官方设置页四档「推理模型」选择器；持久化 `control/profile.json`；自动判定预览与开关 | `plugin/dshago-reasoning-modes/`、`server/start.js` | [`docs/REASONING-MODES.md`](docs/REASONING-MODES.md)、[`docs/AGENT-AUTO-MODE.md`](docs/AGENT-AUTO-MODE.md) |
 | Linux 环境 | 内嵌 `proot + Alpine` rootfs；设置页状态行与重置；Linux 探测/基准接口 | `plugin/dshago-linux/`、`LinuxEnvironment.kt`、`linux-payload.tar.gz` | [`docs/PROOT-DEEP-OPTIMIZE.md`](docs/PROOT-DEEP-OPTIMIZE.md) |
 | 控制膜 / 深控 | 四档策略、审计轮转、文件/网络策略、per-session 沙箱、ptrace/seccomp/rlimit/cgroup/fuse | `control/`、`server/start.js` | [`control/README.md`](control/README.md)、[`docs/DEEP-CONTROL.md`](docs/DEEP-CONTROL.md)、[`docs/DATA-MEMBRANE.md`](docs/DATA-MEMBRANE.md) |
@@ -415,7 +440,7 @@ App 内网关监听 `127.0.0.1:18091`（基址，占用时顺延），提供 Ope
 
 ## 文档索引
 
-完整文档总索引见 **[`docs/INDEX.md`](docs/INDEX.md)**（收录 `docs/` 下全部 75 篇 Markdown 文档，按主题分类并标注 `active` / `legacy` / `deprecated` 状态；以下为精选快捷入口）。
+完整文档总索引见 **[`docs/INDEX.md`](docs/INDEX.md)**（收录 `docs/` 下全部 94 篇 Markdown 文档，按主题分类并标注 `active` / `legacy` / `deprecated` 状态；以下为精选快捷入口）。
 
 **上手与限制**
 
@@ -434,6 +459,15 @@ App 内网关监听 `127.0.0.1:18091`（基址，占用时顺延），提供 Ope
 - [`docs/DSH-HYBRID-PROVIDER.md`](docs/DSH-HYBRID-PROVIDER.md)：把 DSH 接到 App 内网关
 - [`docs/SUPERVISOR.md`](docs/SUPERVISOR.md)：云端深控本地模型（监督者协议）
 - [`docs/PROTOCOL-SCP.md`](docs/PROTOCOL-SCP.md)：共享上下文协议
+
+**旗舰算法与评测底座**
+
+- [`docs/HIGHLIGHTS.md`](docs/HIGHLIGHTS.md)：①–⑰ 旗舰亮点与实测/三态总览
+- [`docs/VERIFIED-CACHE.md`](docs/VERIFIED-CACHE.md)、[`docs/SPECULATIVE-DECODE.md`](docs/SPECULATIVE-DECODE.md)：语义缓存、投机解码 + KV 量化（✅已接网关）
+- [`docs/MEMORY-OS.md`](docs/MEMORY-OS.md)、[`docs/SPRT-CASCADE.md`](docs/SPRT-CASCADE.md)、[`docs/CACHE-INDEX.md`](docs/CACHE-INDEX.md)、[`docs/LOCAL-VERIFIER.md`](docs/LOCAL-VERIFIER.md)、[`docs/SUBMODULAR-COMPRESS.md`](docs/SUBMODULAR-COMPRESS.md)：离线库（已提交并评测、尚未接网关）
+- [`docs/CONTEXT-CURATOR.md`](docs/CONTEXT-CURATOR.md)、[`docs/TOOL-RAG.md`](docs/TOOL-RAG.md)、[`docs/SKILLS-LIBRARY.md`](docs/SKILLS-LIBRARY.md)、[`docs/SENTINEL-BANDIT.md`](docs/SENTINEL-BANDIT.md)、[`docs/MULTIAGENT-TEAM.md`](docs/MULTIAGENT-TEAM.md)、[`docs/OBSERVABILITY.md`](docs/OBSERVABILITY.md)：已验收旗舰
+- [`docs/EVAL-HARNESS.md`](docs/EVAL-HARNESS.md)、[`docs/BENCH-SUITE.md`](docs/BENCH-SUITE.md)：评测底座与统一基准套件
+- [`docs/SECURITY-EVAL.md`](docs/SECURITY-EVAL.md)、[`docs/QUERY-AWARE-COMPRESS.md`](docs/QUERY-AWARE-COMPRESS.md)：提示注入评测 / Query-aware 压缩（进行中）
 
 **agent 侧与控制膜**
 
