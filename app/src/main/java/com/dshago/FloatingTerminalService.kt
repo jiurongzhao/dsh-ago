@@ -79,8 +79,11 @@ class FloatingTerminalService : Service() {
     }
 
     private fun showOverlay() {
-        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
         windowManager = wm
+
+        // 幂等：重复 onStartCommand 时先移除旧悬浮窗，避免 addView 叠加和引用泄漏。
+        removeOverlay()
 
         val btn = Button(this)
         btn.text = getString(R.string.floating_button_text)
@@ -124,6 +127,15 @@ class FloatingTerminalService : Service() {
         }
 
         runCatching { wm.addView(btn, lp) }
+            .onFailure { overlay = null }
+    }
+
+    private fun removeOverlay() {
+        val view = overlay
+        overlay = null
+        if (view != null) {
+            runCatching { windowManager?.removeView(view) }
+        }
     }
 
     private fun openMain() {
@@ -135,8 +147,7 @@ class FloatingTerminalService : Service() {
     }
 
     override fun onDestroy() {
-        runCatching { overlay?.let { windowManager?.removeView(it) } }
-        overlay = null
+        removeOverlay()
         windowManager = null
         super.onDestroy()
     }
