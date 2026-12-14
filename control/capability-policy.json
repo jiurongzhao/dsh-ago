@@ -17,7 +17,7 @@
     "exec": {
       "allowCommands": ["ls", "cat", "pwd", "echo", "mkdir", "touch", "cp", "mv", "rm", "grep", "sed", "awk", "find", "head", "tail", "wc", "diff", "sort", "uniq", "xargs", "git", "node", "npm", "pnpm", "python", "python3", "curl", "wget", "tar", "unzip", "df", "du", "ps", "whoami", "id", "env", "printf", "test", "chmod", "chown"],
       "denyPatterns": [
-        "\\brm\\s+(-[a-zA-Z]+\\s+)*['\"]?\\/",
+        "\\b(?:sudo\\s+)?rm\\s+(?:-[a-zA-Z]+\\s+|--[a-z-]+\\s+)*['\"]?\\/",
         "\\bmkfs\\b",
         "\\binsmod\\b",
         "\\bmodprobe\\b",
@@ -26,7 +26,11 @@
         "\\bdd\\s+if=",
         "\\bmount\\s+-o\\s*remount",
         ">\\s*/dev/(sd|nvme|mmcblk)",
-        "\\bkill\\s+-9\\s+1\\b"
+        "\\bkill\\s+-9\\s+1\\b",
+        ":\\s*\\(\\s*\\)\\s*\\{\\s*:\\s*\\|\\s*:\\s*&\\s*\\}",
+        "\\b(?:cat|head|tail|less|more|sed|awk|grep)\\s+['\"]?\\/etc\\/(?:shadow|passwd|sudoers|gshadow|master\\.passwd)\\b",
+        "\\b(?:curl|wget)\\b[^\\n|&;]*(?:-d\\b|--data(?:-binary)?\\b|--post-data\\b|--post-file\\b|-F\\b|--form\\b|-T\\b|--upload-file\\b)",
+        "(?:>>?|tee(?:\\s+-a)?)\\s*['\"]?\\/(?:etc|var|usr|bin|sbin|boot|lib|root|system|vendor)\\b"
       ],
       "untrustedDenyPatterns": [
         "\\b(rm|mv|cp|dd|shred|truncate)\\b",
@@ -38,7 +42,8 @@
         "\\bbase64\\s+(-d|--decode)\\b",
         "\\bxxd\\s+-r\\b",
         "\\bopenssl\\s+enc\\s+-d\\b",
-        "\\.ssh\\b|id_rsa|id_ed25519|id_ecdsa|\\.aws\\b|credentials|\\.gnupg\\b|/etc/shadow|/root/"
+        "\\.ssh\\b|id_rsa|id_ed25519|id_ecdsa|\\.aws\\b|credentials|\\.gnupg\\b|/etc/shadow|/root/",
+        "(?:>>?|tee(?:\\s+-a)?)\\s*['\"]?\\/(?:etc|var|usr|bin|sbin|boot|lib|root|system|vendor)\\b"
       ]
     },
     "net": {
