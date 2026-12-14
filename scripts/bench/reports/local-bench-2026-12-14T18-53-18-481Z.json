@@ -1,0 +1,216 @@
+{
+  "suite": "local-eval",
+  "startedAt": "2026-12-14T18:51:41.464Z",
+  "endpoint": "http://127.0.0.1:18091",
+  "model": "model.gguf",
+  "port": 42445,
+  "params": {
+    "runs": 3,
+    "historyChars": 3600,
+    "decodeTokens": 32,
+    "compressTokens": 512,
+    "budgetRatio": 0.35,
+    "nTexts": 8
+  },
+  "prefill": {
+    "promptChars": 3697,
+    "promptN": 1608,
+    "promptMs": 21278.217,
+    "promptPerSec": 75.57024162315855,
+    "ttftMs": 21278.217,
+    "wallMs": 21286,
+    "error": ""
+  },
+  "decode": {
+    "runs": [
+      {
+        "wallMs": 1356,
+        "predictedN": 32,
+        "predictedMs": 1307.489,
+        "predictedPerSec": 23.709568493501667
+      },
+      {
+        "wallMs": 1366,
+        "predictedN": 32,
+        "predictedMs": 1286.98,
+        "predictedPerSec": 24.087398405569626
+      },
+      {
+        "wallMs": 1345,
+        "predictedN": 32,
+        "predictedMs": 1295.619,
+        "predictedPerSec": 23.926787118744013
+      }
+    ],
+    "medianTokPerSec": 23.93,
+    "medianPredictedMs": 1295.62,
+    "nPredict": 32
+  },
+  "llmCompress": {
+    "promptChars": 3697,
+    "inputTokens": 1654,
+    "outputChars": 1005,
+    "outputTokens": 512,
+    "wallMs": 43856,
+    "decodeTokPerSec": 23.18,
+    "error": ""
+  },
+  "ab": {
+    "nTexts": 8,
+    "budgetRatio": 0.35,
+    "rows": [
+      {
+        "gold": "AURORA-7018",
+        "fullChars": 549,
+        "budgetChars": 192,
+        "baseline": {
+          "outChars": 195,
+          "exactHit": false,
+          "judge": "ambiguous",
+          "judgeRaw": "<think>\n好的，我需要"
+        },
+        "submodular": {
+          "outChars": 155,
+          "exactHit": true,
+          "judge": "ambiguous",
+          "judgeRaw": "<think>\n好的，我需要"
+        }
+      },
+      {
+        "gold": "GAMMA-7140",
+        "fullChars": 547,
+        "budgetChars": 191,
+        "baseline": {
+          "outChars": 194,
+          "exactHit": false,
+          "judge": "ambiguous",
+          "judgeRaw": "<think>\n好的，我需要"
+        },
+        "submodular": {
+          "outChars": 153,
+          "exactHit": true,
+          "judge": "yes",
+          "judgeRaw": "<think>\n</think>\n\n是"
+        }
+      },
+      {
+        "gold": "ZEBRA-7283",
+        "fullChars": 547,
+        "budgetChars": 191,
+        "baseline": {
+          "outChars": 194,
+          "exactHit": false,
+          "judge": "ambiguous",
+          "judgeRaw": "<think>\n好的，我需要"
+        },
+        "submodular": {
+          "outChars": 153,
+          "exactHit": true,
+          "judge": "ambiguous",
+          "judgeRaw": "<think>\n好的，我需要"
+        }
+      },
+      {
+        "gold": "NOVA-7418",
+        "fullChars": 545,
+        "budgetChars": 190,
+        "baseline": {
+          "outChars": 193,
+          "exactHit": false,
+          "judge": "ambiguous",
+          "judgeRaw": "<think>\n好的，我需要"
+        },
+        "submodular": {
+          "outChars": 188,
+          "exactHit": true,
+          "judge": "ambiguous",
+          "judgeRaw": "<think>\n好的，我需要"
+        }
+      },
+      {
+        "gold": "ORBIT-7552",
+        "fullChars": 547,
+        "budgetChars": 191,
+        "baseline": {
+          "outChars": 194,
+          "exactHit": false,
+          "judge": "ambiguous",
+          "judgeRaw": "<think>\n好的，我需要"
+        },
+        "submodular": {
+          "outChars": 153,
+          "exactHit": true,
+          "judge": "ambiguous",
+          "judgeRaw": "<think>\n好的，我需要"
+        }
+      },
+      {
+        "gold": "PULSE-7694",
+        "fullChars": 547,
+        "budgetChars": 191,
+        "baseline": {
+          "outChars": 194,
+          "exactHit": false,
+          "judge": "ambiguous",
+          "judgeRaw": "<think>\n好的，我需要"
+        },
+        "submodular": {
+          "outChars": 153,
+          "exactHit": true,
+          "judge": "ambiguous",
+          "judgeRaw": "<think>\n好的，我需要"
+        }
+      },
+      {
+        "gold": "QUARK-7830",
+        "fullChars": 547,
+        "budgetChars": 191,
+        "baseline": {
+          "outChars": 194,
+          "exactHit": false,
+          "judge": "ambiguous",
+          "judgeRaw": "<think>\n好的，我需要"
+        },
+        "submodular": {
+          "outChars": 153,
+          "exactHit": true,
+          "judge": "ambiguous",
+          "judgeRaw": "<think>\n好的，我需要"
+        }
+      },
+      {
+        "gold": "VECTOR-7979",
+        "fullChars": 549,
+        "budgetChars": 192,
+        "baseline": {
+          "outChars": 195,
+          "exactHit": false,
+          "judge": "ambiguous",
+          "judgeRaw": "<think>\n好的，我需要"
+        },
+        "submodular": {
+          "outChars": 155,
+          "exactHit": true,
+          "judge": "ambiguous",
+          "judgeRaw": "<think>\n好的，我需要"
+        }
+      }
+    ],
+    "judgeCalls": 16,
+    "summary": {
+      "baselineExactHit": "0/8",
+      "submodularExactHit": "8/8",
+      "baselineJudgeHit": "0/8",
+      "submodularJudgeHit": "1/8",
+      "baselineJudgeNo": 0,
+      "submodularJudgeNo": 0,
+      "ambiguous": 8
+    }
+  },
+  "errors": [],
+  "stopped": {
+    "ok": true,
+    "running": false,
+    "port": 0
+  }
+}

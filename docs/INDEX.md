@@ -1,6 +1,6 @@
 # 文档总索引（docs/INDEX）
 
-本索引收录 `docs/` 下的全部 104 篇 Markdown 文档（不含本索引自身），按主题分为 10 类，每篇给出一句话说明与状态标签。内容概括均依据各文档正文或文档头部的状态说明，未做推测性补充。
+本索引收录 `docs/` 下的全部 106 篇 Markdown 文档（不含本索引自身），按主题分为 10 类，每篇给出一句话说明与状态标签。内容概括均依据各文档正文或文档头部的状态说明，未做推测性补充。
 
 ## 状态标签说明
 
@@ -56,6 +56,7 @@
 
 ## 4. 本地模型与网关
 
+- [INTEGRATION-COMPRESS.md](INTEGRATION-COMPRESS.md) — 压缩算法接线：`compressAlgo=legacy|submod|qaware`（默认 legacy 不变）、`compressAlgoAutoFallback`、`/llm/config` 校验与 stats 回显。 `active`
 - [LLAMA-TUNING.md](LLAMA-TUNING.md) — 云手机 CPU 上 llama.cpp 的调参、量化与真机实测基线。 `active`
 - [LLAMA-WORKFLOW.md](LLAMA-WORKFLOW.md) — 本地小模型前缀缓存、工具调用等工作流层优化。 `active`
 - [DSH-HYBRID-PROVIDER.md](DSH-HYBRID-PROVIDER.md) — 把 DSH 接到 App 内 mini 网关的 hybrid provider 配置与协议验证。 `active`
@@ -72,6 +73,7 @@
 
 ## 5. 旗舰算法与评测底座（①–⑰）
 
+- [LOCAL-BENCH.md](LOCAL-BENCH.md) — 真机本地基准：prefill 75.57 tok/s、decode 23.93 tok/s、3.6KB 压缩 43.9s；离线压缩 A/B：baseline 命中 0/8 vs 次模 8/8（全程不调云端 API）。 `active`
 > 三态：**已验收**（已接网关 / 真机实测）、**离线库未接线**（纯 Kotlin/ESM 库已提交并评测，尚未接进网关）、**进行中**（实现/评测在跑）。本类全部标 `active`，接线状态以本段与各文档正文为准；①–⑰ 实测汇总见 [`HIGHLIGHTS.md`](HIGHLIGHTS.md)。
 
 **总览与草稿**
@@ -142,6 +144,7 @@
 
 ## 8. 测试、验收与排障
 
+- [E2E.md](E2E.md) — 真机端到端验收集 `scripts/e2e`：11 用例（默认只读；云聊天/启停本地模型需显式开关）；含控制票据获取说明。 `active`
 - [GATEWAY-CONTRACT.md](GATEWAY-CONTRACT.md) — `/llm/*` API 契约测试（mock+live 15 PASS/1 SKIP/0 FAIL）：鉴权、stats 字段、语义参数回环、probe、drain/resume。 `active`
 - [QA-REPORT.md](QA-REPORT.md) — 全仓 QA 扫描（node --check 72/72、bash -n 38/38、eval dry-run 14/14、node --test 11/12）与待办。 `active`
 - [REDTEAM-MEMBRANE.md](REDTEAM-MEMBRANE.md) — CaMeL 控制膜红队审计：绕过矩阵、已修/残留风险与回归测试。 `active`

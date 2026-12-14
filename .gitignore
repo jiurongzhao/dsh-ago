@@ -44,3 +44,4 @@ server/prebuilt/pnpm/pnpm.cjs
 
 # 评测即时报告（可复现，不滚动提交）
 scripts/security-eval/reports/report-*
+scripts/bench/reports/*-dryrun*
