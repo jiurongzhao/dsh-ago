@@ -909,6 +909,7 @@ object UpdateControlServer {
                 if (o.has("cloudKey")) prefs.putString("llm.cloud.key", o.optString("cloudKey"))
                 prefs.apply()
             }
+            runCatching { LlmGateway.saveConfig(ctx) }
             writeJson(out, 200, res)
             return
         }
