@@ -6,12 +6,21 @@
 
 | 指标 | 数值 |
 | --- | --- |
-| 全内置 APK | 1,432,104,968 字节（sha256 `514533ac…c0968`），首启零联网 |
+| 全内置 APK | 1,433,837,576 字节（sha256 `b242ea1e…606e3`），首启零联网 |
 | 本地 Qwen3-1.7B | decode ≈27 tok/s，prefill ≈106 tok/s |
 | 长会话 hybrid 压缩 | 云端 prompt 2552 → 254–390（−85~90%）；规则压缩 −47%；短会话不压缩 |
 | localResidency=ondemand | 首次 0.6s 规则回退、就绪 2.7s、空闲 10 分钟卸载 |
 | 网关并发 | 40 并发 40/40 成功 |
 | 可靠性 | 配置持久化、初始化自愈、90s 健康检查+安全回滚、插件自愈、悬浮窗幂等 |
+
+### 真机验收记录（2026-12-15，云手机 Android 10/arm64）
+
+- 新 APK：`1,433,837,576` 字节 / sha256 `b242ea1e…606e3`，内置 `runtime-20261216` + Qwen3-1.7B。
+- **升级热切**：旧 APK 服务仍在跑时安装新包 → 检测 runtime 标记与资产长度不一致 → 重解压 2033ms/20947 条目 → 换入前停旧服务 → 8080 恢复 **约 11s**；`.initialized` 更新为 `runtimeLen=182433489`。
+- **pnpm 修复**：`start.js` 打 `pnpm shim=on`，`runtime/bin/pnpm --version` → **9.15.9**。
+- **CaMeL 膜**：启动日志 `[capability] capability policy loaded ... tiers=["pro","deep-research"] failOpen=true`。
+- **验证型缓存**：`/llm/gateway/stats` 出现 `semanticVerify/semanticMinSim=0.92/semanticMargin=0.04` 与计数；`GET /llm/gateway/cache/probe?text=` 返回 `top1/top2/margin/polarity/wouldHit`（启用→`p=1;n=0`，禁用→`p=0;n=1`）。
+- **本地加速**：`llama-server` 实际 cmdline 含 `--cache-type-k q8_0 --cache-type-v q4_0 --ubatch-size 512 -t 6`，无 `--lookup-cache-dynamic`；本地补全冒烟 **decode≈29.8 tok/s、prefill≈81.8 tok/s**。
 
 ## 1. 旗舰清单（①–⑰ 已验收 / 离线库 / 进行中）
 
