@@ -747,6 +747,11 @@ object UpdateControlServer {
             LlmGateway.clearCache()
             writeJson(out, 200, JSONObject().put("ok", true)); return
         }
+        if (path == "/llm/gateway/cache/probe") {
+            if (request.method != "GET") { writeJson(out, 405, errorJson("method not allowed")); return }
+            val text = java.net.URLDecoder.decode(request.target.substringAfter("text=", "").substringBefore('&'), "UTF-8")
+            writeJson(out, 200, LlmGateway.cacheProbe(text)); return
+        }
         if (path == "/llm/plan") {
             LlmGateway.ensureControlLoaded(ctx)
             if (request.method == "GET") { writeJson(out, 200, JSONObject().put("ok", true).put("plan", org.json.JSONArray(LlmGateway.SharedPlan.list().toList()))); return }
@@ -835,6 +840,11 @@ object UpdateControlServer {
                 idleMs = if (o.has("idleUnloadMs")) o.optLong("idleUnloadMs") else null,
                 warnMb = if (o.has("rssWarnMb")) o.optLong("rssWarnMb") else null,
                 fallback = if (o.has("fallbackModel")) o.getString("fallbackModel") else null,
+                kvQuant = if (o.has("kvQuantEnabled")) o.optBoolean("kvQuantEnabled") else null,
+                lookup = if (o.has("lookupEnabled")) o.optBoolean("lookupEnabled") else null,
+                lookupExprIn = if (o.has("lookupExpr")) o.optString("lookupExpr") else null,
+                threadsIn = if (o.has("threads")) o.optInt("threads") else null,
+                ubatchIn = if (o.has("ubatchSize")) o.optInt("ubatchSize") else null,
             )
             runCatching {
                 LlmGateway.configureSupervisor(if (o.has("supervisorEnabled")) o.optBoolean("supervisorEnabled") else null)
@@ -896,6 +906,13 @@ object UpdateControlServer {
                     ttlSec = if (o.has("cacheTtlSec")) o.optLong("cacheTtlSec") else null,
                     max = if (o.has("cacheMax")) o.optInt("cacheMax") else null,
                     digest = if (o.has("escalationDigest")) o.optBoolean("escalationDigest") else null,
+                )
+            }
+            runCatching {
+                LlmGateway.configureCacheVerify(
+                    verify = if (o.has("semanticVerify")) o.optBoolean("semanticVerify") else null,
+                    minSim = if (o.has("semanticMinSim")) o.optDouble("semanticMinSim") else null,
+                    margin = if (o.has("semanticMargin")) o.optDouble("semanticMargin") else null,
                 )
             }
             runCatching {

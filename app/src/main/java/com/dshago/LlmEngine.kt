@@ -44,6 +44,17 @@ object LlmEngine {
     @Volatile var fallbackModel: String = "model-small.gguf"
     /** 当前选用的模型文件名（#179 可按请求切换做 A/B）。 */
     @Volatile var currentModel: String = MODEL
+    // ---- 推理加速（spec2：训练-free 投机解码 + KV 量化）----
+    /** KV cache 量化：K 用 q8_0 / V 用 q4_0，省内存、允许更长上下文。默认开，可关闭回滚。 */
+    @Volatile var kvQuantEnabled: Boolean = true
+    /** Prompt Lookup 投机解码（训练-free，ngram 后缀自动机）。默认开，可关闭回滚。 */
+    @Volatile var lookupEnabled: Boolean = false
+    /** lookup 动态缓存表达式 `行数,ngram`；负数行数 = 从上下文末尾倒数。 */
+    @Volatile var lookupExpr: String = "-4,2"
+    /** llama-server 线程数（-t）。 */
+    @Volatile var threads: Int = 6
+    /** ubatch 大小（--ubatch-size）；0 表示不加该参数。 */
+    @Volatile var ubatchSize: Int = 512
     @Volatile private var rssWarnStreak = 0
     @Volatile private var degraded = false
 
@@ -340,15 +351,34 @@ object LlmEngine {
     /** 是否有后台启动正在进行（供网关计数/等待判定）。 */
     fun isStarting(): Boolean = startAsyncRunning
 
-    /** 运行期调参（#173/#175 测试与运维用）。 */
-    fun configure(idleMs: Long?, warnMb: Long?, fallback: String?): JSONObject {
+    /** 运行期调参（#173/#175 测试与运维用；spec2 加速项可热调、下次启动生效）。 */
+    fun configure(
+        idleMs: Long?, warnMb: Long?, fallback: String?,
+        kvQuant: Boolean? = null,
+        lookup: Boolean? = null,
+        lookupExprIn: String? = null,
+        threadsIn: Int? = null,
+        ubatchIn: Int? = null,
+    ): JSONObject {
         if (idleMs != null && idleMs >= 0) idleUnloadMs = idleMs
         if (warnMb != null && warnMb > 0) rssWarnMb = warnMb
         if (fallback != null) {
             if (!isValidModelName(fallback)) return json("ok" to false, "error" to "非法备用模型名")
             fallbackModel = fallback
         }
-        return json("ok" to true, "idleUnloadMs" to idleUnloadMs, "rssWarnMb" to rssWarnMb, "fallbackModel" to fallbackModel)
+        if (kvQuant != null) kvQuantEnabled = kvQuant
+        if (lookup != null) lookupEnabled = lookup
+        if (lookupExprIn != null) {
+            if (!Regex("^-?\\d+,\\d+$").matches(lookupExprIn)) return json("ok" to false, "error" to "非法 lookupExpr（形如 -4,2）")
+            lookupExpr = lookupExprIn
+        }
+        if (threadsIn != null && threadsIn in 1..32) threads = threadsIn
+        if (ubatchIn != null && ubatchIn >= 0) ubatchSize = ubatchIn
+        return json(
+            "ok" to true, "idleUnloadMs" to idleUnloadMs, "rssWarnMb" to rssWarnMb, "fallbackModel" to fallbackModel,
+            "kvQuantEnabled" to kvQuantEnabled, "lookupEnabled" to lookupEnabled,
+            "lookupExpr" to lookupExpr, "threads" to threads, "ubatchSize" to ubatchSize,
+        )
     }
 
     /** 手动解除降级标记（恢复主模型后调用）。 */
@@ -380,6 +410,31 @@ object LlmEngine {
         Regex("^[A-Za-z0-9_.-]+\\.gguf$").matches(name)
 
     /**
+     * 组装 llama-server 启动参数。在既有最优配置（-t / -lm mmap|dio / 前缀缓存 slot）基础上，
+     * 追加可回滚的加速项：KV 量化 + prompt-lookup 投机解码 + ubatch。
+     * 全部开关默认开，可在启动前通过 [configure] 关闭（回滚到基线）。
+     */
+    private fun buildServerArgs(ctx: Context, freePort: Int): List<String> {
+        val a = ArrayList<String>()
+        a.add(bin(ctx).absolutePath)
+        a.add("-m"); a.add(model(ctx).absolutePath)
+        a.add("-t"); a.add(threads.coerceIn(1, 32).toString())
+        a.add("-c"); a.add(if (largeModel(ctx)) "1024" else "8192")
+        if (ubatchSize > 0) { a.add("--ubatch-size"); a.add(ubatchSize.toString()) }
+        if (kvQuantEnabled) {
+            a.add("--cache-type-k"); a.add("q8_0")
+            a.add("--cache-type-v"); a.add("q4_0")
+        }
+        a.add("--slot-save-path"); a.add(File(dir(ctx), "slots").absolutePath)
+        a.add("-lm"); a.add(if (largeModel(ctx)) "mmap" else "dio")   // 大模型用 mmap：按需换页，避免一次性 4.4GB 撑爆
+        if (lookupEnabled) { a.add("--lookup-cache-dynamic"); a.add(lookupExpr) }
+        a.add("--port"); a.add(freePort.toString())
+        a.add("--host"); a.add("127.0.0.1")
+        Log.i(TAG, "启动参数：KV量化=${kvQuantEnabled} lookup=${lookupEnabled}($lookupExpr) ubatch=${ubatchSize} threads=${threads}")
+        return a
+    }
+
+    /**
      * 启动；返回结果 JSON（阻塞，调用方放后台线程）。
      * @param modelName 指定模型文件（A/B 用），null 用当前模型
      */
@@ -404,15 +459,7 @@ object LlmEngine {
             runCatching { bin(ctx).setExecutable(true, false) }
             val freePort = pickFreePort()
             val log = File(dir(ctx), "server.log")
-            val pb = ProcessBuilder(
-                bin(ctx).absolutePath,
-                "-m", model(ctx).absolutePath,
-                "-t", "6",
-                "-c", if (largeModel(ctx)) "1024" else "8192",
-                "--slot-save-path", File(dir(ctx), "slots").absolutePath,
-                "-lm", if (largeModel(ctx)) "mmap" else "dio",   // 大模型用 mmap：按需换页，避免一次性 4.4GB 撑爆
-                "--port", freePort.toString(), "--host", "127.0.0.1",
-            )
+            val pb = ProcessBuilder(buildServerArgs(ctx, freePort))
             pb.directory(dir(ctx))
             pb.redirectErrorStream(true)
             pb.redirectOutput(ProcessBuilder.Redirect.appendTo(log))
