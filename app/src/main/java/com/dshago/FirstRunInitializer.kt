@@ -468,6 +468,12 @@ object FirstRunInitializer {
             onProgress("正在切换运行环境…", 64)
             val cur = runtimeDir(ctx)
             val prev = runtimePrev(ctx)
+            // APK 升级热切：旧服务可能还占着 8080 并运行在旧 runtime 上（旧目录即将被挪走）。
+            // 换入前先停掉并等进程退出，避免把运行中 node 的目录移走导致崩溃。
+            if (RootNodeLauncher.isNodeRunning(ctx)) {
+                log("换入前停止运行中的旧服务")
+                stopService(ctx)
+            }
             // 用户数据已解耦（filesDir/dsh-home），这里只做引擎目录替换。
             prev.deleteRecursively()
             if (cur.exists()) cur.renameTo(prev)

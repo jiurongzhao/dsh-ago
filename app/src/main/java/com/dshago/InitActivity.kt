@@ -58,7 +58,9 @@ class InitActivity : Activity() {
         // 秒开：后台线程做 50ms 轻量探测 8080。
         // 注意：网络操作不能放在主线程（否则 NetworkOnMainThreadException），必须开线程探测。
         Thread {
-            val ready = probeReady(PROBE_MS)
+            // 只有「端口就绪 且 runtime 标记与当前 APK 资产一致」才算热启动；
+            // 否则（如 APK 升级带来新 runtime、旧服务仍占着 8080）必须走完整初始化重新解压。
+            val ready = probeReady(PROBE_MS) && FirstRunInitializer.isInitialized(this)
             runOnUiThread {
                 if (isFinishing) return@runOnUiThread
                 if (ready) {

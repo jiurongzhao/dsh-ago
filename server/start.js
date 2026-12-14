@@ -1311,7 +1311,9 @@ function buildDshEnv(plan) {
 
   // Android 真机：把 <runtime>/bin 前置到 PATH，让 bash/pnpm 工具的 `spawn bash -c` / `spawn pnpm`
   // 命中上面的 shim（设备 PATH 无 bash/pnpm 时原生 spawn 报 EACCES）。
-  const shimDir = ensureBashShim() ?? ensurePnpmShim();
+  // 两个 shim 都要写：不能 `??` 短路（bash shim 已存在时 pnpm shim 会被跳过）。
+  ensureBashShim();
+  const shimDir = ensurePnpmShim() ?? ensureBashShim();
   if (shimDir !== null) {
     env.PATH = `${shimDir}${path.delimiter}${env.PATH ?? ''}`;
   }
