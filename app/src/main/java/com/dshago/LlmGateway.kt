@@ -35,6 +35,7 @@ object LlmGateway {
     private const val KEY_CLOUD_KEY = "llm.cloud.key"
     private const val LOCAL_START_WAIT_MS = 15_000L
     private val LOCAL_RESIDENCY_VALUES = setOf("off", "ondemand", "always")
+    private val COMPRESS_ALGO_VALUES = setOf("legacy", "submod", "qaware")
 
     @Volatile private var lastDecision: String = "none"
     @Volatile private var localCount = 0
@@ -373,6 +374,11 @@ object LlmGateway {
     @Volatile private var compressThresholdChars: Int = 4000
     @Volatile private var compressions: Long = 0
     @Volatile private var compressedCharsSaved: Long = 0
+    /** 历史压缩算法：legacy(TextRank+MMR) / submod(次模) / qaware(查询感知)。 */
+    @Volatile private var compressAlgo: String = "legacy"
+    @Volatile private var compressAlgoAutoFallback: Boolean = true
+    @Volatile private var compressAlgoUsed: String = "-"
+    @Volatile private var compressAlgoCalls: Long = 0
     @Volatile private var shadowEnabled: Boolean = false
     @Volatile private var routerEnabled: Boolean = false
     @Volatile private var shadowRuns: Long = 0
@@ -534,6 +540,17 @@ object LlmGateway {
     fun configureCompress(enabled: Boolean?, threshold: Int?) {
         if (enabled != null) localCompress = enabled
         if (threshold != null && threshold > 0) compressThresholdChars = threshold
+    }
+
+    /** 选择历史压缩算法；algo 非法返回 false（供上层 400），否则 true。 */
+    fun configureCompressAlgo(algo: String?, autoFallback: Boolean?): Boolean {
+        if (algo != null) {
+            val v = algo.trim().lowercase()
+            if (v !in COMPRESS_ALGO_VALUES) return false
+            compressAlgo = v
+        }
+        if (autoFallback != null) compressAlgoAutoFallback = autoFallback
+        return true
     }
 
     fun configureShadow(enabled: Boolean?, router: Boolean?) {
@@ -928,6 +945,10 @@ object LlmGateway {
         .put("compressThresholdChars", compressThresholdChars)
         .put("compressions", compressions)
         .put("compressedCharsSaved", compressedCharsSaved)
+        .put("compressAlgo", compressAlgo)
+        .put("compressAlgoAutoFallback", compressAlgoAutoFallback)
+        .put("compressAlgoUsed", compressAlgoUsed)
+        .put("compressAlgoCalls", compressAlgoCalls)
         .put("shadowEnabled", shadowEnabled)
         .put("shadowRuns", shadowRuns)
         .put("shadowAgree", shadowAgree)
@@ -1060,7 +1081,7 @@ object LlmGateway {
         // 若 assistant 的 tool_calls 没有对应 tool 结果，则去掉 tool_calls（避免 API 400）。
         val kept = ArrayList<JSONObject>()
         for (i in 0 until sysMsgs.length()) kept.add(sysMsgs.getJSONObject(i))
-        kept.add(JSONObject().put("role", "user").put("content", "[历史摘要]\n" + summary.removePrefix("## 历史要点（TextRank+MMR）\n").substringBefore("\n## 当前任务")))
+        kept.add(JSONObject().put("role", "user").put("content", "[历史摘要]\n" + summary.replaceFirst(Regex("^## 历史要点[^\n]*\n"), "").substringBefore("\n## 当前任务")))
         for (m in recent) kept.add(m)
         val keptCallIds = HashSet<String>()
         for (m in kept) m.optJSONArray("tool_calls")?.let { tc -> for (i in 0 until tc.length()) keptCallIds.add(tc.getJSONObject(i).optString("id")) }
@@ -1142,6 +1163,8 @@ object LlmGateway {
                 .putBoolean("cfg.supervisor", supervisorEnabled)
                 .putBoolean("cfg.scp", scpEnabled)
                 .putBoolean("cfg.localCompress", localCompress)
+                .putString("cfg.compressAlgo", compressAlgo)
+                .putBoolean("cfg.compressAlgoAutoFallback", compressAlgoAutoFallback)
                 .putBoolean("cfg.digest", digestEnabled)
                 .putBoolean("cfg.cache", cacheEnabled)
                 .putLong("cfg.cacheTtl", cacheTtlMs).putLong("cfg.cacheMax", cacheMax.toLong())
@@ -1161,6 +1184,10 @@ object LlmGateway {
             p.getString("cfg.localResidency", null)?.let { v ->
                 if (v in LOCAL_RESIDENCY_VALUES) localResidency = v
             }
+            p.getString("cfg.compressAlgo", null)?.let { v ->
+                if (v in COMPRESS_ALGO_VALUES) compressAlgo = v
+            }
+            compressAlgoAutoFallback = p.getBoolean("cfg.compressAlgoAutoFallback", true)
             if (!p.contains("cfg.budgetTokens")) { lastLoadError = "no-cfg-keys"; return }
             budgetTokens = p.getLong("cfg.budgetTokens", budgetTokens)
             budgetUsd = p.getFloat("cfg.budgetUsd", budgetUsd.toFloat()).toDouble()
@@ -1784,11 +1811,46 @@ object LlmGateway {
             val msgs = body.optJSONArray("messages") ?: return body
             val sents = ArrayList<String>(); val roles = ArrayList<String>()
             var lastUser = ""; val sys = StringBuilder()
+            val narrative = ArrayList<String>()
             for (i in 0 until msgs.length()) {
                 val m = msgs.getJSONObject(i); val role = m.optString("role"); val c = m.optString("content")
                 if (role == "system") { sys.append(c).append("\n"); continue }
                 if (role == "user") lastUser = c
+                narrative.add(c)
                 for (sg in sentences(c)) { sents.add(sg); roles.add(role) }
+            }
+            // ---- 压缩算法分派：submod / qaware（显式配置时启用，否则走 legacy）----
+            val algo = compressAlgo
+            if (algo != "legacy" && narrative.isNotEmpty()) {
+                val summary = runCatching {
+                    when (algo) {
+                        "submod" -> SubmodularCompressor.compress(narrative, budgetChars)
+                        "qaware" -> QueryAwareCompressor.compress(narrative, lastUser, budgetChars)
+                        else -> ""
+                    }
+                }.getOrDefault("")
+                if (summary.isNotBlank()) {
+                    compressAlgoUsed = algo
+                    compressAlgoCalls++
+                    Log.i(TAG, "[compress] algo=$algo budgetChars=$budgetChars outChars=${summary.length}")
+                    val title = when (algo) {
+                        "submod" -> "## 历史要点（Submodular）"
+                        "qaware" -> "## 历史要点（Query-Aware）"
+                        else -> "## 历史要点（TextRank+MMR）"
+                    }
+                    val facts = factsOf(sents.joinToString("\n") + " " + lastUser)
+                    val out = JSONObject(body.toString()); val arr = org.json.JSONArray()
+                    arr.put(org.json.JSONObject().put("role", "system").put("content",
+                        "## 系统\n" + sys.toString().ifBlank { "你是助手。" } +
+                        (if (facts.isEmpty()) "" else "\n## 事实表\n" + facts.entries.take(24).joinToString("\n") { (k, v) -> "- $k = $v" })))
+                    arr.put(org.json.JSONObject().put("role", "user").put("content",
+                        title + "\n" + summary + "\n## 当前任务\n" + lastUser))
+                    out.put("messages", arr)
+                    return out
+                }
+                compressAlgoUsed = "legacy"
+                Log.w(TAG, "[compress] algo=$algo 产出为空/异常，" + if (compressAlgoAutoFallback) "回退 legacy" else "跳过压缩")
+                if (!compressAlgoAutoFallback) return body
             }
             val idf = idfCorpus(sents)
             val scores = mixtureScore(sents, lastUser, idf, roles, 0.25)

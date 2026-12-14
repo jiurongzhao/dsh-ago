@@ -836,6 +836,18 @@ object UpdateControlServer {
                 writeJson(out, 400, errorJson("invalid localResidency"))
                 return
             }
+            if (o.has("compressAlgo") &&
+                !LlmGateway.configureCompressAlgo(
+                    o.optString("compressAlgo"),
+                    if (o.has("compressAlgoAutoFallback")) o.optBoolean("compressAlgoAutoFallback") else null
+                )) {
+                writeJson(out, 400, errorJson("invalid compressAlgo"))
+                return
+            }
+            runCatching {
+                if (!o.has("compressAlgo") && o.has("compressAlgoAutoFallback"))
+                    LlmGateway.configureCompressAlgo(null, o.optBoolean("compressAlgoAutoFallback"))
+            }
             val res = LlmEngine.configure(
                 idleMs = if (o.has("idleUnloadMs")) o.optLong("idleUnloadMs") else null,
                 warnMb = if (o.has("rssWarnMb")) o.optLong("rssWarnMb") else null,
