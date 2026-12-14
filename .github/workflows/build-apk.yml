@@ -20,6 +20,10 @@ on:
         description: '可选：覆盖 runtime 下载地址（CDN/镜像/slim 包）；留空用 GitHub Release'
         required: false
         default: ''
+      bundle_model_url:
+        description: '可选：把该 URL 的 GGUF 小模型内置进 APK（assets/llm/model.gguf）'
+        required: false
+        default: ''
   workflow_call:
     inputs:
       runtime_tag:
@@ -135,6 +139,16 @@ jobs:
             ls -la app/src/main/assets/runtime.tar.zst
             sha256sum app/src/main/assets/runtime.tar.zst
           fi
+      - name: Download bundled model (optional)
+        if: ${{ inputs.bundle_model_url != '' }}
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/assets/llm
+          echo "downloading bundled model from ${{ inputs.bundle_model_url }}"
+          curl -fSL --retry 3 --max-time 1800 -o app/src/main/assets/llm/model.gguf "${{ inputs.bundle_model_url }}"
+          ls -lh app/src/main/assets/llm/model.gguf
+          sha256sum app/src/main/assets/llm/model.gguf | tee app/src/main/assets/llm/model.sha256
+
       - name: Build APK (scripts/manual-build.sh)
         run: |
           set -euo pipefail

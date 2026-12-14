@@ -7,7 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** 构建标记：用于确认装机 APK 与源码一致。 */
-const val BUILD_MARKER = "gw-hardened-v1-20261214"
+const val BUILD_MARKER = "qwen3-instruct-20261214"
 
 private fun json(vararg pairs: Pair<String, Any?>): org.json.JSONObject {
     val o = org.json.JSONObject()
@@ -1850,17 +1850,29 @@ object LlmGateway {
         val p = LlmEngine.port()
         if (p <= 0) return null
         return runCatching {
-            val req = JSONObject()
-                .put("prompt", "<|im_start|>user\n$prompt<|im_end|>\n<|im_start|>assistant\n")
-                .put("n_predict", maxTokens).put("temperature", 0.0)
-            val conn = URL("http://127.0.0.1:$p/completion").openConnection() as java.net.HttpURLConnection
+            val modelName = LocalControl.modelName.lowercase()
+            val useChat = modelName.contains("qwen3") || modelName.contains("qwen2")
+            val url = if (useChat) "http://127.0.0.1:$p/v1/chat/completions" else "http://127.0.0.1:$p/completion"
+            val req = if (useChat) {
+                JSONObject()
+                    .put("messages", org.json.JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
+                    .put("max_tokens", maxTokens).put("temperature", 0.0)
+                    .apply { if (modelName.contains("qwen3")) put("chat_template_kwargs", JSONObject().put("enable_thinking", false)) }
+            } else {
+                JSONObject()
+                    .put("prompt", "<|im_start|>user\n$prompt<|im_end|>\n<|im_start|>assistant\n")
+                    .put("n_predict", maxTokens).put("temperature", 0.0)
+            }
+            val conn = URL(url).openConnection() as java.net.HttpURLConnection
             conn.requestMethod = "POST"; conn.doOutput = true
             conn.connectTimeout = 3000; conn.readTimeout = 180_000
             conn.setRequestProperty("Content-Type", "application/json")
             conn.outputStream.use { it.write(req.toString().toByteArray()) }
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             runCatching { conn.disconnect() }
-            JSONObject(body).optString("content").trim().ifBlank { null }
+            val o = JSONObject(body)
+            if (useChat) o.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")?.trim()?.ifBlank { null }
+            else o.optString("content").trim().ifBlank { null }
         }.getOrNull()
     }
 

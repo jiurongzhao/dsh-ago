@@ -136,6 +136,28 @@ with zipfile.ZipFile(apk, 'a', compression=zipfile.ZIP_DEFLATED) as z:
                 print('added %s (%d B, STORED)' % (arc, os.path.getsize(src)))
 PYJNI
 
+# 6b. assets（可选内置模型等）：递归收进 APK 的 assets/ 下；大文件用 STORED
+python3 - "$BUILD_DIR/unsigned.apk" "$ASSETS_DIR" <<'PYASSETS'
+import os, sys, zipfile
+apk, assets = sys.argv[1], sys.argv[2]
+if not os.path.isdir(assets):
+    print('assets: 目录不存在，跳过')
+    raise SystemExit(0)
+with zipfile.ZipFile(apk, 'a', compression=zipfile.ZIP_DEFLATED) as z:
+    count = 0
+    for root, _, files in os.walk(assets):
+        for name in sorted(files):
+            src = os.path.join(root, name)
+            rel = os.path.relpath(src, assets).replace(os.sep, '/')
+            arc = 'assets/' + rel
+            size = os.path.getsize(src)
+            comp = zipfile.ZIP_STORED if size > 8 * 1024 * 1024 else zipfile.ZIP_DEFLATED
+            z.write(src, arc, compress_type=comp)
+            count += 1
+            print('added %s (%d B, %s)' % (arc, size, 'STORED' if comp == zipfile.ZIP_STORED else 'DEFLATED'))
+    print('assets total:', count)
+PYASSETS
+
 # 7. keytool 生成签名用的 keystore（已存在则复用，保证可覆盖安装）
 if [ -n "$KS_PASS" ]; then
   echo "==> [7/8] keytool 生成 keystore"

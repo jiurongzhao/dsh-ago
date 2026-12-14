@@ -202,6 +202,39 @@ object FirstRunInitializer {
      *
      * @return started=true 表示 8080 已就绪，可以切 WebView；false 表示需要兜底交互。
      */
+    /**
+     * 内置小模型：assets/llm/model.gguf → filesDir/llm/model.gguf（幂等 + 可选 sha256 校验）。
+     * 仅当目标缺失或明显偏小时执行；用于「APK 内置社区小模型」分发。
+     */
+    fun ensureBundledModel(ctx: Context): Boolean {
+        val dir = File(ctx.filesDir, "llm")
+        val target = File(dir, "model.gguf")
+        if (target.exists() && target.length() > 50L * 1024 * 1024) return true
+        val names = runCatching { ctx.assets.list("llm")?.toList() }.getOrNull() ?: return false
+        if (names.isEmpty() || !names.contains("model.gguf")) return false
+        return runCatching {
+            dir.mkdirs()
+            val tmp = File(dir, "model.gguf.tmp")
+            ctx.assets.open("llm/model.gguf").use { input ->
+                tmp.outputStream().use { out -> input.copyTo(out, 1 shl 20) }
+            }
+            // 可选校验：assets/llm/model.sha256
+            val expect = runCatching { ctx.assets.open("llm/model.sha256").use { it.readBytes().toString(Charsets.UTF_8).trim().lowercase() } }.getOrNull()
+            if (!expect.isNullOrBlank()) {
+                val actual = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(tmp.readBytes()).joinToString("") { "%02x".format(it) }
+                if (actual != expect) { tmp.delete(); throw IllegalStateException("bundled model sha256 mismatch") }
+            }
+            if (target.exists()) target.delete()
+            tmp.renameTo(target)
+            Log.i(TAG, "[model] 内置模型已释放：${target.absolutePath} (${target.length() / 1048576} MB)")
+            true
+        }.getOrElse { e ->
+            Log.w(TAG, "[model] 内置模型释放失败：${e.message}")
+            false
+        }
+    }
+
     fun run(ctx: Context, onProgress: (String, Int) -> Unit): Result {
         if (!markRunning()) {
             // 已有初始化线程在跑：不再重复解压，只等待服务就绪
