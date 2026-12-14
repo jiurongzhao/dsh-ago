@@ -168,3 +168,25 @@ lean 模式同一前缀重复请求：`prompt=1101, cache_hit=896`（81% 命中�
 - 显式 `POST /llm/config {"mode":"..."}` 优先于持久化的旧值（避免 auto 被旧的 hybrid 覆盖）；
 - `resetBudget:true` 同时清空会话 token 统计，避免历史累积干扰判定；
 - 短输入低于目标字数时不做压缩（避免反向增 token）。
+
+## 内置小模型（APK bundle，2026-12-14 11:xx）
+
+选型：**Qwen3-1.7B-Instruct UD-Q4_K_XL**（1.08GB，Apache-2.0，社区最常用小模型）。
+理由/实测（同 3.6KB 长历史压缩）：
+
+| 本地模型 | 压缩方式 | 云端 prompt | 本地耗时 | 备注 |
+|---|---|---|---|---|
+| 无（规则压缩） | TextRank+MMR | 1206 | **0.5 s** | 默认 auto 长会话 |
+| Qwen3-1.7B（非思考） | chat+enable_thinking=false | **477** | 31 s | 省 60% token |
+| R1-Distill-7B | 思考型 | 645 | 47 s | 慢、收益小 |
+| R1-Distill-1.5B | 思考型 | 1003 | 39 s | 思考占 token，反而更差 |
+
+机制：
+- APK `assets/llm/model.gguf`（+ model.sha256）→ 首启流式释放到 `files/llm/model.gguf`，sha256 流式校验（避免 1.1GB 一次性读入 OOM）；
+- 构建：`bundle_model_url` 输入（CI 从 GitHub release 下载后打包）；APK 约 1.19GB；
+- 本地补全统一走 `/v1/chat/completions` + `chat_template_kwargs.enable_thinking=false`（Qwen3 生效，其它模板忽略）。
+
+## 默认模式（更新）
+
+- `auto`：短会话 → `lean`；长会话 → `frugal`（规则压缩，<1s）；**仅省钱模式/预算耗尽**才切 `hybrid`（本地 Qwen3 压缩，31s 换 −60% token）；
+- 本地模型：内置 Qwen3-1.7B 为唯一本地模型（7B/1.5B 已删）。
