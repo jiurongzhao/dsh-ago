@@ -7,7 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** 构建标记：用于确认装机 APK 与源码一致。 */
-const val BUILD_MARKER = "auto-frugal-20261214"
+const val BUILD_MARKER = "bundle-qwen3-v2-20261214"
 
 private fun json(vararg pairs: Pair<String, Any?>): org.json.JSONObject {
     val o = org.json.JSONObject()
@@ -1854,13 +1854,13 @@ object LlmGateway {
         if (p <= 0) return null
         return runCatching {
             val modelName = runCatching { LlmEngine.metrics(ctx).optString("model", LocalControl.modelName) }.getOrDefault(LocalControl.modelName).lowercase()
-            val useChat = modelName.contains("qwen3") || modelName.contains("qwen2")
+            val useChat = true   // 统一走 chat/completions（enable_thinking=false 对支持该模板的模型生效）
             val url = if (useChat) "http://127.0.0.1:$p/v1/chat/completions" else "http://127.0.0.1:$p/completion"
             val req = if (useChat) {
                 JSONObject()
                     .put("messages", org.json.JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
                     .put("max_tokens", maxTokens).put("temperature", 0.0)
-                    .apply { if (modelName.contains("qwen3")) put("chat_template_kwargs", JSONObject().put("enable_thinking", false)) }
+                    .put("chat_template_kwargs", JSONObject().put("enable_thinking", false))
             } else {
                 JSONObject()
                     .put("prompt", "<|im_start|>user\n$prompt<|im_end|>\n<|im_start|>assistant\n")

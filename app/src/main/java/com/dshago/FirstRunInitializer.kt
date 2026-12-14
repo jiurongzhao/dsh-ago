@@ -219,7 +219,10 @@ object FirstRunInitializer {
                 tmp.outputStream().use { out -> input.copyTo(out, 1 shl 20) }
             }
             // 可选校验：assets/llm/model.sha256
-            val expect = runCatching { ctx.assets.open("llm/model.sha256").use { it.readBytes().toString(Charsets.UTF_8).trim().lowercase() } }.getOrNull()
+            val expect = runCatching {
+                ctx.assets.open("llm/model.sha256").use { it.readBytes().toString(Charsets.UTF_8) }
+                    .trim().split(Regex("\\s+")).firstOrNull()?.lowercase()
+            }.getOrNull()
             if (!expect.isNullOrBlank()) {
                 val md = java.security.MessageDigest.getInstance("SHA-256")
                 tmp.inputStream().use { input ->
