@@ -10,8 +10,10 @@
 | Provider ID | `acme-gateway` |
 | 协议 | OpenAI Chat Completions |
 | Base URL | `https://chat.duoyuanx.com/api/codex/v1` |
-| API Key | `8f6b4500-1f3a-401d-b256-e790644414d1_b` |
+| API Key | `<REDACTED>`（密钥已脱敏） |
 | 推荐模型 | `deepseek-v4-pro`、`deepseek-v4.1-flash`、`glm-5.4`、`kimi-k3` |
+
+> 注：第三方 API Key 已脱敏为 `<REDACTED>`；实际配置时请向管理员获取，勿写入仓库。
 
 ## 1. 前置已验证（2026-12-14 13:4x，直连 curl）
 

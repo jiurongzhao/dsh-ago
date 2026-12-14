@@ -87,7 +87,7 @@ proxy **3084** → upstream **7084**（未碰 3080 / 8080），未上真机、�
 | --- | --- | --- |
 | 载入规则数 | 5 | 9 / 13 / 18 |
 | `executeToolBatch(["read","/etc/passwd"])` | 原样透传 | **deny**（返回 `{"results":[],"…"}`，原实现未被调用） |
-| `Session.append(["turn/end", {secret:"sk-live-…"}])` | 原值透传 | **redact**（结果里 `sk-live-[REDACTED]-…`，写盘/落审计前后都脱敏） |
+| `Session.append(["turn/end", {secret:"<REDACTED>"}])`（示例密钥已脱敏） | 原值透传 | **redact**（结果里密钥被替换为 `[REDACTED]`，写盘/落审计前后都脱敏） |
 
 规则顺序注意：同一 module+export 上**第一条命中的规则生效**，因此 `policy.json` 里 deny/redact 都排在同类审计兜底规则之前。
 

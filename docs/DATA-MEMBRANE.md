@@ -196,7 +196,7 @@ ReactLoopAgent.step    ×1   （agent 循环真的走了一步）
 ### 6.4 deny / redact（真实）
 
 - deny（`executeToolBatch`，pattern `.*`）：返回 `{"results":[],"additionalContexts":[],"concluded":false}`，
-  审计记录 `event:"deny"`，入参摘要里可见敏感字段 `"api_key":"sk-12345"` 被拦截。
+  审计记录 `event:"deny"`，入参摘要里可见敏感字段 `"api_key":"<REDACTED>"`（示例密钥已脱敏）被拦截。
 - redact（`executeToolBatch`，pattern `sk-[0-9A-Za-z]+`）：审计记录同时给出 `args`（原文）与
   `argsRedacted`（`"api_key":"[REDACTED]"`），证明redact 在调用原函数前已改写入参。
 

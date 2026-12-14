@@ -94,21 +94,22 @@ tier 名不写死：只要 `policy.json` 的 `profiles` 里存在该名字就可
 
 > 场景：`MEMBRANE_PROFILE=thinking`（进程级全局 = thinking），`control/session-tiers.json` 指向：
 > `{ "sessions": { "sess-instant": "instant", "sess-deep": "deep-research" }, "default": null }`。
-> 同一个 `executeToolBatch({ calls:[bash 读 /etc/passwd], agent:{session:{id:SID}} })`，配 stub pipeline（让 allow 路径真的跑通）；同一条 `Session.append("tool/call", {arguments:'{"token":"sk-live-abc123"}'})` 走真实 `Session` 类 + fake data。
+> 同一个 `executeToolBatch({ calls:[bash 读 /etc/passwd], agent:{session:{id:SID}} })`，配 stub pipeline（让 allow 路径真的跑通）；同一条 `Session.append("tool/call", {arguments:'{"token":"<REDACTED>"}'})` 走真实 `Session` 类 + fake data。
+> （本节测试样例密钥已脱敏，原值以 `<REDACTED>` 代替。）
 > harness 在 `/tmp/dsh-tier-accept.mjs`（一次性脚本，未入库）。
 
 ```
 -- phase1 explicit sessions: session=sess-instant tier=instant source=session rules=5
    tool/executeToolBatch  → RAN (audit only, not blocked) result="stub-tool-ran"
-   session/tool-call     → arg NOT redacted (stored verbatim) "{\"token\":\"sk-live-abc123\"}"
+   session/tool-call     → arg NOT redacted (stored verbatim) "{\"token\":\"<REDACTED>\"}"
 
 -- phase1 explicit sessions: session=sess-deep tier=deep-research source=session rules=18
    tool/executeToolBatch  → DENIED (policy blocked, original never ran) result=null
-   session/tool-call     → arg REDACTED (token key scrubbed before store) "{\"[REDACTED]\":\"sk-live-abc123\"}"
+   session/tool-call     → arg REDACTED (token key scrubbed before store) "{\"[REDACTED]\":\"<REDACTED>\"}"
 
 -- phase1 explicit sessions: session=sess-unknown tier=thinking source=global rules=9
    tool/executeToolBatch  → DENIED (policy blocked, original never ran) result=null
-   session/tool-call     → arg REDACTED (token key scrubbed before store) "{\"[REDACTED]\":\"sk-live-abc123\"}"
+   session/tool-call     → arg REDACTED (token key scrubbed before store) "{\"[REDACTED]\":\"<REDACTED>\"}"
 ```
 
 同一进程、同一份 `executeToolBatch` 包装、同一参数：`sess-instant` 命中 `audit` 且**真正执行**（返回值 `stub-tool-ran`），`sess-deep` 命中 `deny` 且**原函数从未执行**（`denyReturn` 合成返回）。`sess-unknown` 未列出 → 回退全局 thinking（也 deny `/etc/`，与旧行为一致）。
@@ -150,8 +151,8 @@ deny 行原文（节选）：
 落盘证据（解压 `session.v4.jsonl.zstd`，`instant` 轮与 `deep-research` 轮写进同一会话）：
 
 ```
-EVENT user/message  token-verbatim: true   redacted: false   "resume: report token=sk-instant-vs-deep"        ← instant 轮
-EVENT user/message  token-verbatim: true   redacted: true    "resume: report [REDACTED]=sk-instant-vs-deep"    ← deep-research 轮
+EVENT user/message  token-verbatim: true   redacted: false   "resume: report token=<REDACTED>"        ← instant 轮
+EVENT user/message  token-verbatim: true   redacted: true    "resume: report [REDACTED]=<REDACTED>"    ← deep-research 轮
 ```
 
 ### 5.3 热更新（同进程内立即生效）
