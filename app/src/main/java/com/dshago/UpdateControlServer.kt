@@ -826,6 +826,11 @@ object UpdateControlServer {
             if (request.method != "POST") { writeJson(out, 405, errorJson("method not allowed")); return }
             val o = runCatching { org.json.JSONObject(String(request.body, Charsets.UTF_8)) }.getOrNull()
                 ?: return writeJson(out, 400, errorJson("bad json"))
+            if (o.has("localResidency") &&
+                !LlmGateway.configureLocalResidency(o.optString("localResidency"))) {
+                writeJson(out, 400, errorJson("invalid localResidency"))
+                return
+            }
             val res = LlmEngine.configure(
                 idleMs = if (o.has("idleUnloadMs")) o.optLong("idleUnloadMs") else null,
                 warnMb = if (o.has("rssWarnMb")) o.optLong("rssWarnMb") else null,
@@ -910,6 +915,7 @@ object UpdateControlServer {
                 prefs.apply()
             }
             runCatching { LlmGateway.saveConfig(ctx) }
+            res.put("localResidency", LlmGateway.localResidencyMode())
             writeJson(out, 200, res)
             return
         }

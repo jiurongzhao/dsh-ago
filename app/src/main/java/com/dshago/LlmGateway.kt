@@ -33,6 +33,8 @@ object LlmGateway {
     private const val PREFS = "dshago"
     private const val KEY_CLOUD_URL = "llm.cloud.url"
     private const val KEY_CLOUD_KEY = "llm.cloud.key"
+    private const val LOCAL_START_WAIT_MS = 15_000L
+    private val LOCAL_RESIDENCY_VALUES = setOf("off", "ondemand", "always")
 
     @Volatile private var lastDecision: String = "none"
     @Volatile private var localCount = 0
@@ -347,6 +349,9 @@ object LlmGateway {
     @Volatile private var mode: String = "auto"
     @Volatile private var modeExplicit: Boolean = false   // cache|memory|compress|frugal|lean|chat|local|hybrid|custom
     @Volatile private var tiles: List<String> = emptyList()   // 自由组合的能力瓦片
+    /** 本地模型动态驻留策略：off=永不自动启动，ondemand=按需后台拉起，always=按需拉起并等待。 */
+    @Volatile private var localResidency: String = "ondemand"
+    private val localAutoStarts = java.util.concurrent.atomic.AtomicLong(0)
     @Volatile private var lastTiles: String = ""
     @Volatile private var lastToolsDropped: Boolean = false
     @Volatile private var lastEngine: String = "-"
@@ -464,6 +469,20 @@ object LlmGateway {
     fun configureMode(m: String?) {
         if (m != null && m in setOf("auto", "cache", "memory", "compress", "frugal", "lean", "chat", "local", "hybrid", "custom")) { mode = m; modeExplicit = true }
     }
+
+    /**
+     * 配置本地模型动态驻留：off / ondemand / always（大小写不敏感）。
+     * @return false 表示非法值，配置保持不变；调用方应返回 400。
+     */
+    fun configureLocalResidency(value: String?): Boolean {
+        if (value == null) return true
+        val v = value.trim().lowercase()
+        if (v !in LOCAL_RESIDENCY_VALUES) return false
+        localResidency = v
+        return true
+    }
+
+    fun localResidencyMode(): String = localResidency
 
     /** 瓦片自由组合：prefix(始终保留) / tools / middle / facts / plan / rule|local|cloudsum / cache */
     fun configureTiles(list: List<String>?) {
@@ -824,6 +843,8 @@ object LlmGateway {
         .put("lastEngine", lastEngine)
         .put("lastMode", mode)
         .put("tiles", tiles)
+        .put("localResidency", localResidency)
+        .put("localAutoStarts", localAutoStarts.get())
         .put("lastTiles", lastTiles)
         .put("lastToolsDropped", lastToolsDropped)
         .put("lastModeReason", lastModeReason)
@@ -1015,6 +1036,7 @@ object LlmGateway {
                 .putLong("cfg.tokensPerMin", tokensPerMin)
                 .putString("cfg.mode", mode)
                 .putString("cfg.tiles", org.json.JSONArray(tiles).toString())
+                .putString("cfg.localResidency", localResidency)
                 .putString("cfg.contextMode", contextMode)
                 .putInt("cfg.contextTargetChars", contextTargetChars)
                 .putInt("cfg.autoScpMsgs", autoScpMsgs).putInt("cfg.autoScpChars", autoScpChars)
@@ -1037,6 +1059,9 @@ object LlmGateway {
         runCatching {
             val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             loadDoneAt = System.currentTimeMillis()
+            p.getString("cfg.localResidency", null)?.let { v ->
+                if (v in LOCAL_RESIDENCY_VALUES) localResidency = v
+            }
             if (!p.contains("cfg.budgetTokens")) { lastLoadError = "no-cfg-keys"; return }
             budgetTokens = p.getLong("cfg.budgetTokens", budgetTokens)
             budgetUsd = p.getFloat("cfg.budgetUsd", budgetUsd.toFloat()).toDouble()
@@ -1217,6 +1242,42 @@ object LlmGateway {
         return out
     }
 
+    /** 请求是否真的需要本地模型：瓦片含 local、模式 local/hybrid、省钱/预算耗尽或显式 force=local。 */
+    private fun requestNeedsLocal(body: JSONObject): Boolean =
+        savingMode || exhausted || mode == "local" || mode == "hybrid" ||
+            tiles.contains("local") || body.optString("force") == "local"
+
+    /**
+     * 动态驻留：需要本地但未运行时按策略拉起。
+     * - off：永不自动启动；
+     * - ondemand：只排队后台启动，本次请求继续走现有回退（规则压缩），下次请求可用本地；
+     * - always：排队后最多等待 LOCAL_START_WAIT_MS，超时仍走回退。
+     */
+    private fun maybeAutoStartLocal(ctx: Context, body: JSONObject) {
+        if (localResidency == "off") return
+        if (!requestNeedsLocal(body)) return
+        if (LlmEngine.status(ctx).running) return
+        if (!LlmEngine.isStarting() && LlmEngine.startAsync(ctx)) {
+            localAutoStarts.incrementAndGet()
+            Log.i(TAG, "本地驻留（$localResidency）：后台启动本地模型")
+        }
+        if (localResidency != "always") return
+        val deadline = System.currentTimeMillis() + LOCAL_START_WAIT_MS
+        while (System.currentTimeMillis() < deadline) {
+            if (LlmEngine.status(ctx).running) {
+                Log.i(TAG, "本地驻留（always）：本地模型已就绪")
+                return
+            }
+            try {
+                Thread.sleep(200)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return
+            }
+        }
+        Log.w(TAG, "本地驻留（always）：等待本地启动超时（${LOCAL_START_WAIT_MS}ms），本次走回退")
+    }
+
     /** 瓦片组合流水线：工具裁剪 → 中间压缩 → 事实表 → 计划。 */
     private fun applyTiles(ctx: Context, body: JSONObject): JSONObject {
         val effective = when {
@@ -1239,6 +1300,7 @@ object LlmGateway {
         if (effective.contains("shrink_tools")) out = shrinkTools(out)
         if (effective.contains("shrink_sys")) out = shrinkSystem(out)
         if (effective.contains("tools")) out = pruneToolResults(out)
+        maybeAutoStartLocal(ctx, body)
         if (effective.contains("middle")) {
             out = when {
                 effective.contains("local") && LlmEngine.status(ctx).running ->

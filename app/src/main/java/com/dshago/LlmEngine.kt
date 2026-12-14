@@ -33,6 +33,8 @@ object LlmEngine {
     @Volatile private var startedAt: Long = 0
     @Volatile private var lastActivityAt: Long = 0
     @Volatile private var watchdogInstalled = false
+    private val startLock = Any()
+    @Volatile private var startAsyncRunning = false
 
     /** 空闲多久后自动卸载（#175）。可由调用方覆盖，设 0 关闭。 */
     @Volatile var idleUnloadMs: Long = 10 * 60 * 1000L
@@ -297,6 +299,46 @@ object LlmEngine {
             Log.i(TAG, "预读完成：${r.optString("model")} ${r.optLong("bytes") / 1048576}MB in ${r.optLong("ms")}ms")
         }, "dshago-llm-prewarm").apply { isDaemon = true; start() }
     }
+
+    /**
+     * 后台启动（动态驻留用）：已运行直接返回 true；否则用现有 [start] 逻辑在后台线程启动。
+     * 幂等：启动进行中重复调用不会重复拉起进程。调用线程不会被阻塞，失败只记日志。
+     *
+     * @return true = 已在运行或本次已成功排队启动；false = 后台线程未能创建
+     */
+    fun startAsync(ctx: Context, model: String? = null): Boolean {
+        if (process?.isAlive == true) return true
+        synchronized(startLock) {
+            if (process?.isAlive == true) return true
+            if (startAsyncRunning) return true
+            startAsyncRunning = true
+        }
+        val app = ctx.applicationContext ?: ctx
+        return try {
+            Thread({
+                try {
+                    val r = start(app, model)
+                    if (r.optBoolean("ok")) {
+                        Log.i(TAG, "异步启动完成：port=${r.optInt("port")} pid=${r.optLong("pid")}")
+                    } else {
+                        Log.w(TAG, "异步启动失败：${r.optString("error")}")
+                    }
+                } catch (e: Throwable) {
+                    Log.w(TAG, "异步启动异常：${e.message ?: e.javaClass.simpleName}")
+                } finally {
+                    startAsyncRunning = false
+                }
+            }, "dshago-llm-start").apply { isDaemon = true; start() }
+            true
+        } catch (e: Throwable) {
+            startAsyncRunning = false
+            Log.w(TAG, "异步启动线程创建失败：${e.message ?: e.javaClass.simpleName}")
+            false
+        }
+    }
+
+    /** 是否有后台启动正在进行（供网关计数/等待判定）。 */
+    fun isStarting(): Boolean = startAsyncRunning
 
     /** 运行期调参（#173/#175 测试与运维用）。 */
     fun configure(idleMs: Long?, warnMb: Long?, fallback: String?): JSONObject {
