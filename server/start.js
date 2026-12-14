@@ -470,12 +470,170 @@ function readModeProfile() {
     ? doc.tier
     : null;
   const tier = storedTier ?? MODE_DEFAULT_TIER;
+  const docObject = doc !== null && typeof doc === 'object' && !Array.isArray(doc) ? doc : null;
+  // 自动开关是本文件新增的可选字段：旧 profile（只有 tier）读出来 autoEnabled=false，
+  // 写回时再补字段；同时容忍嵌套写法 {"auto":{"enabled":true}}。
+  const autoEnabled = docObject !== null
+    && (typeof docObject.autoEnabled === 'boolean'
+      ? docObject.autoEnabled
+      : Boolean(docObject.auto && typeof docObject.auto === 'object' && docObject.auto.enabled === true));
+  const autoUpdatedAt = docObject !== null && typeof docObject.autoUpdatedAt === 'string'
+    ? docObject.autoUpdatedAt
+    : (docObject !== null && docObject.auto && typeof docObject.auto.updatedAt === 'string'
+      ? docObject.auto.updatedAt
+      : null);
   return {
     schema: 1,
     tier,
     recommendedEffort: modeRecommendedEffort(tier),
     updatedAt: storedTier !== null && typeof doc.updatedAt === 'string' ? doc.updatedAt : null,
     exists: storedTier !== null,
+    autoEnabled,
+    autoUpdatedAt,
+  };
+}
+
+// ------------------------------------------------- 推理档位自动切换（预览 / 观测）
+// 自动判定只用 4 个便宜信号，不额外调模型：消息长度、是否含代码块、工具步数、连续失败次数。
+// 规则是纯函数 decideAutoTier(input) → { tier, reason, signals }，阈值集中在 AUTO_THRESHOLDS，
+// 便于用 curl /__dshago/mode/auto?messageLength=… 直接演示四档。自动开关与手动档位相互独立：
+// 手动 POST /mode 只写 tier（保留自动开关），自动开关只由 POST /mode/auto 改。
+const MODE_AUTO_ROUTE = '/__dshago/mode/auto';
+const HEALTH_ROUTE = '/__dshago/health';
+const AUTO_TIER_ORDER = ['instant', 'thinking', 'pro', 'deep-research'];
+const AUTO_TIER_RANK = { instant: 0, thinking: 1, pro: 2, 'deep-research': 3 };
+const AUTO_THRESHOLDS = {
+  message: { thinking: 600, pro: 4000, deepResearch: 12000 },
+  code: { proLength: 2000, proTools: 4 },
+  tools: { thinking: 2, pro: 6, deepResearch: 12 },
+  failures: { thinking: 1, pro: 2, deepResearch: 3 },
+};
+// 查询参数别名：短名方便 curl，长名与文档/JSON 字段一致。
+const AUTO_SIGNAL_QUERY_KEYS = {
+  messageLength: ['messageLength', 'chars', 'length'],
+  hasCodeBlock: ['hasCodeBlock', 'code'],
+  toolSteps: ['toolSteps', 'steps'],
+  consecutiveFailures: ['consecutiveFailures', 'failures'],
+};
+/** 最近一次自动判定（进程内观测；不落 profile，避免每次预览都写盘）。 */
+const AUTO_STATE = { lastDecision: null, reason: null, signals: null, at: null };
+
+/** 非负整数归一：坏值/负数按 0，上限 1e9（纯函数不抛错）。 */
+function autoSignalCount(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) return 0;
+  return Math.min(Math.floor(number), 1e9);
+}
+
+/**
+ * 纯函数：4 个信号 → instant / thinking / pro / deep-research。
+ * 每个命中项给出一个 rank，最终取最高 rank；reason 只解释最高 rank 的命中项，
+ * 这样返回的「为什么选这一档」不会被低档命中项淹没。零命中 → instant。
+ */
+function decideAutoTier(input) {
+  const source = input !== null && typeof input === 'object' ? input : {};
+  const signals = {
+    messageLength: autoSignalCount(source.messageLength),
+    hasCodeBlock: source.hasCodeBlock === true,
+    toolSteps: autoSignalCount(source.toolSteps),
+    consecutiveFailures: autoSignalCount(source.consecutiveFailures),
+  };
+  const triggers = [];
+  const trigger = (tier, reason) => triggers.push({ tier, reason });
+  const { messageLength, hasCodeBlock, toolSteps, consecutiveFailures } = signals;
+  const T = AUTO_THRESHOLDS;
+
+  if (messageLength >= T.message.deepResearch) {
+    trigger('deep-research', `消息 ${messageLength} 字符 ≥ ${T.message.deepResearch}`);
+  } else if (messageLength >= T.message.pro) {
+    trigger('pro', `消息 ${messageLength} 字符 ≥ ${T.message.pro}`);
+  } else if (messageLength >= T.message.thinking) {
+    trigger('thinking', `消息 ${messageLength} 字符 ≥ ${T.message.thinking}`);
+  }
+
+  if (hasCodeBlock) {
+    trigger('thinking', '含代码块');
+    if (messageLength >= T.code.proLength) {
+      trigger('pro', `含代码块且消息 ${messageLength} 字符 ≥ ${T.code.proLength}`);
+    } else if (toolSteps >= T.code.proTools) {
+      trigger('pro', `含代码块且工具 ${toolSteps} 步 ≥ ${T.code.proTools}`);
+    }
+  }
+
+  if (toolSteps >= T.tools.deepResearch) {
+    trigger('deep-research', `工具 ${toolSteps} 步 ≥ ${T.tools.deepResearch}`);
+  } else if (toolSteps >= T.tools.pro) {
+    trigger('pro', `工具 ${toolSteps} 步 ≥ ${T.tools.pro}`);
+  } else if (toolSteps >= T.tools.thinking) {
+    trigger('thinking', `工具 ${toolSteps} 步 ≥ ${T.tools.thinking}`);
+  }
+
+  if (consecutiveFailures >= T.failures.deepResearch) {
+    trigger('deep-research', `连续失败 ${consecutiveFailures} 次 ≥ ${T.failures.deepResearch}`);
+  } else if (consecutiveFailures >= T.failures.pro) {
+    trigger('pro', `连续失败 ${consecutiveFailures} 次 ≥ ${T.failures.pro}`);
+  } else if (consecutiveFailures >= T.failures.thinking) {
+    trigger('thinking', `连续失败 ${consecutiveFailures} 次 ≥ ${T.failures.thinking}`);
+  }
+
+  if (triggers.length === 0) {
+    return {
+      tier: 'instant',
+      reason: `短问答：消息 ${messageLength} 字符 < ${T.message.thinking}，`
+        + `无代码块、工具 ${toolSteps} 步、无连续失败`,
+      signals,
+    };
+  }
+  const rank = Math.max(...triggers.map((entry) => AUTO_TIER_RANK[entry.tier]));
+  const tier = AUTO_TIER_ORDER[rank];
+  const reason = triggers
+    .filter((entry) => AUTO_TIER_RANK[entry.tier] === rank)
+    .map((entry) => entry.reason)
+    .join('；');
+  return { tier, reason: `${reason} → ${tier}`, signals };
+}
+
+/** 记录并打印一次自动判定（供 /__dshago/health 观测）。 */
+function recordAutoDecision(decision, source) {
+  AUTO_STATE.lastDecision = decision.tier;
+  AUTO_STATE.reason = decision.reason;
+  AUTO_STATE.signals = decision.signals;
+  AUTO_STATE.at = new Date().toISOString();
+  console.log(`[mode-auto] ${source} → ${decision.tier}（${decision.reason}）；`
+    + `信号 ${JSON.stringify(decision.signals)}`);
+}
+
+/** 解析 GET /mode/auto 的查询信号；返回 {signals, present}，非法值抛错（由路由转 400）。 */
+function parseAutoQuerySignals(url) {
+  let present = false;
+  const firstKey = (names) => names.find((name) => url.searchParams.has(name)) ?? null;
+  const count = (names, label) => {
+    const key = firstKey(names);
+    if (key === null) return 0;
+    present = true;
+    const raw = String(url.searchParams.get(key) ?? '').trim();
+    if (!/^\d+$/.test(raw)) throw new Error(`${label} 必须是非负整数`);
+    const value = Number(raw);
+    if (!Number.isSafeInteger(value) || value > 1e9) throw new Error(`${label} 超出范围（0..1000000000）`);
+    return value;
+  };
+  const flag = (names, label) => {
+    const key = firstKey(names);
+    if (key === null) return false;
+    present = true;
+    const raw = String(url.searchParams.get(key) ?? '').trim().toLowerCase();
+    if (['1', 'true', 'yes', 'on'].includes(raw)) return true;
+    if (['0', 'false', 'no', 'off', ''].includes(raw)) return false;
+    throw new Error(`${label} 必须是 true/false 或 1/0`);
+  };
+  return {
+    signals: {
+      messageLength: count(AUTO_SIGNAL_QUERY_KEYS.messageLength, 'messageLength'),
+      hasCodeBlock: flag(AUTO_SIGNAL_QUERY_KEYS.hasCodeBlock, 'hasCodeBlock'),
+      toolSteps: count(AUTO_SIGNAL_QUERY_KEYS.toolSteps, 'toolSteps'),
+      consecutiveFailures: count(AUTO_SIGNAL_QUERY_KEYS.consecutiveFailures, 'consecutiveFailures'),
+    },
+    present,
   };
 }
 
@@ -2427,14 +2585,17 @@ function serveTier(req, res, url) {
   });
 }
 
-/** 原子落盘（临时文件 + rename）：读到的永远是完整 JSON。 */
-function writeModeProfile(tier) {
+/** 原子落盘（临时文件 + rename）：读到的永远是完整 JSON。默认保留自动开关字段。 */
+function writeModeProfile(tier, options = {}) {
   const file = modeProfileFile();
+  const current = readModeProfile();
   const payload = {
     schema: 1,
     tier,
     recommendedEffort: modeRecommendedEffort(tier),
-    updatedAt: new Date().toISOString(),
+    updatedAt: options.updatedAt !== undefined ? options.updatedAt : new Date().toISOString(),
+    autoEnabled: typeof options.autoEnabled === 'boolean' ? options.autoEnabled : current.autoEnabled,
+    autoUpdatedAt: options.autoUpdatedAt !== undefined ? options.autoUpdatedAt : current.autoUpdatedAt,
   };
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}`;
@@ -2543,6 +2704,115 @@ function serveMode(req, res) {
   }).catch(() => {
     if (!res.headersSent) sendModeJson(res, 400, { ok: false, error: 'invalid body' });
     else if (!res.destroyed) res.destroy();
+  });
+}
+
+/**
+ * GET  /__dshago/mode/auto[?messageLength=&hasCodeBlock=&toolSteps=&consecutiveFailures=]
+ *      → { ok, enabled, suggestedTier, reason, signals, recorded, at }
+ *      公开预览：不写 profile.tier；带任一信号参数时顺带记录 lastDecision（进程内）。
+ * POST /__dshago/mode/auto {"enabled":true|false}
+ *      → 原子写 control/profile.json 的 autoEnabled，保留 tier/updatedAt 不变。
+ */
+function serveModeAuto(req, res, url) {
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    let parsed;
+    try {
+      parsed = parseAutoQuerySignals(url);
+    } catch (error) {
+      sendModeJson(res, 400, { ok: false, error: error.message });
+      return;
+    }
+    const decision = decideAutoTier(parsed.signals);
+    const profile = readModeProfile();
+    if (parsed.present) recordAutoDecision(decision, 'preview');
+    sendModeJson(res, 200, {
+      ok: true,
+      enabled: profile.autoEnabled,
+      suggestedTier: decision.tier,
+      reason: parsed.present ? decision.reason : `未提供任务信号，按空信号预览：${decision.reason}`,
+      signals: decision.signals,
+      recorded: parsed.present,
+      at: parsed.present ? AUTO_STATE.at : null,
+    });
+    return;
+  }
+  if (req.method !== 'POST') {
+    res.writeHead(405, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Allow: 'GET, HEAD, POST',
+    });
+    res.end(JSON.stringify({ ok: false, error: 'method not allowed' }));
+    return;
+  }
+  readRequestBody(req, MODE_BODY_LIMIT).then((text) => {
+    let body = null;
+    try { body = JSON.parse(text); } catch { body = null; }
+    if (body === null || typeof body !== 'object' || Array.isArray(body)
+      || typeof body.enabled !== 'boolean') {
+      sendModeJson(res, 400, { ok: false, error: 'body 必须是 JSON 对象 {"enabled":true|false}' });
+      return;
+    }
+    let saved;
+    try {
+      const current = readModeProfile();
+      saved = writeModeProfile(current.tier, {
+        autoEnabled: body.enabled,
+        autoUpdatedAt: new Date().toISOString(),
+        updatedAt: current.updatedAt,
+      });
+    } catch (error) {
+      console.error('自动档位开关写入失败：', error.message);
+      sendModeJson(res, 500, { ok: false, error: 'write failed' });
+      return;
+    }
+    console.log(`[mode-auto] 自动档位 → ${saved.autoEnabled ? '开启' : '关闭'}`
+      + `（${modeProfileFile()}）；当前档位 ${saved.tier}（改档位仍走 POST /__dshago/mode）`);
+    sendModeJson(res, 200, {
+      ok: true,
+      enabled: saved.autoEnabled,
+      autoEnabled: saved.autoEnabled,
+      mode: saved.tier,
+      updatedAt: saved.updatedAt,
+      autoUpdatedAt: saved.autoUpdatedAt,
+    });
+  }).catch(() => {
+    if (!res.headersSent) sendModeJson(res, 400, { ok: false, error: 'invalid body' });
+    else if (!res.destroyed) res.destroy();
+  });
+}
+
+/**
+ * GET /__dshago/health：只读观测（与 metrics 一样保持开放，不要求控制票据）。
+ *   mode          当前持久化档位（profile.json:tier；下次 spawn 生效）
+ *   autoEnabled   自动开关
+ *   lastDecision  最近一次自动判定建议的档位（未判定过为 null）
+ *   reason        当前为何是这个状态 / 最近判定的原因
+ */
+function serveHealth(req, res) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    sendModeJson(res, 405, { ok: false, error: 'method not allowed' });
+    return;
+  }
+  const profile = readModeProfile();
+  let reason;
+  if (!profile.autoEnabled) {
+    reason = `自动档位未启用；当前使用手动档位 ${profile.tier}`;
+  } else if (AUTO_STATE.lastDecision === null) {
+    reason = '自动档位已启用；尚未收到任务信号（GET /__dshago/mode/auto?messageLength=… 预览）';
+  } else {
+    reason = AUTO_STATE.reason;
+  }
+  sendModeJson(res, 200, {
+    ok: true,
+    mode: profile.tier,
+    autoEnabled: profile.autoEnabled,
+    lastDecision: AUTO_STATE.lastDecision,
+    reason,
+    updatedAt: profile.updatedAt,
+    autoUpdatedAt: profile.autoUpdatedAt,
+    lastDecisionAt: AUTO_STATE.at,
   });
 }
 
@@ -2730,7 +3000,8 @@ function serveMetrics(req, res) {
 // metrics 是只读健康检查，保持开放；其余一律要票据（未配置票据时 gate 恒真，见 control-auth.js）。
 function isControlPath(pathname) {
   if (!pathname.startsWith('/__dshago/')) return false;
-  return pathname !== '/__dshago/metrics';
+  // metrics / health 是只读健康检查，保持开放；其余控制面路由仍要票据。
+  return pathname !== '/__dshago/metrics' && pathname !== HEALTH_ROUTE;
 }
 function denyControl(req, res, url) {
   const body = JSON.stringify({ ok: false, error: 'control plane requires ticket' });
@@ -2798,6 +3069,10 @@ proxyServer = http.createServer((req, res) => {
     return;
   }
   // 推理模型档位：官方设置页选择器用同源请求读写，不依赖上游 dsh，也不碰 cookie 逻辑。
+  if (url.pathname === MODE_AUTO_ROUTE) {
+    serveModeAuto(req, res, url);
+    return;
+  }
   if (url.pathname === MODE_ROUTE) {
     serveMode(req, res);
     return;
@@ -2808,6 +3083,10 @@ proxyServer = http.createServer((req, res) => {
     return;
   }
   // 可观测性（#71）：启动阶段打点与运行时指标。
+  if (url.pathname === HEALTH_ROUTE) {
+    serveHealth(req, res);
+    return;
+  }
   if (url.pathname === '/__dshago/metrics') {
     serveMetrics(req, res);
     return;
