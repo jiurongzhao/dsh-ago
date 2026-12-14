@@ -220,13 +220,25 @@ object FirstRunInitializer {
                 val link = File(dst, pkg.name)
                 if (link.exists()) continue
                 runCatching {
-                    java.nio.file.Files.createSymbolicLink(link.toPath(), pkg.toPath())
+                    // 复制（而非软链）：SELinux 下软链偶尔解析不到，复制最稳；插件包只有几十 KB
+                    copyDir(pkg, link)
                     linked++
                 }
             }
         }
         if (linked > 0) Log.i(TAG, "[plugins] 已补齐 @dshago 软链 $linked 个")
         return linked > 0
+    }
+
+    /** 递归复制目录（用于 @dshago 插件包投放）。 */
+    private fun copyDir(src: File, dst: File) {
+        if (src.isDirectory) {
+            dst.mkdirs()
+            for (f in src.listFiles() ?: emptyArray()) copyDir(f, File(dst, f.name))
+        } else {
+            dst.parentFile?.mkdirs()
+            src.inputStream().use { i -> dst.outputStream().use { o -> i.copyTo(o) } }
+        }
     }
 
     /**
