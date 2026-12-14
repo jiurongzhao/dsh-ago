@@ -100,17 +100,32 @@ object FirstRunInitializer {
     }
 
     /**
-     * runtime 关键文件完整性校验：至少 server/start.js 存在且非空（> 1000 字节），
-     * 并且 bin/node 或 node_modules 至少存在一个（下载模式 node 由 jniLibs 提供，
-     * 目录里可能没有 bin/node，因此两者取「或」）。
+     * runtime 关键文件完整性校验：
+     *   - server/start.js 存在且 > 1000 字节；
+     *   - node_modules 是目录且非空（旧逻辑在 bin/node 存在时会放行被清空的
+     *     node_modules，导致 DSH 核心缺失仍被当作完整）；
+     *   - vendor-current 若存在则必须可解析且含 node_modules（真机 DSH 实际从
+     *     vendor-current/node_modules 加载核心；坏软链 exists() 返回 false 会被跳过）。
+     * 下载模式不强制 bin/node（node 由 jniLibs 提供，目录里可能没有 bin/node）。
      */
     private fun isRuntimeComplete(ctx: Context): Boolean {
         val runtime = runtimeDir(ctx)
         val startJs = File(runtime, "server/start.js")
-        if (!startJs.isFile || startJs.length() <= 1000L) return false
-        val hasNode = File(runtime, "bin/node").isFile
-        val hasNodeModules = File(runtime, "node_modules").isDirectory
-        return hasNode || hasNodeModules
+        if (!startJs.isFile || startJs.length() <= 1000L) {
+            log("runtime 不完整：server/start.js 缺失或过小")
+            return false
+        }
+        val nodeModules = File(runtime, "node_modules")
+        if (!nodeModules.isDirectory || nodeModules.listFiles()?.isNotEmpty() != true) {
+            log("runtime 不完整：node_modules 缺失或为空")
+            return false
+        }
+        val vendor = File(runtime, "vendor-current")
+        if (vendor.exists() && !File(vendor, "node_modules").isDirectory) {
+            log("runtime 不完整：vendor-current 存在但缺 node_modules")
+            return false
+        }
+        return true
     }
 
     /** runtime 资产长度（无资产返回 -1）。 */

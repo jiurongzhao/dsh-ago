@@ -24,8 +24,8 @@ InitActivity（唯一 launcher，纯进度页）── 只显示初始化进度�
 FirstRunInitializer.run
         │
    ① 判据：filesDir/.initialized 存在、内容/资产长度一致，
-      且 runtime 关键文件完整（server/start.js 存在且 > 1000 字节，
-      并具备 bin/node 或 node_modules）？
+      且 runtime 关键文件完整（server/start.js 存在且 > 1000 字节、
+      node_modules 目录非空、vendor-current 若存在须含 node_modules）？
       （标记存在但 runtime 不完整 → 记录日志「[init] 标记存在但 runtime
        不完整，丢弃标记重新初始化」，删除 .initialized，按「否」继续）
         │
@@ -88,10 +88,11 @@ FirstRunInitializer.run
 ### 标记有效性自愈
 
 `isInitialized(ctx)` 不再只信 `files/.initialized` 标记：除版本/资产长度外，还校验 runtime
-关键文件存在且非空——`runtime/server/start.js` 必须存在且 length > 1000，并且
-`runtime/bin/node` 或 `runtime/node_modules` 至少存在一个（下载模式 node 由 jniLibs 提供，
-故取「或」）。若标记存在但 runtime 不完整（典型场景：清理存储/重装后残留 `.initialized`，
-runtime 目录为空或缺失），记录日志
+关键文件完整——`runtime/server/start.js` 必须存在且 length > 1000；`runtime/node_modules`
+必须是目录且非空；`runtime/vendor-current` 若存在则必须含 `node_modules`（真机 DSH 实际从
+`vendor-current/node_modules` 加载核心）。不再强制要求 `bin/node`（下载模式 node 由 jniLibs
+提供）。若标记存在但 runtime 不完整（典型场景：清理存储/重装后残留 `.initialized`，
+runtime 目录为空或 node_modules 被清空），记录日志
 
 ```
 [init] 标记存在但 runtime 不完整，丢弃标记重新初始化
