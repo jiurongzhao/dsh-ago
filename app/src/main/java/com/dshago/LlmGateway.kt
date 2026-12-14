@@ -1477,6 +1477,14 @@ object LlmGateway {
     object ContextEngine {
         private val STOP = setOf("的","了","和","是","在","我","你","他","她","它","这","那","有","也","就","都","而","及","与","或","但","如果","因为","所以","一个","我们","他们","可以","需要","进行","通过","以及","这个","那个","什么","怎么","如何")
 
+        // ---- localCompress 调优参数（真机 A/B 见 docs/COMPRESS-TUNING.md）----
+        private const val LC_SINGLE_CALL_CHARS = 4000   // ≤ 此长度整段一次调用（覆盖 3.6KB 基线）
+        private const val LC_CHUNK_CHARS = 2000         // 超长历史的基础分块（原 3000）
+        private const val LC_MIN_TAIL_CHARS = 400       // 尾块过短并入前块，少一次本地调用
+        private const val LC_MAX_INPUT_CHARS = 18000    // 与旧实现 6×3000 上限持平；取头尾而非只取头部
+        private const val LC_SUMMARY_MAX_CHARS = 240    // 全历史要点总预算（原单块 120..400、最多 6 块）
+        private const val LC_MAX_TOKENS_CAP = 224       // 单次输出 token 上限（原 64..512）
+
         data class Cfg(
             val targetChars: Int = 1200,
             val useLocal: Boolean = true,
@@ -1622,8 +1630,14 @@ object LlmGateway {
             return out
         }
 
-        /** LLMLingua 式本地压缩：分块 + 预算迭代（本地模型产出要点，长度约束）。 */
-        fun localCompress(ctx: Context, body: JSONObject, targetChars: Int): JSONObject {
+        /**
+         * LLMLingua 式本地压缩：整段/合并分块 + 全局字数预算（本地模型产出要点）。
+         * 安全边界：短输入原样返回；任一模块失败/异常都回退原始 body，不抛异常。
+         */
+        fun localCompress(ctx: Context, body: JSONObject, targetChars: Int): JSONObject =
+            runCatching { localCompressImpl(ctx, body, targetChars) }.getOrElse { body }
+
+        private fun localCompressImpl(ctx: Context, body: JSONObject, targetChars: Int): JSONObject {
             if (!LlmEngine.status(ctx).running) return ruleSummary(body, targetChars)
             if (totalChars(body) < targetChars) return body
             val msgs = body.optJSONArray("messages") ?: return body
@@ -1632,25 +1646,94 @@ object LlmGateway {
                 val m = msgs.getJSONObject(i); val role = m.optString("role"); val c = m.optString("content")
                 if (role == "system") sys.append(c).append("\n") else { if (role == "user") lastUser = c; narrative.append(c).append("\n") }
             }
-            val chunks = narrative.toString().chunked(3000)
-            val perChunkTarget = (targetChars / (chunks.size.coerceAtLeast(1) * 2)).coerceIn(120, 400)
-            val summaries = StringBuilder()
-            for (ch in chunks.take(6)) {
-                val out = callLocalCompletionPublic(ctx,
-                    "把下面内容压成不超过 ${perChunkTarget} 字的要点，保留数字/路径/约束/结论，只输出要点：\n" + ch,
-                    (perChunkTarget / 2 + 40).coerceIn(64, 512))
-                if (out != null) summaries.append(out).append("\n")
+            var text = narrative.toString()
+            // 最后一条 user 已经原样放进「当前任务」，不再参与压缩，避免重复 prefill 和摘要丢任务细节。
+            val lastMsg = if (msgs.length() > 0) msgs.getJSONObject(msgs.length() - 1) else null
+            if (lastMsg != null && lastMsg.optString("role") == "user" && lastUser.isNotEmpty() &&
+                text.endsWith(lastUser + "\n")) {
+                text = text.dropLast(lastUser.length + 1)
             }
-            val summary = summaries.toString().ifBlank { narrative.toString().take(targetChars) }
-            val facts = factsOf(narrative.toString() + " " + lastUser)
+            if (text.isBlank()) return body
+            val chunks = planLocalChunks(text)
+            if (chunks.isEmpty()) return body
+            // 全历史共用一份预算；块多时每块下限 60 字，避免小块被压成空。
+            val summaryBudget = (targetChars / 5).coerceIn(120, LC_SUMMARY_MAX_CHARS)
+            val perChunkTarget = maxOf(60, summaryBudget / chunks.size)
+            // 中文约 1 字 1 token，按字数给足余量，避免要点被 max_tokens 从中间截断。
+            val maxTokens = (perChunkTarget + 16).coerceIn(64, LC_MAX_TOKENS_CAP)
+            val summaries = ArrayList<String>(chunks.size)
+            for (ch in chunks) {
+                val out = callLocalCompletionPublic(ctx, localCompressPrompt(ch, perChunkTarget), maxTokens)
+                // 任一块失败即整体回退原文：宁可云端 prompt 变大，也不静默丢历史。
+                if (out.isNullOrBlank()) return body
+                summaries.add(trimLocalSummary(out.trim(), perChunkTarget))
+            }
+            val summary = summaries.joinToString("\n")
+            if (summary.isBlank()) return body
+            val facts = factsOf(text + " " + lastUser)
             val out = JSONObject(body.toString()); val arr = org.json.JSONArray()
             arr.put(org.json.JSONObject().put("role", "system").put("content",
                 "## 系统\n" + sys.toString().ifBlank { "你是助手。" } +
-                (if (facts.isEmpty()) "" else "\n## 事实表\n" + facts.entries.take(24).joinToString("\n") { (k, v) -> "- $k = $v" })))
+                (if (facts.isEmpty()) "" else "\n## 事实表\n" + localFactLines(facts))))
             arr.put(org.json.JSONObject().put("role", "user").put("content",
-                "## 历史要点（本地 LLMLingua 压缩）\n" + summary + "\n## 当前任务\n" + lastUser))
+                "## 历史要点（本地压缩）\n" + summary + "\n## 当前任务\n" + lastUser))
             out.put("messages", arr)
             return out
+        }
+
+        /** 3.6KB → 1 次；8KB → 2 次；12KB → 3 次（单次 ≤4KB，避免 8192 context 溢出）。 */
+        private fun planLocalChunks(text: String): List<String> {
+            if (text.isEmpty()) return emptyList()
+            val bounded = if (text.length <= LC_MAX_INPUT_CHARS) text
+                else text.take(LC_MAX_INPUT_CHARS / 2) + "\n[中段已省略]\n" + text.takeLast(LC_MAX_INPUT_CHARS / 2)
+            if (bounded.length <= LC_SINGLE_CALL_CHARS) return listOf(bounded)
+            val chunks = bounded.chunked(LC_CHUNK_CHARS).toMutableList()
+            // 过短尾块并入前块：不值得为几百字单独跑一次本地推理。
+            if (chunks.size >= 2 && chunks.last().length < LC_MIN_TAIL_CHARS) {
+                val tail = chunks.removeAt(chunks.size - 1)
+                chunks[chunks.size - 1] = chunks.last() + tail
+            }
+            // 相邻块在单次调用上限内合并，减少调用次数；不丢任何正文。
+            var i = 0
+            while (i + 1 < chunks.size) {
+                if (chunks[i].length + chunks[i + 1].length <= LC_SINGLE_CALL_CHARS) {
+                    chunks[i] = chunks[i] + chunks[i + 1]
+                    chunks.removeAt(i + 1)
+                } else i++
+            }
+            return chunks
+        }
+
+        /** 压缩提示词：只允许结构化要点，禁止寒暄/解释，明确五类保真信息。 */
+        private fun localCompressPrompt(ch: String, maxChars: Int): String =
+            "压缩下面历史，只输出中文「- 」要点：保留事实、数字/单位、路径/文件名/标识、已做决策、约束/禁止项；" +
+                "禁止寒暄、解释、重复、编造；总长不超过 $maxChars 字。\n---\n" + ch
+
+        /** 按换行/句末截断，保证单块不超过预算，尽量不切断一条要点。 */
+        private fun trimLocalSummary(s: String, limit: Int): String {
+            if (s.length <= limit) return s
+            val cut = intArrayOf(
+                s.lastIndexOf('\n', limit),
+                s.lastIndexOf('。', limit),
+                s.lastIndexOf('；', limit),
+                s.lastIndexOf(';', limit)
+            ).maxOrNull() ?: -1
+            return if (cut >= limit / 2) s.substring(0, cut).trimEnd()
+            else s.substring(0, limit).trimEnd()
+        }
+
+        /** 事实表优先保留约束/决策，避免路径过多把关键约束挤出 24 条上限。 */
+        private fun localFactLines(facts: LinkedHashMap<String, String>): String =
+            facts.entries.sortedBy { localFactRank(it.value) }.take(24)
+                .joinToString("\n") { (k, v) -> "- $k = $v" }
+
+        private fun localFactRank(kind: String): Int = when (kind) {
+            "约束" -> 0
+            "决策" -> 1
+            "标识" -> 2
+            "数值" -> 3
+            "路径" -> 4
+            else -> 9
         }
 
         /** 云端摘要（map-reduce，带内容哈希缓存）。 */
