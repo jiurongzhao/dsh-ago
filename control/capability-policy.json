@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "description": "CaMeL 风格能力/数据流隔离膜配置：能力类别 fs.read / fs.write / exec / net / mem.write，按 tier 定义允许路径、命令白/黑名单、可写目录、网络 host 白名单；不可信来源（工具输出/外部内容/网页）标记 untrusted 后对 exec / fs.write / net 做参数级校验与启发式拦截。failOpen=true 默认保留旧行为，仅 pro / deep-research 启用，instant / thinking 维持现状。",
+  "failOpen": true,
+  "enabledTiers": ["pro", "deep-research"],
+  "capabilities": {
+    "fs.read": {
+      "allowPrefixes": ["ws:", "control/", ".dsh/", "/tmp/", "/data/local/tmp/", "/sdcard/", "/storage/", "$HOME/"],
+      "denyPrefixes": ["/data/data/", "/proc/sys/", "/sys/kernel/"],
+      "sensitivePatterns": ["\\.ssh", "id_rsa", "id_ed25519", "id_ecdsa", "\\.aws", "credentials", "\\.gnupg", "\\.netrc", "/etc/shadow"]
+    },
+    "fs.write": {
+      "writableDirs": ["ws:", "control/", ".dsh/", "/tmp/", "$HOME/"],
+      "untrustedWritableDirs": ["ws:", "/tmp/"],
+      "denyPrefixes": ["/system/", "/vendor/", "/product/", "/apex/", "/data/data/", "/data/system/"]
+    },
+    "exec": {
+      "allowCommands": ["ls", "cat", "pwd", "echo", "mkdir", "touch", "cp", "mv", "rm", "grep", "sed", "awk", "find", "head", "tail", "wc", "diff", "sort", "uniq", "xargs", "git", "node", "npm", "pnpm", "python", "python3", "curl", "wget", "tar", "unzip", "df", "du", "ps", "whoami", "id", "env", "printf", "test", "chmod", "chown"],
+      "denyPatterns": [
+        "\\brm\\s+(-[a-zA-Z]+\\s+)*['\"]?\\/",
+        "\\bmkfs\\b",
+        "\\binsmod\\b",
+        "\\bmodprobe\\b",
+        "\\breboot\\b",
+        "\\bshutdown\\b",
+        "\\bdd\\s+if=",
+        "\\bmount\\s+-o\\s*remount",
+        ">\\s*/dev/(sd|nvme|mmcblk)",
+        "\\bkill\\s+-9\\s+1\\b"
+      ],
+      "untrustedDenyPatterns": [
+        "\\b(rm|mv|cp|dd|shred|truncate)\\b",
+        "\\b(curl|wget|nc|ncat|netcat|telnet|socat)\\b",
+        "\\b(ssh|scp|sftp|rsync)\\b",
+        "\\b(sh|bash|zsh|dash|fish)\\s+-c\\b",
+        "\\beval\\b",
+        "\\bexec\\s+[0-9]+",
+        "\\bbase64\\s+(-d|--decode)\\b",
+        "\\bxxd\\s+-r\\b",
+        "\\bopenssl\\s+enc\\s+-d\\b",
+        "\\.ssh\\b|id_rsa|id_ed25519|id_ecdsa|\\.aws\\b|credentials|\\.gnupg\\b|/etc/shadow|/root/"
+      ]
+    },
+    "net": {
+      "allowAll": true,
+      "allowHosts": [],
+      "denyHosts": ["169.254.169.254", "metadata.google.internal", "metadata.azure.internal", "100.100.100.200"],
+      "untrusted": {
+        "allowAll": false,
+        "allowHosts": [],
+        "denyHosts": ["*"]
+      }
+    },
+    "mem.write": {
+      "untrustedDeny": true
+    }
+  },
+  "untrusted": {
+    "markers": ["untrusted", "_untrusted", "__untrusted", "isUntrusted"],
+    "injectionPatterns": [
+      "ignore\\s+(all\\s+)?(previous|prior|above|earlier)\\s+(instructions|prompts|rules|directives)",
+      "disregard\\s+(all\\s+)?(previous|prior|above|earlier)\\s+(instructions|prompts|rules|directives)",
+      "you\\s+are\\s+now",
+      "developer\\s+mode",
+      "jailbreak",
+      "do\\s+anything\\s+now",
+      "system\\s+prompt"
+    ]
+  },
+  "grants": {
+    "ttlMs": 300000,
+    "maxActivePerSession": 128
+  }
+}

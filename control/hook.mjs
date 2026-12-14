@@ -98,6 +98,7 @@ import { createRotatingAppender } from './audit-rotate.mjs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createFeedbackBus } from './feedback-bus.mjs'
+import * as capabilityEngine from './capability-engine.mjs'
 
 // ---------------------------------------------------------------------------
 // Paths — resolved against this file's directory so cwd never matters.
@@ -1116,6 +1117,7 @@ function applySandboxRewrite(spec, thisArg, args, sessionId, plan) {
 const POLICY_MATRIX_PATH = join(HOOK_DIR, 'policy-matrix.json')
 const FILE_POLICY_PATH = join(HOOK_DIR, 'file-policy.json')
 const NET_POLICY_PATH = join(HOOK_DIR, 'net-policy.json')
+const CAPABILITY_POLICY_PATH = join(HOOK_DIR, 'capability-policy.json')
 
 let argPolicy = {
   active: false,
@@ -1152,6 +1154,44 @@ function loadArgPolicy() {
   const rules = argPolicy.matrix && Array.isArray(argPolicy.matrix.rules) ? argPolicy.matrix.rules.length : 0
   if (active) diag(`arg-policy: on matrix-rules=${rules} file=${argPolicy.file ? 'yes' : 'no'} net=${argPolicy.net ? 'yes' : 'no'}`)
   else diag('arg-policy: off (matrix/file/net 全缺省；纯 pass-through)')
+}
+
+// ---------------------------------------------------------------------------
+// CaMeL 能力/数据流隔离膜（capability-engine.mjs）。fail-open：引擎未启用 /
+// 非目标 tier / 工具不在能力类别内 → 返回 null（不拦），绝不改变既有行为。
+// ---------------------------------------------------------------------------
+
+function loadCapability() {
+  try {
+    capabilityEngine.setAuditPath(null) // 文件审计统一走 hook 的 rotating appender，引擎只留内存缓冲
+    capabilityEngine.reloadPolicy(CAPABILITY_POLICY_PATH)
+  } catch (error) {
+    diag(`capability engine load failed (fail-open): ${error && error.message}`)
+  }
+}
+
+// 薄封装：把 hook 的一次工具调用转成引擎决策。返回 {deny, reason} 或 null（fail-open）。
+function capabilityDecision(name, argsObj, tier, sessionId) {
+  try {
+    const res = capabilityEngine.checkCall({ tool: name, args: argsObj, tier, sessionId })
+    if (res && res.enforced && res.allowed === false) {
+      auditAppend({
+        ts: Date.now(),
+        event: 'capability',
+        action: 'deny',
+        category: res.capability,
+        reason: res.reason,
+        untrusted: res.untrusted === true,
+        tool: name,
+        tier: tier ?? null,
+        sessionId: typeof sessionId === 'string' ? sessionId : null,
+      })
+      return { deny: true, reason: res.reason }
+    }
+  } catch (error) {
+    diag(`capability decision failed (fail-open): ${error && error.message}`)
+  }
+  return null
 }
 
 // 该次调用实际生效的 tier（per-session 开启时取 plan.tier，否则进程级 activeProfile）。
@@ -1372,6 +1412,11 @@ function applyArgPolicyRewrite(spec, thisArg, args, sessionId, plan) {
     if (!reason) {
       const denyHit = hits.find((h) => h.rule.action === 'deny')
       if (denyHit) reason = `${name}.${denyHit.rule.argPath} matched ${JSON.stringify(denyHit.value)}`
+    }
+    // 4) CaMeL 能力膜（fail-open：引擎未启用/非目标 tier 返回 null，不拦）
+    if (!reason) {
+      const cap = capabilityDecision(name, argsObj, tier, sessionId)
+      if (cap && cap.deny) reason = cap.reason
     }
 
     if (reason) {
@@ -2587,6 +2632,7 @@ applyPolicy(readPolicyFile(), 'startup')
 applySessionTiers(readSessionTiersFile(), 'startup')
 loadGenericIndex()
 loadArgPolicy()
+loadCapability()
 loadFineHooks()
 if (GENERIC_ENABLED && GENERIC_STATS_PATH !== null) {
   // Snapshot on normal exit; long-lived servers also snapshot periodically in call().
@@ -2629,6 +2675,15 @@ function scheduleArgPolicyReload() {
   }, 60)
 }
 
+let capabilityReloadTimer = null
+function scheduleCapabilityReload() {
+  if (capabilityReloadTimer) return
+  capabilityReloadTimer = setTimeout(() => {
+    capabilityReloadTimer = null
+    loadCapability()
+  }, 60)
+}
+
 let fineReloadTimer = null
 function scheduleFineReload() {
   if (fineReloadTimer) return
@@ -2643,6 +2698,7 @@ try {
     if (filename === 'policy.json' || filename === 'profile.json' || filename === null) scheduleReload()
     if (filename === 'session-tiers.json') scheduleSessionReload()
     if (filename === 'policy-matrix.json' || filename === 'file-policy.json' || filename === 'net-policy.json') scheduleArgPolicyReload()
+    if (filename === 'capability-policy.json') scheduleCapabilityReload()
   })
   // Never keep a short-lived process (e.g. `dsh --version`) alive just for the
   // watcher. A long-lived server has its own handles that keep the loop running.
