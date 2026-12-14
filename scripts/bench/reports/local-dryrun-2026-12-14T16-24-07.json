@@ -1,0 +1,32 @@
+{
+  "suite": "local",
+  "port": 18092,
+  "model": "qwen3-1.7b-instruct-q4_k_xl.gguf",
+  "running": true,
+  "skipped": false,
+  "reason": "",
+  "dryRun": true,
+  "short": {
+    "ok": true,
+    "status": 200,
+    "latencyMs": 1178,
+    "promptN": 12,
+    "promptMs": 111,
+    "promptPerSec": 125.8,
+    "predictedN": 64,
+    "predictedMs": 2728,
+    "predictedPerSec": 24
+  },
+  "compress": {
+    "ok": true,
+    "status": 200,
+    "latencyMs": 9654,
+    "promptN": 986,
+    "promptMs": 8909,
+    "promptPerSec": 109.1,
+    "predictedN": 1,
+    "predictedMs": 40,
+    "predictedPerSec": 25
+  },
+  "compressCharLen": 3200
+}

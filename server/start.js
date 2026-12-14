@@ -1266,15 +1266,54 @@ function ensureBashShim() {
   return binDir;
 }
 
+/** Android 真机：写 <runtime>/bin/pnpm shim → bionic node 跑自包含 pnpm.cjs。
+ *  插件管理器用 `execa('pnpm', ...)` 纯 PATH 解析，设备 PATH 无 pnpm 时 spawn 报 EACCES；
+ *  这里提供与 bash shim 同目录的 pnpm shim，靠 buildDshEnv 已前置的 <runtime>/bin 命中。 */
+function ensurePnpmShim() {
+  if (process.platform !== 'android') return null;
+  const execDir = path.dirname(process.execPath);
+  const binDir = /\/lib\/[^/]+$/.test(execDir) ? path.join(DSH_ROOT, 'bin') : execDir;
+  try { fs.mkdirSync(binDir, { recursive: true }); } catch { /* 已存在 */ }
+  const pnpmCjs = path.join(binDir, 'pnpm.cjs');
+  if (!fs.existsSync(pnpmCjs)) {
+    // 旧 runtime 未打包 pnpm.cjs：不写 shim（避免 spawn pnpm 命中坏脚本），保持原样。
+    console.warn(`[start] 缺 ${pnpmCjs}（需重新打包 runtime 或 scripts/fetch-pnpm.sh），插件安装 pnpm 可能仍 EACCES`);
+    return null;
+  }
+  const nodeCand = path.join(binDir, 'node');
+  const nodeBin = fs.existsSync(nodeCand) ? nodeCand : process.execPath;
+  const shim = path.join(binDir, 'pnpm');
+  const content = [
+    '#!/system/bin/sh',
+    '# DSH AGO：pnpm shim → bionic node 跑自包含 pnpm.cjs（插件安装 `spawn pnpm` 依赖）。',
+    `exec '${nodeBin}' '${pnpmCjs}' "$@"`,
+    '',
+  ].join('\n');
+  try {
+    let current = null;
+    try { current = fs.readFileSync(shim, 'utf8'); } catch { /* 不存在：下面写新的 */ }
+    if (current !== content) {
+      fs.writeFileSync(shim, content, { mode: 0o755 });
+      console.log(`[start] pnpm shim=on (${shim} → node pnpm.cjs)`);
+    }
+  } catch (error) {
+    console.warn(`[start] pnpm shim 写入失败（${error.message}），插件安装 pnpm 可能仍 EACCES`);
+    return null;
+  }
+  try { fs.chmodSync(shim, 0o755); } catch { /* 忽略 */ }
+  return binDir;
+}
+
 /** 组装 dsh 子进程的环境：控制膜 --import、档位、PM flags（pro/deep）。 */
 function buildDshEnv(plan) {
   const env = { ...process.env };
   const tokens = [];
 
-  // Android 真机：把 <runtime>/bin 前置到 PATH，让 bash 工具的 `spawn bash -c` 命中上面的 shim。
-  const bashShimDir = ensureBashShim();
-  if (bashShimDir !== null) {
-    env.PATH = `${bashShimDir}${path.delimiter}${env.PATH ?? ''}`;
+  // Android 真机：把 <runtime>/bin 前置到 PATH，让 bash/pnpm 工具的 `spawn bash -c` / `spawn pnpm`
+  // 命中上面的 shim（设备 PATH 无 bash/pnpm 时原生 spawn 报 EACCES）。
+  const shimDir = ensureBashShim() ?? ensurePnpmShim();
+  if (shimDir !== null) {
+    env.PATH = `${shimDir}${path.delimiter}${env.PATH ?? ''}`;
   }
 
   // flock 重定向**最早**装（所有档位）：必须在任何业务模块 import flock 之前把

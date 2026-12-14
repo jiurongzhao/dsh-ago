@@ -40,3 +40,4 @@ control/profile.json
 
 # 运行期 per-session 档位表（由 /__dshago/tier 写入）
 control/session-tiers.json
+server/prebuilt/pnpm/pnpm.cjs

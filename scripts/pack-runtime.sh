@@ -312,6 +312,17 @@ build_stage() {
       cp -a "$NODE_ROOT/lib" "$STAGE/lib"
       cp -a "$NODE_ROOT/etc" "$STAGE/etc"
       chmod 755 "$STAGE/bin/node"
+      # 打进 pnpm.cjs：dsh 插件安装 `spawn pnpm` 依赖（dist/pnpm.cjs 是自包含 bundle，start.js
+      # 启动时会在 <runtime>/bin 幂等写 `pnpm` shim 用 bionic node 跑它）。大文件不入库，用
+      # scripts/fetch-pnpm.sh 从 npm registry 重建；缺省时告警而非失败（插件安装将仍报 EACCES）。
+      PNPM_CJS="${PNPM_CJS:-$REPO/server/prebuilt/pnpm/pnpm.cjs}"
+      if [ -f "$PNPM_CJS" ]; then
+        cp -a "$PNPM_CJS" "$STAGE/bin/pnpm.cjs"
+        chmod 755 "$STAGE/bin/pnpm.cjs"
+        echo "==> 打入 pnpm.cjs（$PNPM_CJS）"
+      else
+        echo "==> 警告：缺 $PNPM_CJS（运行 scripts/fetch-pnpm.sh 重建），插件安装的 pnpm 将不可用"
+      fi
     else
       echo "==> 复制 node（glibc 裸二进制）"
       cp -a "$NODE_SRC" "$STAGE/node"

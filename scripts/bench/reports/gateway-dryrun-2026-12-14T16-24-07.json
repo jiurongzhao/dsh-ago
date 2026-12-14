@@ -1,0 +1,134 @@
+{
+  "suite": "gateway",
+  "endpoint": "(dry-run)",
+  "charLong": 1133,
+  "charShort": 10,
+  "rows": [
+    {
+      "mode": "custom",
+      "label": "custom(无压缩基线)",
+      "long": {
+        "ok": true,
+        "status": 200,
+        "latencyMs": 284,
+        "promptTokens": 2159,
+        "completionTokens": 120,
+        "routed": "cloud",
+        "error": "",
+        "contentLen": 180
+      },
+      "short": {
+        "ok": true,
+        "status": 200,
+        "latencyMs": 955,
+        "promptTokens": 5,
+        "completionTokens": 27,
+        "routed": "cloud",
+        "error": "",
+        "contentLen": 8
+      },
+      "stats": {
+        "lastMode": "custom",
+        "lastModeReason": "preset",
+        "usedTokens": 4343
+      },
+      "ratio": 1,
+      "compressPct": 0
+    },
+    {
+      "mode": "lean",
+      "label": "lean(精简)",
+      "long": {
+        "ok": true,
+        "status": 200,
+        "latencyMs": 327,
+        "promptTokens": 1101,
+        "completionTokens": 120,
+        "routed": "cloud",
+        "error": "",
+        "contentLen": 180
+      },
+      "short": {
+        "ok": true,
+        "status": 200,
+        "latencyMs": 956,
+        "promptTokens": 5,
+        "completionTokens": 31,
+        "routed": "cloud",
+        "error": "",
+        "contentLen": 8
+      },
+      "stats": {
+        "lastMode": "lean",
+        "lastModeReason": "preset",
+        "usedTokens": 5076
+      },
+      "ratio": 0.51,
+      "compressPct": 49
+    },
+    {
+      "mode": "frugal",
+      "label": "frugal(节俭)",
+      "long": {
+        "ok": true,
+        "status": 200,
+        "latencyMs": 376,
+        "promptTokens": 1206,
+        "completionTokens": 120,
+        "routed": "cloud",
+        "error": "",
+        "contentLen": 180
+      },
+      "short": {
+        "ok": true,
+        "status": 200,
+        "latencyMs": 998,
+        "promptTokens": 5,
+        "completionTokens": 38,
+        "routed": "cloud",
+        "error": "",
+        "contentLen": 8
+      },
+      "stats": {
+        "lastMode": "frugal",
+        "lastModeReason": "preset",
+        "usedTokens": 5673
+      },
+      "ratio": 0.559,
+      "compressPct": 44.1
+    },
+    {
+      "mode": "hybrid",
+      "label": "hybrid(混合)",
+      "long": {
+        "ok": true,
+        "status": 200,
+        "latencyMs": 30845,
+        "promptTokens": 477,
+        "completionTokens": 120,
+        "routed": "cloud",
+        "error": "",
+        "contentLen": 180
+      },
+      "short": {
+        "ok": true,
+        "status": 200,
+        "latencyMs": 838,
+        "promptTokens": 5,
+        "completionTokens": 26,
+        "routed": "cloud",
+        "error": "",
+        "contentLen": 8
+      },
+      "stats": {
+        "lastMode": "hybrid",
+        "lastModeReason": "preset",
+        "usedTokens": 5023
+      },
+      "ratio": 0.221,
+      "compressPct": 77.9
+    }
+  ],
+  "dryRun": true,
+  "originalMode": "auto"
+}
