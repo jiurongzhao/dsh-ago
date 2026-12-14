@@ -1,6 +1,6 @@
 # 文档总索引（docs/INDEX）
 
-本索引收录 `docs/` 下的全部 94 篇 Markdown 文档（不含本索引自身），按主题分为 9 类，每篇给出一句话说明与状态标签。内容概括均依据各文档正文或文档头部的状态说明，未做推测性补充。
+本索引收录 `docs/` 下的全部 104 篇 Markdown 文档（不含本索引自身），按主题分为 10 类，每篇给出一句话说明与状态标签。内容概括均依据各文档正文或文档头部的状态说明，未做推测性补充。
 
 ## 状态标签说明
 
@@ -34,6 +34,7 @@
 
 ## 2. 架构与设计
 
+- [ARCHITECTURE.md](ARCHITECTURE.md) — 四层架构总览（Android/Runtime/网关/Agent）、数据流、组件职责表、扩展点、启动/升级/自愈时序、验收流程与限制。 `active`
 - [REFERENCES.md](REFERENCES.md) — 深控/算子运行时/AIOS 内核/沙箱等设计的论文与项目借鉴来源及差异对照。 `active`
 - [SECCOMP-SHIM.md](SECCOMP-SHIM.md) — `native/seccomp-shim/` 静态系统调用过滤器的设计、实测记录与边界。 `active`
 - [DSH-GO-LESSONS.md](DSH-GO-LESSONS.md) — 从 dsh-Go 借鉴设计与思路的调研笔记（含 AGPL 法务边界）。 `legacy`
@@ -106,6 +107,9 @@
 
 ## 6. agent 插件与控制膜
 
+- [PLUGIN-BUNDLES.md](PLUGIN-BUNDLES.md) — 6 个插件 bundle 分类（2 官方 UI + 4 离线库）；离线库加空 `apply()` 以便 DSH 加载；打包进 runtime 说明与契约测试。 `active`
+- [CAMEL-MEMBRANE.md](CAMEL-MEMBRANE.md) — ④ CaMeL 能力/数据流隔离膜：capability-engine/policy/hook 接入、10→11 单测、membrane 17/17 与加固记录、局限。 `active`
+- [PLATFORM-V1.md](PLATFORM-V1.md) — 控制面 v1（/__dshago/v1/capabilities|health|mode + 统一错误，旧路由兼容）与最小插件 SDK（manifest schema/校验器/mock host/示例）。 `active`
 - [REASONING-MODES.md](REASONING-MODES.md) — 官方设置页「推理模型」四档位插件及其与官方推理等级分离的设计。 `active`
 - [AGENT-AUTO-MODE.md](AGENT-AUTO-MODE.md) — 推理档位自动判定纯函数、预览/开关接口与健康观测。 `active`
 - [AGENT-MEMORY.md](AGENT-MEMORY.md) — E/F 借鉴清单落地：MCP/ACP、控制面 schema 与记忆/上下文设计。 `active`
@@ -138,6 +142,9 @@
 
 ## 8. 测试、验收与排障
 
+- [GATEWAY-CONTRACT.md](GATEWAY-CONTRACT.md) — `/llm/*` API 契约测试（mock+live 15 PASS/1 SKIP/0 FAIL）：鉴权、stats 字段、语义参数回环、probe、drain/resume。 `active`
+- [QA-REPORT.md](QA-REPORT.md) — 全仓 QA 扫描（node --check 72/72、bash -n 38/38、eval dry-run 14/14、node --test 11/12）与待办。 `active`
+- [REDTEAM-MEMBRANE.md](REDTEAM-MEMBRANE.md) — CaMeL 控制膜红队审计：绕过矩阵、已修/残留风险与回归测试。 `active`
 - [VERIFY.md](VERIFY.md) — `server/start.js` 反代链路的离线冒烟验证记录（假上游 + 真实 vendor）。 `active`
 - [REGRESSION.md](REGRESSION.md) — v0.3.34 真机回归记录与逐项验收结果。 `active`
 - [ACCEPTANCE-acme-gateway.md](ACCEPTANCE-acme-gateway.md) — 第三方 API provider（acme-gateway）接入与双线委托验收清单（密钥已脱敏）。 `active`
@@ -153,3 +160,8 @@
 - [BORROW-100-STATUS.md](BORROW-100-STATUS.md) — 112 条借鉴清单的落地状态跟踪快照。 `legacy`
 - [BACKLOG-PLAN.md](BACKLOG-PLAN.md) — 基于借鉴清单状态的剩余事项与执行计划（2026-12-12）。 `legacy`
 - [TASKS-P0.md](TASKS-P0.md) — 2026-12-12 P0 任务卡与进度快照（含打印版）。 `legacy`
+
+## 10. 使用手册与产品备查
+
+- [PLAYBOOK.md](PLAYBOOK.md) — 使用者操作手册：快速开始、网关 recipes、评测基准、①–⑰ 算法库三态、插件与平台、故障排查。 `active`
+- [CLOUD-PC-EXPLORATION.md](CLOUD-PC-EXPLORATION.md) — 云电脑探索归档（WorkBuddy 云电脑调研、同类产品全景、4 方向对比、算法/论文、脚手架接入路径与任务清单）；**状态：暂缓/未启用**。 `legacy`

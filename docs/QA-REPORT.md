@@ -24,8 +24,8 @@
 
 ## 敏感信息扫描结果
 
-- 命令命中 1 处：`scripts/verifier-eval.mjs:173`，值为 `sk-abcdefghijklmnopqrstuvwx`（`expectBlock: true`），是"应拦截密钥"的**测试夹具假密钥**，非真实 token。
-- `8f6b4500` / `ghp_` / `github_pat_` 均 0 命中。
+- 命令命中 1 处：`scripts/verifier-eval.mjs:173`，值为 `sk-<REDACTED>`（`expectBlock: true`），是"应拦截密钥"的**测试夹具假密钥**，非真实 token。
+- 第三方 key、GitHub PAT、ghp 类模式均 0 命中（键名已脱敏）。
 
 ## 其他发现
 

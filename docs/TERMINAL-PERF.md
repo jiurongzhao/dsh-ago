@@ -91,7 +91,7 @@ persistent-shell → terminal-bash`）。默认选中的 `cordis` preset 用的�
           timeoutMs: 300000
 ```
 
-完整片段见 [`configs/dsh-terminal-tuned.yml`](/home/sfghhb/work/dsh-ago/configs/dsh-terminal-tuned.yml)。
+完整片段见 [`configs/dsh-terminal-tuned.yml`](../configs/dsh-terminal-tuned.yml)。
 
 已实测验证：
 
@@ -136,6 +136,6 @@ persistent-shell → terminal-bash`）。默认选中的 `cordis` preset 用的�
 
 ## 5. 交付物
 
-- [`scripts/term-bench.sh`](/home/sfghhb/work/dsh-ago/scripts/term-bench.sh) —— 基准脚本（第 1 节数字的产出者）
-- [`configs/dsh-terminal-tuned.yml`](/home/sfghhb/work/dsh-ago/configs/dsh-terminal-tuned.yml) —— 可直接粘进 profile 的调优 patch（整体重述 `preset-minimal`）
+- [`scripts/term-bench.sh`](../scripts/term-bench.sh) —— 基准脚本（第 1 节数字的产出者）
+- [`configs/dsh-terminal-tuned.yml`](../configs/dsh-terminal-tuned.yml) —— 可直接粘进 profile 的调优 patch（整体重述 `preset-minimal`）
 - 本报告
