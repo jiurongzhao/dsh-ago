@@ -1318,6 +1318,37 @@ object LlmGateway {
         }
     }
 
+    /**
+     * 一次性迁移（Wave4 默认回滚问题）：老版本把旧默认 guard=false / compressVerify=false /
+     * cacheIndex=false / routePolicy="off" 写进了 prefs，升级后即便源码默认已改为
+     * true/true/true/"sprt"，loadConfig 仍会被旧值覆盖，导致拿不到新默认。
+     * 仅当无迁移标记且已存值恰好等于旧默认组合时，把三项布尔置 true、routePolicy 置 "sprt"
+     * （trace/memory 保持 false），并同步落盘保证 prefs 与运行时字段一致；否则视为用户自定义，
+     * 不做覆盖。无论哪种情况都写 cfg.defaultsMigratedV2=true，仅执行一次。
+     */
+    private fun migrateWave4Defaults(p: android.content.SharedPreferences) {
+        if (p.getBoolean("cfg.defaultsMigratedV2", false)) return
+        val upgraded = p.contains("cfg.llmGuardEnabled") || p.contains("cfg.routePolicy")
+        val oldDefaults = upgraded &&
+            !p.getBoolean("cfg.llmGuardEnabled", true) &&
+            !p.getBoolean("cfg.compressVerifyEnabled", true) &&
+            !p.getBoolean("cfg.cacheIndexEnabled", true) &&
+            (p.getString("cfg.routePolicy", "sprt") ?: "sprt") == "off"
+        if (oldDefaults) {
+            llmGuardEnabled = true
+            compressVerifyEnabled = true
+            cacheIndexEnabled = true
+            routePolicy = "sprt"
+            p.edit()
+                .putBoolean("cfg.llmGuardEnabled", true)
+                .putBoolean("cfg.compressVerifyEnabled", true)
+                .putBoolean("cfg.cacheIndexEnabled", true)
+                .putString("cfg.routePolicy", "sprt")
+                .apply()
+        }
+        p.edit().putBoolean("cfg.defaultsMigratedV2", true).apply()
+    }
+
     @Volatile private var lastLoadError: String = ""
     @Volatile private var loadDoneAt: Long = 0
 
@@ -1325,6 +1356,7 @@ object LlmGateway {
         runCatching {
             val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             loadDoneAt = System.currentTimeMillis()
+            migrateWave4Defaults(p)
             p.getString("cfg.localResidency", null)?.let { v ->
                 if (v in LOCAL_RESIDENCY_VALUES) localResidency = v
             }

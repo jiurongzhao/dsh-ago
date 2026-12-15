@@ -12,9 +12,11 @@
 #   libc.so.6/libstdc++.so.6，在 bionic node 里加载会因缺 ld-linux 失败。
 #   必须显式 --target=aarch64-linux-android<API> --sysroot=<NDK sysroot> -fuse-ld=lld。
 #
-# 产物是动态链接的 .so（NEEDED: libc.so / libm.so / libdl.so / libc++_shared.so），
-# 不是全静态；运行时 libc/libm/libdl 由 Android 系统提供，libc++_shared.so 由
-# bionic node 自带的 lib 目录（RUNPATH=$ORIGIN/../lib）提供。
+# 产物是动态链接的 .so（NEEDED: libc.so / libm.so / libdl.so），但 libc++ 采用
+# **静态链接**（libc++_static.a + libc++abi.a + libunwind.a，符号用 --exclude-libs
+# 隐藏）。这样避免运行时依赖 libc++_shared.so —— node-pty 的 android 绑定正是因
+# Termux 侧 libc++_shared.so 版本不匹配而加载失败；DSH 自带的 bionic node 不保证
+# 提供与 NDK r27c 相同 ABI 的 libc++_shared.so。
 #
 # 用法（本机已具备 clang/lld、node26 头文件、NDK r27c zip）：
 #   bash scripts/build-android-addon.sh
@@ -108,7 +110,11 @@ SRCS="src/node_api_addon.cc src/debug_trace.cc src/native_types.cc src/runtime_s
     -nostdlib \
     "$AARCH64_LIB/$API/crtbegin_so.o" \
     -L"$AARCH64_LIB/$API" -L"$AARCH64_LIB" \
-    -lc++_shared -lc -lm -ldl \
+    -lc++_static -lc++abi -lunwind \
+    -Wl,--exclude-libs=libc++_static.a \
+    -Wl,--exclude-libs=libc++abi.a \
+    -Wl,--exclude-libs=libunwind.a \
+    -lc -lm -ldl \
     "$NDK_BUILTINS" \
     "$AARCH64_LIB/$API/crtend_so.o" \
     -o "$OUT" )
@@ -125,6 +131,10 @@ if readelf -d "$OUT" | grep -qE 'libc\.so\.6|libstdc\+\+\.so\.6|libgcc_s'; then
   echo "  !! 出现 glibc 库名，产物错误" >&2; exit 1
 fi
 echo "  (无 libc.so.6 / libstdc++.so.6 —— 通过)"
+if readelf -d "$OUT" | grep -q 'libc++_shared'; then
+  echo "  !! 出现动态 libc++_shared（应静态链接 libc++）" >&2; exit 1
+fi
+echo "  (无 libc++_shared —— 静态 libc++ 通过)"
 
 say "4. 安放到 NARB local-build 路径"
 if [ -n "$DEST" ] && [ -d "$DEST" ]; then

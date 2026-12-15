@@ -1,6 +1,6 @@
 # 文档总索引（docs/INDEX）
 
-本索引收录 `docs/` 下的全部 113 篇 Markdown 文档（不含本索引自身），按主题分为 10 类，每篇给出一句话说明与状态标签。内容概括均依据各文档正文或文档头部的状态说明，未做推测性补充。
+本索引收录 `docs/` 下的全部 114 篇 Markdown 文档（不含本索引自身），按主题分为 10 类，每篇给出一句话说明与状态标签。内容概括均依据各文档正文或文档头部的状态说明，未做推测性补充。
 
 ## 状态标签说明
 
@@ -129,6 +129,7 @@
 
 ## 7. 构建、发布与更新
 
+- [ANDROID-ADDONS.md](ANDROID-ADDONS.md) — Android 原生扩展构建：GitHub Actions + NDK 交叉编译 `node-addon-require-builtin`（静态 libc++，napi-v9，落位 `build/napi/napi-v9-android-arm64/require_builtin.node`），供 DSH 0.3.0 在 bionic 启动。 `active`
 - [NATIVE-DEPS-030.md](NATIVE-DEPS-030.md) — DSH 0.3.0 原生依赖在 Android bionic 的实测：require-builtin 为唯一启动硬阻塞；koffi 可升 3.5.0+android 包；node-pty 需 NDK 重编；sharp/sherpa 无 android 降级；install-scripts 白名单。 `active`
 - [BUILD.md](BUILD.md) — 从零构建并安装 APK 的完整步骤、外部产物准备与验证清单。 `active`
 - [MANUAL-BUILD.md](MANUAL-BUILD.md) — 不使用 Gradle 的手工 APK 构建流程与踩坑记录。 `active`
