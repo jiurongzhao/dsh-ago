@@ -1,0 +1,88 @@
+name: Build DSH Android Addons
+
+# 为 DSH 0.3.0-rc.2 在 Android arm64 (bionic) + bionic node v26.14.0 上交叉编译官方缺失的
+# 原生扩展。当前只需 node-addon-require-builtin（dsh-app-boot 启动硬依赖）；产物落到
+# vendor 的 build/napi/napi-v9-android-arm64/require_builtin.node。
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-dsh-android-addons.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  require-builtin-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Set up Android NDK (r27c)
+        id: setup_ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+          add-to-path: false
+
+      - name: Clone addon source + install build deps
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/deepseek-ai/dsh-node-addon-require-builtin.git /tmp/addon-src
+          cd /tmp/addon-src
+          npm install --no-save --ignore-scripts --no-audit --no-fund node-addon-api@8 tsx@4 typescript@5
+          ls node_modules/node-addon-api/package.json
+
+      - name: Fetch Node headers
+        run: |
+          set -euo pipefail
+          VER=$(node -p process.versions.node)
+          echo "node headers version: $VER"
+          curl -fsSL "https://nodejs.org/dist/v${VER}/node-v${VER}-headers.tar.gz" -o /tmp/node-headers.tgz
+          mkdir -p /tmp/node-headers
+          tar -xzf /tmp/node-headers.tgz -C /tmp/node-headers --strip-components=1
+          test -f /tmp/node-headers/include/node/node.h
+
+      - name: Build require_builtin.node for Android arm64 (NAPI v9)
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup_ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          NDK="$ANDROID_NDK_HOME"
+          CXX="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++"
+          test -x "$CXX"
+          printf '#!/bin/bash\nexec "%s" "$@" -Wl,--allow-shlib-undefined\n' "$CXX" > /tmp/ndk-cxx.sh
+          chmod +x /tmp/ndk-cxx.sh
+          cd /tmp/addon-src
+          export CXX=/tmp/ndk-cxx.sh
+          export NODE_INCLUDE_DIR=/tmp/node-headers/include/node
+          export NARB_BACKEND=napi NARB_PRODUCT=require-builtin NARB_BUILD_OUTPUT=build
+          npx tsx scripts/build.ts 2>&1 | tee /tmp/build.log
+          echo '--- built files ---'
+          find packages -name 'require_builtin.node' -print
+
+      - name: Package artifact
+        run: |
+          set -euo pipefail
+          cd /tmp/addon-src
+          SRC=$(find packages -name 'require_builtin.node' | head -1)
+          test -n "$SRC"
+          mkdir -p /tmp/out/build/napi/napi-v9-android-arm64
+          cp "$SRC" /tmp/out/build/napi/napi-v9-android-arm64/require_builtin.node
+          cp /tmp/build.log /tmp/out/build.log
+          file /tmp/out/build/napi/napi-v9-android-arm64/require_builtin.node
+          (readelf -h -d /tmp/out/build/napi/napi-v9-android-arm64/require_builtin.node || true) | tee /tmp/out/readelf.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: require-builtin-android-arm64
+          path: /tmp/out/
+          if-no-files-found: error
+          retention-days: 14
