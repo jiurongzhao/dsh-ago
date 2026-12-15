@@ -1286,7 +1286,7 @@ object LlmGateway {
             cacheIndexEnabled = p.getBoolean("cfg.cacheIndexEnabled", false)
             llmGuardEnabled = p.getBoolean("cfg.llmGuardEnabled", false)
             compressVerifyEnabled = p.getBoolean("cfg.compressVerifyEnabled", false)
-            routePolicy = p.getString("cfg.routePolicy", "off").let { if (it in setOf("off", "sprt", "bandit")) it else "off" }
+            routePolicy = (p.getString("cfg.routePolicy", "off") ?: "off").let { if (it in setOf("off", "sprt", "bandit")) it else "off" }
             memoryEnabled = p.getBoolean("cfg.memoryEnabled", false)
             if (!p.contains("cfg.budgetTokens")) { lastLoadError = "no-cfg-keys"; return }
             budgetTokens = p.getLong("cfg.budgetTokens", budgetTokens)
