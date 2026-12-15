@@ -49,7 +49,7 @@ typealias RuntimeProgress = (stage: String, percent: Int) -> Unit
  *      → 把当前 runtime 下的用户状态 `.dsh`（登录/配置）复制到新版本目录
  *      → 原子切换 `filesDir/runtime`（优先软链 rename(2)，退化两次 rename + journal）
  *      → 直接从私有新 runtime 重启 node（不复制 1GB 到 /data/local/tmp，见 [RootNodeLauncher.restartFromRuntimeDir]）
- *      → 健康检查 GET http://127.0.0.1:8080/（10s）→ 失败自动切回上一版并重启。
+ *      → 健康检查 GET http://127.0.0.1:8080/（最多 45s，DSH 0.3.0 + 连接器/IM 首次启动约 10–20s）→ 失败自动切回上一版并重启。
  *
  * 安全与风险（必须知道）：
  *   - runtime 里的 node 以 root 运行（见 FirstRunInitializer），所以清单 sha256 是唯一的供应链防线：
@@ -129,8 +129,8 @@ object RuntimeUpdater {
     private const val DOWNLOAD_CONNECT_TIMEOUT_MS = 10_000
     private const val DOWNLOAD_READ_TIMEOUT_MS = 30_000
 
-    /** 健康检查：10s 超时、500ms 轮询。 */
-    private const val HEALTH_TIMEOUT_MS = 10_000L
+    /** 健康检查：最多 45s 超时、500ms 轮询（0.3.0 + 连接器/IM 冷启动可达 10–20s，10s 会误判失败）。 */
+    private const val HEALTH_TIMEOUT_MS = 45_000L
     private const val HEALTH_POLL_MS = 500L
 
     private const val BUF_SIZE = 256 * 1024
@@ -603,7 +603,7 @@ object RuntimeUpdater {
         // 旧实现因此把每次更新都判成「同步失败，服务未重启」。私有目录本身就是可执行目录。
         onProgress("正在重启服务…", 94)
         val dispatched = RootNodeLauncher.restartFromRuntimeDir(ctx, activeDir)
-        onProgress("正在等待服务就绪（10s）…", 96)
+        onProgress("正在等待服务就绪（最多 45s）…", 96)
         if (dispatched && waitHealthy(HEALTH_TIMEOUT_MS)) {
             onProgress("更新完成：runtime-${m.version} 已就绪", 100)
             val removed = pruneOldVersions(ctx, keepPrevious = false)
