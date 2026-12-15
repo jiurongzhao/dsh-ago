@@ -1,6 +1,6 @@
 # 文档总索引（docs/INDEX）
 
-本索引收录 `docs/` 下的全部 107 篇 Markdown 文档（不含本索引自身），按主题分为 10 类，每篇给出一句话说明与状态标签。内容概括均依据各文档正文或文档头部的状态说明，未做推测性补充。
+本索引收录 `docs/` 下的全部 109 篇 Markdown 文档（不含本索引自身），按主题分为 10 类，每篇给出一句话说明与状态标签。内容概括均依据各文档正文或文档头部的状态说明，未做推测性补充。
 
 ## 状态标签说明
 
@@ -57,6 +57,7 @@
 ## 4. 本地模型与网关
 
 - [INTEGRATION-GATEWAY2.md](INTEGRATION-GATEWAY2.md) — 网关第二批接线：LocalVerifier 守门/压缩保真、SPRT/AdaptiveRouter 路由策略、CacheIndex、OTel JSONL、RAPTOR 记忆 API（默认全关、stats 回显）；含 /llm/memory/add|retrieve。 `active`
+- [GATEWAY2-AB.md](GATEWAY2-AB.md) — 网关第二批接线离线 A/B 评估（gw2-ab）：本地确定性模拟三策略 legacy/suggested/aggressive，复用 SPRT/LinUCB/LRU/checkFacts/RAPTOR。 `active`
 - [INTEGRATION-COMPRESS.md](INTEGRATION-COMPRESS.md) — 压缩算法接线：`compressAlgo=legacy|submod|qaware`（默认 legacy 不变）、`compressAlgoAutoFallback`、`/llm/config` 校验与 stats 回显。 `active`
 - [LLAMA-TUNING.md](LLAMA-TUNING.md) — 云手机 CPU 上 llama.cpp 的调参、量化与真机实测基线。 `active`
 - [LLAMA-WORKFLOW.md](LLAMA-WORKFLOW.md) — 本地小模型前缀缓存、工具调用等工作流层优化。 `active`
@@ -145,9 +146,10 @@
 
 ## 8. 测试、验收与排障
 
+- [CI-TESTS.md](CI-TESTS.md) — 离线 CI 测试流水线 `.github/workflows/tests.yml`：无需真机/联网的 job 与命令清单。 `active`
 - [E2E.md](E2E.md) — 真机端到端验收集 `scripts/e2e`：11 用例（默认只读；云聊天/启停本地模型需显式开关）；含控制票据获取说明。 `active`
 - [GATEWAY-CONTRACT.md](GATEWAY-CONTRACT.md) — `/llm/*` API 契约测试（mock+live 15 PASS/1 SKIP/0 FAIL）：鉴权、stats 字段、语义参数回环、probe、drain/resume。 `active`
-- [QA-REPORT.md](QA-REPORT.md) — 全仓 QA 扫描（node --check 72/72、bash -n 38/38、eval dry-run 14/14、node --test 11/12）与待办。 `active`
+- [QA-REPORT.md](QA-REPORT.md) — 全仓 QA 扫描（node --check 84/84、bash -n 38/38、eval dry-run 18/18、node --test 13/13）与待办。 `active`
 - [REDTEAM-MEMBRANE.md](REDTEAM-MEMBRANE.md) — CaMeL 控制膜红队审计：绕过矩阵、已修/残留风险与回归测试。 `active`
 - [VERIFY.md](VERIFY.md) — `server/start.js` 反代链路的离线冒烟验证记录（假上游 + 真实 vendor）。 `active`
 - [REGRESSION.md](REGRESSION.md) — v0.3.34 真机回归记录与逐项验收结果。 `active`
