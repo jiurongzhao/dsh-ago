@@ -3,7 +3,7 @@
  * feedback-bus.mjs — 原子级 FeedbackBus + 算子级聚合 + 元反馈（task-56）
  *                    + 反馈总线「原子化的原子化」（task-61，v0.2.0 第二阶段）
  *
- * 在 control/atoms.json（860 原子，刀 B 注册表）与 control/operators/registry.json
+ * 在 control/atoms.json（863 原子，刀 B 注册表；DSH 0.3.0-rc.2）与 control/operators/registry.json
  * （89 算子）之上，实现「信号 → 信用 → 选择 → 预算 → 元反馈」闭环，全部零修改
  * vendor/app。核心职责：
  *

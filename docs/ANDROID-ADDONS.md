@@ -1,59 +1,52 @@
 # Android 原生扩展构建（node-addon-require-builtin）
 
-DSH 在 Android（bionic node v26.14.0，NODE_MODULE_VERSION 147）上加载
-`node-addon-require-builtin` 的 N-API 原生扩展 `require_builtin.node`。
-本仓库用 GitHub Actions 交叉编译该扩展，产物为 **静态 libc++** 的
-bionic/arm64 `.node`（不依赖运行时 `libc++_shared.so`）。
+DSH 0.3.0-rc.2 启动时 `@deepseek-ai/dsh-app-boot` 的 `internalModules()` 强制
+`require("node-addon-require-builtin")`；npm 只发布 darwin / linux-gnu / linux-musl /
+win32 预编译，**没有 Android arm64/bionic**。本仓库用 GitHub Actions + Android NDK
+交叉编译该 N-API 扩展，供云手机 runtime 启动 0.3.0。
 
-## 用法
+## 为什么必须自己编
 
-手动触发：Actions → **Build DSH Android Addons** → **Run workflow**，输入参数：
+- bionic node v26.14.0：`process.platform=android`、`arch=arm64`、`modules=147`、`napi=10`；
+- 加载器 `node-addon-native-custom-loader` 依次找：
+  1. optional 包 `node-addon-require-builtin-android-arm64`（npm 不存在）；
+  2. 本地 `node-addon-require-builtin/build/napi/napi-v9-android-arm64/require_builtin.node`。
+- 缺这个 `.node` → `Error: dsh: host preparation failed: No usable native binding found for node-addon-require-builtin-android-arm64`，启动失败（应用内更新会自动回滚）。
 
-| 输入 | 默认值 | 说明 |
-|------|--------|------|
-| `narb_ref` | `a58d3599a2e5` | NARB 源码提交/标签/分支 |
-| `narb_repo` | `https://github.com/deepseek-ai/dsh-node-addon-require-builtin.git` | NARB 仓库 |
-| `node_version` | `26.14.0` | 仅取 node 公开头文件 |
-| `node_addon_api_version` | `8.9.0` | node-addon-api 版本（须 >= 8.9.0）|
-| `android_api` | `28` | Android API 级别 |
-| `ndk_url` | dl.google.com 主源 | NDK r27c zip |
+## 构建（workflow：`.github/workflows/build-dsh-android-addons.yml`）
 
-构建成功后下载 artifact `dsh-android-addons-require-builtin`。
+- 触发：push 该 workflow 文件，或手动 `workflow_dispatch`；
+- 环境：ubuntu-latest + Node 24 + Android NDK r27c（`nttld/setup-ndk`）；
+- 源码：`deepseek-ai/dsh-node-addon-require-builtin`；
+- 产物：`require-builtin-android-arm64` artifact，含
+  `build/napi/napi-v9-android-arm64/require_builtin.node` + `build.log` + `readelf.txt`；
+- 落位：把 `.node` 放进 runtime 的
+  `vendor-current/node_modules/node-addon-require-builtin/build/napi/napi-v9-android-arm64/`。
 
-## 产物布局
+## 验证（真机 bionic node）
 
+```sh
+tsu -c "cd /data/user/0/com.dshago/files/runtime/vendor-current && \
+  /data/user/0/com.dshago/files/runtime/bin/node -e \
+  \"const m=require('node-addon-require-builtin'); \
+    console.log(typeof m.requireBuiltin('internal/modules/cjs/loader'))\""
+# → object
 ```
-dist/
-├── build-info.txt                     # 版本/链接方式/sha256
-├── prebuilt/android-arm64/require_builtin.node
-└── node_modules/node-addon-require-builtin/
-    └── build/napi/napi-v9-android-arm64/require_builtin.node   # 主接线路径
-```
 
-## 正确接线路径（关键）
+实测：`requireBuiltin('internal/modules/cjs/loader')` 返回 object；DSH 0.3.0 在云手机
+健康启动、6 插件加载、控制膜 wrap 正常（记录见 `docs/DSH-030-UPGRADE.md`、`docs/NATIVE-DEPS-030.md`）。
 
-loader（v0.1.10）在 Android 上依次查找：
-1. 可选包 `node-addon-require-builtin-android-arm64` 的 `prebuilt/android-arm64-napi-v9.node`；
-2. 本地构建 `node_modules/node-addon-require-builtin/build/napi/napi-v9-android-arm64/require_builtin.node`。
+## 其它原生依赖（详见 `docs/NATIVE-DEPS-030.md`）
 
-报错 `No usable native binding found for node-addon-require-builtin-android-arm64` 通常意味着
-以上两处都缺失。**必须**把 artifact 里的 `require_builtin.node` 放到
-`<vendor>/node_modules/node-addon-require-builtin/build/napi/napi-v9-android-arm64/`，
-而不是仅放进 `server/prebuilt/`（该目录是 DSH 的自有约定，loader 不直接读取）。
+| 包 | 状态 |
+|---|---|
+| `koffi` | vendor 升 **3.5.0** + `@koromix/koffi-android-arm64@3.5.0`，真机加载成功 |
+| `node-pty` | 无 Android 预编译（社区包 dlopen 失败）→ 终端降级 pipe；需要时 NDK 重编 |
+| `@deepseek-ai/node-addon-system` | SQLite 用；可降级 jsonl |
+| `sharp` / `sherpa-onnx` | 无 Android 预编译 → 图片/本地语音降级 |
+| 连接器 CLI | 飞书/Notion/腾讯文档/Linear 可用；企微/钉钉/腾讯会议缺 Android CLI 二进制 |
 
-## 关键决策：静态 libc++
+## 已知限制
 
-历史产物（`server/prebuilt/android-arm64/require_builtin.node`）动态链接
-`libc++_shared.so`，NEEDED 含 `libc++_shared.so`。node-pty 的 android 绑定正是因
-Termux 侧 `libc++_shared.so` 版本与编译时不一致而加载失败。为避免同类问题，
-本构建用 `-lc++_static -lc++abi -lunwind` + `--exclude-libs` 静态链接 libc++，
-最终 NEEDED 仅 `libc.so / libm.so / libdl.so`，无 `libc++_shared.so` 运行时依赖。
-
-## 版本差异注意（0.1.9 vs 0.1.10）
-
-- npm `node-addon-require-builtin` 0.1.9 与 0.1.10 功能基本一致，但 0.1.10 导出的
-  是 `getBindingInfo`（不是 `getNativeBindingInfo`）+ `requireBuiltin` / `isAllowedInternalId`。
-- 本机（aarch64 glibc）无法运行 x64 glibc prebuilt 做逐字节 parity 验证；
-  上线前请在真机对 0.1.10 包 smoke-test `getBindingInfo()`。
-- `buildAbiTag`: NAPI → `napi-v9`；nodeabi → `node-v147`。backend `auto` 会先试
-  nodeabi 再回退 napi，因此仅构建 **napi-v9** 已足够，nodeabi 可选、未验证。
+- CI 产出的 `.node` 已验证可加载/可启动；后续 DSH 升级需按新 `node-addon-require-builtin` 版本重编。
+- 工作流输入保持最小（无参数）；如需指定源码 ref/静态 libc++，可在 workflow 中扩展（未验证）。

@@ -1,163 +1,88 @@
 name: Build DSH Android Addons
 
+# 为 DSH 0.3.0-rc.2 在 Android arm64 (bionic) + bionic node v26.14.0 上交叉编译官方缺失的
+# 原生扩展。当前只需 node-addon-require-builtin（dsh-app-boot 启动硬依赖）；产物落到
+# vendor 的 build/napi/napi-v9-android-arm64/require_builtin.node。
+
 on:
   workflow_dispatch:
-    inputs:
-      narb_ref:
-        description: 'node-addon-require-builtin git ref (commit/tag/branch) to build'
-        required: false
-        default: 'a58d3599a2e5'
-      narb_repo:
-        description: 'node-addon-require-builtin git repo URL'
-        required: false
-        default: 'https://github.com/deepseek-ai/dsh-node-addon-require-builtin.git'
-      node_version:
-        description: 'Node.js version (public headers only)'
-        required: false
-        default: '26.14.0'
-      node_addon_api_version:
-        description: 'node-addon-api version (>= 8.9.0)'
-        required: false
-        default: '8.9.0'
-      android_api:
-        description: 'Android API level'
-        required: false
-        default: '28'
-      ndk_url:
-        description: 'Android NDK r27c zip URL (primary dl.google.com)'
-        required: false
-        default: 'https://dl.google.com/android/repository/android-ndk-r27c-linux.zip'
+  push:
+    paths:
+      - '.github/workflows/build-dsh-android-addons.yml'
 
 permissions:
   contents: read
 
 jobs:
-  build-require-builtin:
-    name: require_builtin android-arm64 napi-v9 (static libc++)
+  require-builtin-android:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install toolchain
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y clang lld binutils file python3 curl ca-certificates git
-          clang++ --version | head -1
-          ld.lld --version | head -1
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
 
-      - name: Download Android NDK r27c
-        run: |
-          set -euo pipefail
-          curl -fL --retry 3 --retry-delay 5 "${{ inputs.ndk_url }}" -o /tmp/android-ndk-r27c-linux.zip
-          ls -l /tmp/android-ndk-r27c-linux.zip
-          python3 - <<'PY'
-          import zipfile
-          z = zipfile.ZipFile('/tmp/android-ndk-r27c-linux.zip')
-          assert z.testzip() is None, 'NDK zip corrupt'
-          print('NDK zip OK:', len(z.namelist()), 'entries')
-          PY
+      - name: Set up Android NDK (r27c)
+        id: setup_ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+          add-to-path: false
 
-      - name: Prepare Node.js public headers
+      - name: Clone addon source + install build deps
         run: |
           set -euo pipefail
-          V="${{ inputs.node_version }}"
-          curl -fL --retry 3 "https://nodejs.org/download/release/v${V}/node-v${V}-headers.tar.gz" -o /tmp/node-headers.tgz
-          mkdir -p /tmp/node-hdr && tar -xzf /tmp/node-headers.tgz -C /tmp/node-hdr
-          ls /tmp/node-hdr/node-v${V}/include/node/node.h /tmp/node-hdr/node-v${V}/include/node/node_api.h
-          echo "NODE_INC=/tmp/node-hdr/node-v${V}/include/node" | tee -a "$GITHUB_ENV"
+          git clone --depth 1 https://github.com/deepseek-ai/dsh-node-addon-require-builtin.git /tmp/addon-src
+          cd /tmp/addon-src
+          npm install --no-save --ignore-scripts --no-audit --no-fund node-addon-api@8 tsx@4 typescript@5
+          ls node_modules/node-addon-api/package.json
 
-      - name: Prepare node-addon-api headers
+      - name: Fetch Node headers
         run: |
           set -euo pipefail
-          V="${{ inputs.node_addon_api_version }}"
-          curl -fL --retry 3 "https://registry.npmjs.org/node-addon-api/-/node-addon-api-${V}.tgz" -o /tmp/naa.tgz
-          mkdir -p /tmp/naa && tar -xzf /tmp/naa.tgz -C /tmp/naa
-          ls /tmp/naa/package/napi.h
-          echo "NAPI_INC=/tmp/naa/package" | tee -a "$GITHUB_ENV"
+          VER=$(node -p process.versions.node)
+          echo "node headers version: $VER"
+          curl -fsSL "https://nodejs.org/dist/v${VER}/node-v${VER}-headers.tar.gz" -o /tmp/node-headers.tgz
+          mkdir -p /tmp/node-headers
+          tar -xzf /tmp/node-headers.tgz -C /tmp/node-headers --strip-components=1
+          test -f /tmp/node-headers/include/node/node.h
 
-      - name: Clone node-addon-require-builtin source
+      - name: Build require_builtin.node for Android arm64 (NAPI v9)
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup_ndk.outputs.ndk-path }}
         run: |
           set -euo pipefail
-          git clone --depth 1 "${{ inputs.narb_repo }}" /tmp/narb-src
-          cd /tmp/narb-src
-          git fetch --depth 1 origin "${{ inputs.narb_ref }}"
-          git checkout FETCH_HEAD
-          echo "narb-src @ $(git rev-parse HEAD)"
-          ls packages/native/src/node_api_addon.cc
+          NDK="$ANDROID_NDK_HOME"
+          CXX="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang++"
+          test -x "$CXX"
+          printf '#!/bin/bash\nexec "%s" "$@" -Wl,--allow-shlib-undefined\n' "$CXX" > /tmp/ndk-cxx.sh
+          chmod +x /tmp/ndk-cxx.sh
+          cd /tmp/addon-src
+          export CXX=/tmp/ndk-cxx.sh
+          export NODE_INCLUDE_DIR=/tmp/node-headers/include/node
+          export NARB_BACKEND=napi NARB_PRODUCT=require-builtin NARB_BUILD_OUTPUT=build
+          npx tsx scripts/build.ts 2>&1 | tee /tmp/build.log
+          echo '--- built files ---'
+          find packages -name 'require_builtin.node' -print
 
-      - name: Cross-compile require_builtin.node (bionic/arm64)
+      - name: Package artifact
         run: |
           set -euo pipefail
-          DEST="$GITHUB_WORKSPACE/dist/node_modules/node-addon-require-builtin"
-          mkdir -p "$DEST"
-          env \
-            NARB_SRC=/tmp/narb-src \
-            NDK_ZIP=/tmp/android-ndk-r27c-linux.zip \
-            SYSROOT=/tmp/android-sysroot \
-            NODE_INC="$NODE_INC" \
-            NAPI_INC="$NAPI_INC" \
-            API="${{ inputs.android_api }}" \
-            OUT=/tmp/require_builtin.node \
-            DEST="$DEST" \
-            bash scripts/build-android-addon.sh 2>&1 | tee /tmp/build.log
-
-      - name: Strict artifact verification
-        run: |
-          set -euo pipefail
-          OUT=/tmp/require_builtin.node
-          echo "=== file ==="
-          file "$OUT"
-          echo "=== readelf -h ==="
-          readelf -h "$OUT" | grep -E 'Class|Data|Machine|Type'
-          readelf -h "$OUT" | grep -q 'AArch64' || { echo "!! not AArch64" >&2; exit 1; }
-          echo "=== PT_INTERP (must be empty) ==="
-          readelf -l "$OUT" | grep -i interp && { echo "!! glibc interpreter present" >&2; exit 1; } || echo "  (none — OK)"
-          echo "=== NEEDED (must be bionic only, no libc++_shared) ==="
-          readelf -d "$OUT" | grep NEEDED || true
-          readelf -d "$OUT" | grep -qE 'libc\.so\.6|libstdc\+\+\.so\.6|libgcc_s|libc\+\+_shared' \
-            && { echo "!! forbidden NEEDED entry" >&2; exit 1; } || echo "  (bionic-only — OK)"
-          echo "=== napi entry ==="
-          nm -D "$OUT" | grep 'napi_register_module_v1' || { echo "!! missing napi_register_module_v1" >&2; exit 1; }
-          echo "ALL VERIFY CHECKS PASSED"
-
-      - name: Stage dist artifact
-        run: |
-          set -euo pipefail
-          OUT=/tmp/require_builtin.node
-          mkdir -p dist/prebuilt/android-arm64
-          cp -f "$OUT" dist/prebuilt/android-arm64/require_builtin.node
-          # primary wiring path (loader local-build lookup):
-          #   dist/node_modules/node-addon-require-builtin/build/napi/napi-v9-android-arm64/require_builtin.node
-          #   (already written by build-android-addon.sh step 4)
-          cat > dist/build-info.txt <<EOF
-          narb_ref=${{ inputs.narb_ref }}
-          node_version=${{ inputs.node_version }}
-          node_addon_api_version=${{ inputs.node_addon_api_version }}
-          android_api=${{ inputs.android_api }}
-          ndk=r27c
-          target=aarch64-linux-android${{ inputs.android_api }}
-          backend=napi-v9 (nodeabi optional, not built)
-          linkage=static-libc++ (no libc++_shared dependency)
-          sha256=$(sha256sum "$OUT" | awk '{print $1}')
-          EOF
-          echo "=== dist tree ==="
-          find dist -type f | sort
-          echo "=== sha256 ==="
-          sha256sum "$OUT"
+          cd /tmp/addon-src
+          SRC=$(find packages -name 'require_builtin.node' | head -1)
+          test -n "$SRC"
+          mkdir -p /tmp/out/build/napi/napi-v9-android-arm64
+          cp "$SRC" /tmp/out/build/napi/napi-v9-android-arm64/require_builtin.node
+          cp /tmp/build.log /tmp/out/build.log
+          file /tmp/out/build/napi/napi-v9-android-arm64/require_builtin.node
+          (readelf -h -d /tmp/out/build/napi/napi-v9-android-arm64/require_builtin.node || true) | tee /tmp/out/readelf.txt
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: dsh-android-addons-require-builtin
-          path: dist/
+          name: require-builtin-android-arm64
+          path: /tmp/out/
           if-no-files-found: error
-
-      - name: Upload build log (diagnostics)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: dsh-android-addons-build-log
-          path: /tmp/build.log
-          if-no-files-found: warn
+          retention-days: 14

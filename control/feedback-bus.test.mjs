@@ -36,14 +36,14 @@ function section(t) { console.log(`\n## ${t}`); }
 const near = (a, b, eps = 1e-9) => Math.abs(a - b) < eps;
 
 // ---------------------------------------------------------------------------
-section('atoms.json → atomId 映射（860 atoms）');
+section('atoms.json → atomId 映射（863 atoms，DSH 0.3.0-rc.2）');
 {
   const atoms = loadAtoms(ATOMS_PATH);
-  check('加载 860 原子', atoms.count === 860, `count=${atoms.count}`);
+  check('加载 863 原子', atoms.count === 863, `count=${atoms.count}`);
   const a = atoms.byId.get('d0.export.cordis-plugin-group.default');
   check('atomId 映射 package/effect_class', a?.package === 'cordis-plugin-group' && a?.effect_class === 'ctx', JSON.stringify(a && { pkg: a.package, cls: a.effect_class }));
   const bus = new FeedbackBus({ jsonlPath: null });
-  check('FeedbackBus.atomCount() === 860', bus.atomCount() === 860);
+  check('FeedbackBus.atomCount() === 863', bus.atomCount() === 863);
   check('resolveAtom 返回 module/effectClass', bus.resolveAtom('d0.export.cordis-plugin-group.default').package === 'cordis-plugin-group');
 }
 
