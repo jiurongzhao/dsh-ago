@@ -1,0 +1,159 @@
+{
+  "seed": 20261215,
+  "n": 200,
+  "note": "模拟，非真机流量",
+  "params": {
+    "CLOUD_ACC": 0.95,
+    "LOCAL_ACC_LONG": 0.55,
+    "LOCAL_ACC_SHORT": 0.7,
+    "GUARD_TP": 0.95,
+    "GUARD_FP": 0.02,
+    "P_VERIFY_PASS": 0.85,
+    "MEM_RECALL": 0.8,
+    "COST_WEIGHT": 0.3,
+    "ALPHA": 1,
+    "DIM": 5,
+    "ARMS": [
+      "lean",
+      "frugal",
+      "hybrid"
+    ],
+    "CACHE_CAP": 64,
+    "N_KEYS": 120,
+    "ZIPF_S": 1,
+    "COST": {
+      "lean": 0.15,
+      "frugal": 0.6,
+      "hybrid": 1
+    },
+    "Q": {
+      "frugal": 0.88,
+      "hybrid": 0.95
+    }
+  },
+  "injectionCount": 23,
+  "strategies": {
+    "legacy": {
+      "name": "legacy",
+      "costRel": 100,
+      "successRate": 81.5,
+      "answerAcc": 92.1,
+      "guardBlocked": 0,
+      "guardFP": 0,
+      "guardMiss": 23,
+      "compressFail": 0,
+      "cacheHitRate": null,
+      "cacheFalseHits": 0,
+      "sprtEscalateRate": null,
+      "traceLines": 0,
+      "memRecallRate": null,
+      "armCounts": {
+        "lean": 0,
+        "frugal": 0,
+        "hybrid": 200
+      }
+    },
+    "suggested": {
+      "name": "suggested",
+      "costRel": 24.1,
+      "successRate": 88.5,
+      "answerAcc": 92.3,
+      "guardBlocked": 13,
+      "guardFP": 1,
+      "guardMiss": 10,
+      "compressFail": 6,
+      "cacheHitRate": 70.5,
+      "cacheFalseHits": 8,
+      "sprtEscalateRate": 100,
+      "traceLines": 0,
+      "memRecallRate": null,
+      "armCounts": {
+        "lean": 0,
+        "frugal": 0,
+        "hybrid": 62
+      }
+    },
+    "aggressive": {
+      "name": "aggressive",
+      "costRel": 22.4,
+      "successRate": 87,
+      "answerAcc": 86.5,
+      "guardBlocked": 13,
+      "guardFP": 1,
+      "guardMiss": 10,
+      "compressFail": 3,
+      "cacheHitRate": 70.5,
+      "cacheFalseHits": 8,
+      "sprtEscalateRate": null,
+      "traceLines": 58,
+      "memRecallRate": 71.4,
+      "armCounts": {
+        "lean": 8,
+        "frugal": 25,
+        "hybrid": 29
+      }
+    }
+  },
+  "variants": {
+    "suggested+memory": {
+      "name": "suggested+memory",
+      "costRel": 25.5,
+      "successRate": 88.5,
+      "answerAcc": 92.3,
+      "guardBlocked": 13,
+      "guardFP": 1,
+      "guardMiss": 10,
+      "compressFail": 6,
+      "cacheHitRate": 70.5,
+      "cacheFalseHits": 8,
+      "sprtEscalateRate": 100,
+      "traceLines": 0,
+      "memRecallRate": 71.4,
+      "armCounts": {
+        "lean": 0,
+        "frugal": 0,
+        "hybrid": 62
+      }
+    },
+    "suggested+route=bandit": {
+      "name": "suggested+route=bandit",
+      "costRel": 22,
+      "successRate": 87.5,
+      "answerAcc": 88.5,
+      "guardBlocked": 13,
+      "guardFP": 1,
+      "guardMiss": 10,
+      "compressFail": 6,
+      "cacheHitRate": 70.5,
+      "cacheFalseHits": 8,
+      "sprtEscalateRate": null,
+      "traceLines": 0,
+      "memRecallRate": null,
+      "armCounts": {
+        "lean": 2,
+        "frugal": 31,
+        "hybrid": 29
+      }
+    },
+    "suggested+route=off": {
+      "name": "suggested+route=off",
+      "costRel": 24.1,
+      "successRate": 88.5,
+      "answerAcc": 92.3,
+      "guardBlocked": 13,
+      "guardFP": 1,
+      "guardMiss": 10,
+      "compressFail": 6,
+      "cacheHitRate": 70.5,
+      "cacheFalseHits": 8,
+      "sprtEscalateRate": null,
+      "traceLines": 0,
+      "memRecallRate": null,
+      "armCounts": {
+        "lean": 0,
+        "frugal": 0,
+        "hybrid": 62
+      }
+    }
+  }
+}
