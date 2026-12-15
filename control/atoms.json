@@ -1209,23 +1209,6 @@
     "definition_module": "lib/index.js"
   },
   {
-    "atom": "d0.export.dsh-agent-loop.CONFIGURED_AGENT_IDENTITIES_KEY",
-    "package": "dsh-agent-loop",
-    "module": "lib/index.js",
-    "subpath": ".（根）",
-    "domain": 2,
-    "export": "CONFIGURED_AGENT_IDENTITIES_KEY",
-    "kind": "const",
-    "wrappability": "🟡 needs-source-rewrite",
-    "effect_class": "config",
-    "depth_ceiling": 0,
-    "mechanisms": [],
-    "deep_bindings": [],
-    "enforcement": "js-only",
-    "status": "needs-source-rewrite",
-    "definition_module": "lib/index.js"
-  },
-  {
     "atom": "d0.export.dsh-agent-loop.DEFAULT_MAX_PARALLEL_TOOL_CALLS",
     "package": "dsh-agent-loop",
     "module": "lib/index.js",
@@ -1913,25 +1896,23 @@
     "definition_module": "lib/index.js"
   },
   {
-    "atom": "d0.export.dsh-fs-env.EnvironmentFiles",
-    "package": "dsh-fs-env",
+    "atom": "d0.export.dsh-fs-exec-host.ExecHostFiles",
+    "package": "dsh-fs-exec-host",
     "module": "lib/index.js",
     "subpath": ".（根）",
     "domain": 9,
-    "export": "EnvironmentFiles",
+    "export": "ExecHostFiles",
     "kind": "class",
     "wrappability": "🟢 direct",
-    "effect_class": "fs",
+    "effect_class": "exec",
     "depth_ceiling": 3,
     "mechanisms": [
-      "node-pm",
-      "ld-preload",
-      "ptrace-fuse"
+      "ld-preload-execve",
+      "seccomp-execve"
     ],
     "deep_bindings": [
-      "d1.node.fs.read/write",
-      "d2.libc.openat.path",
-      "d3.ptrace.openat.path"
+      "d2.libc.execve",
+      "d3.seccomp.execve"
     ],
     "enforcement": "js+deep",
     "status": "wrappable",
@@ -6522,6 +6503,23 @@
     "definition_module": "lib/index.js"
   },
   {
+    "atom": "d0.export.dsh-sandbox.SANDBOX_RUNNERS",
+    "package": "dsh-sandbox",
+    "module": "lib/index.js",
+    "subpath": ".（根）",
+    "domain": 9,
+    "export": "SANDBOX_RUNNERS",
+    "kind": "const",
+    "wrappability": "🟡 needs-source-rewrite",
+    "effect_class": "config",
+    "depth_ceiling": 0,
+    "mechanisms": [],
+    "deep_bindings": [],
+    "enforcement": "js-only",
+    "status": "needs-source-rewrite",
+    "definition_module": "lib/index.js"
+  },
+  {
     "atom": "d0.export.dsh-sandbox.SANDBOX_UNAVAILABLE",
     "package": "dsh-sandbox",
     "module": "lib/index.js",
@@ -7090,6 +7088,74 @@
     "subpath": ".（根）",
     "domain": 4,
     "export": "SESSION_DATA_SERVICE_UNAVAILABLE",
+    "kind": "const",
+    "wrappability": "🟡 needs-source-rewrite",
+    "effect_class": "config",
+    "depth_ceiling": 0,
+    "mechanisms": [],
+    "deep_bindings": [],
+    "enforcement": "js-only",
+    "status": "needs-source-rewrite",
+    "definition_module": "lib/index.js"
+  },
+  {
+    "atom": "d0.export.dsh-session-data.SESSION_STATE_INVALID_PERSISTED_FORM",
+    "package": "dsh-session-data",
+    "module": "lib/index.js",
+    "subpath": ".（根）",
+    "domain": 4,
+    "export": "SESSION_STATE_INVALID_PERSISTED_FORM",
+    "kind": "const",
+    "wrappability": "🟡 needs-source-rewrite",
+    "effect_class": "config",
+    "depth_ceiling": 0,
+    "mechanisms": [],
+    "deep_bindings": [],
+    "enforcement": "js-only",
+    "status": "needs-source-rewrite",
+    "definition_module": "lib/index.js"
+  },
+  {
+    "atom": "d0.export.dsh-session-data.SESSION_STATE_LOG_GAP",
+    "package": "dsh-session-data",
+    "module": "lib/index.js",
+    "subpath": ".（根）",
+    "domain": 4,
+    "export": "SESSION_STATE_LOG_GAP",
+    "kind": "const",
+    "wrappability": "🟡 needs-source-rewrite",
+    "effect_class": "config",
+    "depth_ceiling": 0,
+    "mechanisms": [],
+    "deep_bindings": [],
+    "enforcement": "js-only",
+    "status": "needs-source-rewrite",
+    "definition_module": "lib/index.js"
+  },
+  {
+    "atom": "d0.export.dsh-session-data.SESSION_STATE_UNREGISTERED",
+    "package": "dsh-session-data",
+    "module": "lib/index.js",
+    "subpath": ".（根）",
+    "domain": 4,
+    "export": "SESSION_STATE_UNREGISTERED",
+    "kind": "const",
+    "wrappability": "🟡 needs-source-rewrite",
+    "effect_class": "config",
+    "depth_ceiling": 0,
+    "mechanisms": [],
+    "deep_bindings": [],
+    "enforcement": "js-only",
+    "status": "needs-source-rewrite",
+    "definition_module": "lib/index.js"
+  },
+  {
+    "atom": "d0.export.dsh-session-data.SESSION_STATE_VERSION_CONFLICT",
+    "package": "dsh-session-data",
+    "module": "lib/index.js",
+    "subpath": ".（根）",
+    "domain": 4,
+    "export": "SESSION_STATE_VERSION_CONFLICT",
     "kind": "const",
     "wrappability": "🟡 needs-source-rewrite",
     "effect_class": "config",
@@ -9214,23 +9280,6 @@
     "subpath": ".（根）",
     "domain": 6,
     "export": "checkpointRecord",
-    "kind": "const",
-    "wrappability": "🟡 needs-source-rewrite",
-    "effect_class": "config",
-    "depth_ceiling": 0,
-    "mechanisms": [],
-    "deep_bindings": [],
-    "enforcement": "js-only",
-    "status": "needs-source-rewrite",
-    "definition_module": "lib/index.js"
-  },
-  {
-    "atom": "d0.export.dsh-session-projection-cache.checkpointRow",
-    "package": "dsh-session-projection-cache",
-    "module": "lib/index.js",
-    "subpath": ".（根）",
-    "domain": 6,
-    "export": "checkpointRow",
     "kind": "const",
     "wrappability": "🟡 needs-source-rewrite",
     "effect_class": "config",
@@ -13311,8 +13360,8 @@
     "definition_module": "lib/index.js"
   },
   {
-    "atom": "d0.export.dsh-tool-environment.Config",
-    "package": "dsh-tool-environment",
+    "atom": "d0.export.dsh-tool-exec-host.Config",
+    "package": "dsh-tool-exec-host",
     "module": "lib/index.js",
     "subpath": ".（根）",
     "domain": 1,
@@ -13328,12 +13377,12 @@
     "definition_module": "lib/index.js"
   },
   {
-    "atom": "d0.export.dsh-tool-environment.EnvironmentAliasConflictError",
-    "package": "dsh-tool-environment",
+    "atom": "d0.export.dsh-tool-exec-host.ExecHostAliasConflictError",
+    "package": "dsh-tool-exec-host",
     "module": "lib/index.js",
     "subpath": ".（根）",
     "domain": 1,
-    "export": "EnvironmentAliasConflictError",
+    "export": "ExecHostAliasConflictError",
     "kind": "class",
     "wrappability": "🟢 direct",
     "effect_class": "exec",
@@ -13351,42 +13400,54 @@
     "definition_module": "lib/index.js"
   },
   {
-    "atom": "d0.export.dsh-tool-environment.ToolEnvironmentSelectionError",
-    "package": "dsh-tool-environment",
+    "atom": "d0.export.dsh-tool-exec-host.ToolExecHostSelectionError",
+    "package": "dsh-tool-exec-host",
     "module": "lib/index.js",
     "subpath": ".（根）",
     "domain": 1,
-    "export": "ToolEnvironmentSelectionError",
+    "export": "ToolExecHostSelectionError",
     "kind": "class",
     "wrappability": "🟢 direct",
-    "effect_class": "pure",
-    "depth_ceiling": 0,
-    "mechanisms": [],
-    "deep_bindings": [],
-    "enforcement": "js-only",
+    "effect_class": "exec",
+    "depth_ceiling": 3,
+    "mechanisms": [
+      "ld-preload-execve",
+      "seccomp-execve"
+    ],
+    "deep_bindings": [
+      "d2.libc.execve",
+      "d3.seccomp.execve"
+    ],
+    "enforcement": "js+deep",
     "status": "wrappable",
     "definition_module": "lib/index.js"
   },
   {
-    "atom": "d0.export.dsh-tool-environment.ToolEnvironmentService",
-    "package": "dsh-tool-environment",
+    "atom": "d0.export.dsh-tool-exec-host.ToolExecHostService",
+    "package": "dsh-tool-exec-host",
     "module": "lib/index.js",
     "subpath": ".（根）",
     "domain": 1,
-    "export": "ToolEnvironmentService",
+    "export": "ToolExecHostService",
     "kind": "class",
     "wrappability": "🟢 direct",
-    "effect_class": "pure",
-    "depth_ceiling": 0,
-    "mechanisms": [],
-    "deep_bindings": [],
-    "enforcement": "js-only",
+    "effect_class": "exec",
+    "depth_ceiling": 3,
+    "mechanisms": [
+      "ld-preload-execve",
+      "seccomp-execve"
+    ],
+    "deep_bindings": [
+      "d2.libc.execve",
+      "d3.seccomp.execve"
+    ],
+    "enforcement": "js+deep",
     "status": "wrappable",
     "definition_module": "lib/index.js"
   },
   {
-    "atom": "d0.export.dsh-tool-environment.WorktreeSessionError",
-    "package": "dsh-tool-environment",
+    "atom": "d0.export.dsh-tool-exec-host.WorktreeSessionError",
+    "package": "dsh-tool-exec-host",
     "module": "lib/index.js",
     "subpath": ".（根）",
     "domain": 1,
@@ -13408,8 +13469,8 @@
     "definition_module": "lib/index.js"
   },
   {
-    "atom": "d0.export.dsh-tool-environment.apply",
-    "package": "dsh-tool-environment",
+    "atom": "d0.export.dsh-tool-exec-host.apply",
+    "package": "dsh-tool-exec-host",
     "module": "lib/index.js",
     "subpath": ".（根）",
     "domain": 1,
@@ -13431,8 +13492,8 @@
     "definition_module": "lib/index.js"
   },
   {
-    "atom": "d0.export.dsh-tool-environment.inject",
-    "package": "dsh-tool-environment",
+    "atom": "d0.export.dsh-tool-exec-host.inject",
+    "package": "dsh-tool-exec-host",
     "module": "lib/index.js",
     "subpath": ".（根）",
     "domain": 1,
@@ -13448,8 +13509,8 @@
     "definition_module": "lib/index.js"
   },
   {
-    "atom": "d0.export.dsh-tool-environment.name",
-    "package": "dsh-tool-environment",
+    "atom": "d0.export.dsh-tool-exec-host.name",
+    "package": "dsh-tool-exec-host",
     "module": "lib/index.js",
     "subpath": ".（根）",
     "domain": 1,
@@ -16578,12 +16639,12 @@
     "definition_module": "lib/index.js"
   },
   {
-    "atom": "d0.export.dsh-tools.EnvironmentUnavailableError",
+    "atom": "d0.export.dsh-tools.HostUnavailableError",
     "package": "dsh-tools",
     "module": "lib/index.js",
     "subpath": ".（根）",
     "domain": 1,
-    "export": "EnvironmentUnavailableError",
+    "export": "HostUnavailableError",
     "kind": "class",
     "wrappability": "🟢 direct",
     "effect_class": "exec",
@@ -16598,15 +16659,15 @@
     ],
     "enforcement": "js+deep",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
-    "atom": "d0.export.dsh-tools.EnvironmentUnsupportedError",
+    "atom": "d0.export.dsh-tools.HostUnsupportedError",
     "package": "dsh-tools",
     "module": "lib/index.js",
     "subpath": ".（根）",
     "domain": 1,
-    "export": "EnvironmentUnsupportedError",
+    "export": "HostUnsupportedError",
     "kind": "class",
     "wrappability": "🟢 direct",
     "effect_class": "exec",
@@ -16621,7 +16682,7 @@
     ],
     "enforcement": "js+deep",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.JsonSchemaError",
@@ -16644,7 +16705,7 @@
     ],
     "enforcement": "js+deep",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.RUN_CODE_NAME",
@@ -16661,7 +16722,7 @@
     "deep_bindings": [],
     "enforcement": "js-only",
     "status": "needs-source-rewrite",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.TOOL_ABORTED",
@@ -16678,7 +16739,7 @@
     "deep_bindings": [],
     "enforcement": "js-only",
     "status": "needs-source-rewrite",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.TOOL_ABORTED_BEFORE_DISPATCH",
@@ -16695,7 +16756,7 @@
     "deep_bindings": [],
     "enforcement": "js-only",
     "status": "needs-source-rewrite",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.ToolArgsError",
@@ -16729,7 +16790,7 @@
     "deep_bindings": [],
     "enforcement": "js-only",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.ToolCompositionError",
@@ -16746,7 +16807,7 @@
     "deep_bindings": [],
     "enforcement": "js-only",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.ToolContextUnavailableError",
@@ -16763,7 +16824,7 @@
     "deep_bindings": [],
     "enforcement": "js-only",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.ToolNotFoundError",
@@ -16780,7 +16841,7 @@
     "deep_bindings": [],
     "enforcement": "js-only",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.ToolOutputError",
@@ -16797,7 +16858,7 @@
     "deep_bindings": [],
     "enforcement": "js-only",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.ToolRegistryUnavailableError",
@@ -16814,7 +16875,7 @@
     "deep_bindings": [],
     "enforcement": "js-only",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.ToolRuntime",
@@ -16865,7 +16926,7 @@
     "deep_bindings": [],
     "enforcement": "js-only",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.assertSupportedJsonSchema",
@@ -16882,7 +16943,7 @@
     "deep_bindings": [],
     "enforcement": "js-only",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.default",
@@ -16945,7 +17006,7 @@
     "deep_bindings": [],
     "enforcement": "js-only",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.isPlainJsonArray",
@@ -16962,7 +17023,7 @@
     "deep_bindings": [],
     "enforcement": "js-only",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.isPlainJsonRecord",
@@ -16979,7 +17040,7 @@
     "deep_bindings": [],
     "enforcement": "js-only",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.parameterSchemaSpecToJsonSchema",
@@ -17025,7 +17086,7 @@
     ],
     "enforcement": "js+deep",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.pipeline.DEFAULT_MAX_PARALLEL_TOOL_CALLS",
@@ -17042,7 +17103,7 @@
     "deep_bindings": [],
     "enforcement": "js-only",
     "status": "needs-source-rewrite",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.pipeline.NativeToolRegistry",
@@ -17065,7 +17126,7 @@
     ],
     "enforcement": "js+deep",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.pipeline.ToolEntries",
@@ -17082,7 +17143,7 @@
     "deep_bindings": [],
     "enforcement": "js-only",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.pipeline.ToolExecutionPipeline",
@@ -17099,7 +17160,7 @@
     "deep_bindings": [],
     "enforcement": "js-only",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.pipeline.ToolStep",
@@ -17116,7 +17177,7 @@
     "deep_bindings": [],
     "enforcement": "js-only",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.pipeline.executeToolBatch",
@@ -17139,7 +17200,7 @@
     ],
     "enforcement": "js+deep",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.projectToolSchema",
@@ -17190,7 +17251,7 @@
     "deep_bindings": [],
     "enforcement": "js-only",
     "status": "wrappable",
-    "definition_module": "lib/shared-DzeEFgIh.js"
+    "definition_module": "lib/shared-DQyaYz78.js"
   },
   {
     "atom": "d0.export.dsh-tools.valueSchemaSpecToJsonSchema",

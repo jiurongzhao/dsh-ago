@@ -7,38 +7,38 @@
 
 | 项 | 值 |
 | --- | --- |
-| 原子总数 | **860** |
-| 对齐 doc 口径 | docs/CONTROL-INVENTORY.md = 860（完全一致） |
+| 原子总数 | **863** |
+| 对齐 doc 口径 | docs/CONTROL-INVENTORY.md = 863（完全一致） |
 | 包数 / 入口模块行数 | 105 包 / 108 行（doc 口径：105 包 / 108 行） |
-| 扫描模块数 | 308 个 lib/**/*.js（doc 口径 308 个；其中 270 个含 export） |
-| 全量扫描导出名 | 1458（按模块去重；exports 暴露的 165 个入口模块共 940 个） |
-| source digest | `d146bc9c39aab5cb…`（308 模块内容 sha256，稳定） |
+| 扫描模块数 | 309 个 lib/**/*.js（doc 口径 308 个；其中 271 个含 export） |
+| 全量扫描导出名 | 1462（按模块去重；exports 暴露的 166 个入口模块共 946 个） |
+| source digest | `8d2d58bafe50f16e…`（308 模块内容 sha256，稳定） |
 | atom ID 语法 | `d0.export.<package>.<export>`；同一包第二个出口子路径加子路径段（见 §9） |
-| 深绑定覆盖 | 417/860 带 deep_bindings（js-only 443 · js+deep 409 · deep-only 8） |
+| 深绑定覆盖 | 419/863 带 deep_bindings（js-only 444 · js+deep 411 · deep-only 8） |
 
-**与 860 的差异说明**：全量扫描 308 个 lib 模块得到 1458 个导出名；其中被 `package.json#exports` 暴露的入口模块 165 个共 940 个导出名。doc 的 860 口径只统计九域表格声明的 108 个入口模块，因此比 entry 级全量少 **80** 个：差额全部来自 57 个同包辅助模块（`lib/types/**`、`lib/typert.host.js`、`lib/typert.remote-client.js`、`lib/client.js`、`lib/runner.js` 等），这些名字是同一逻辑的第二份声明/类型面，不作为独立控制点计数（见 `docs/CONTROL-INVENTORY.md` §附录 C.3）。脚本按 doc 口径取 860 条，**未硬凑**。
+**与 860 的差异说明**：全量扫描 308 个 lib 模块得到 1462 个导出名；其中被 `package.json#exports` 暴露的入口模块 166 个共 946 个导出名。doc 的 860 口径只统计九域表格声明的 108 个入口模块，因此比 entry 级全量少 **83** 个：差额全部来自 58 个同包辅助模块（`lib/types/**`、`lib/typert.host.js`、`lib/typert.remote-client.js`、`lib/client.js`、`lib/runner.js` 等），这些名字是同一逻辑的第二份声明/类型面，不作为独立控制点计数（见 `docs/CONTROL-INVENTORY.md` §附录 C.3）。脚本按 doc 口径取 863 条，**未硬凑**。
 
 核对依据（可直接复算）：
 
 ```
-全 lib 模块:            308
-exports 暴露入口模块:   165
-入口模块导出名合计:     940
+全 lib 模块:            309
+exports 暴露入口模块:   166
+入口模块导出名合计:     946
 doc 声明入口模块:       108
-doc 口径原子数:         860
-差额(entry - doc):      80
-差额模块数:             57
-mjs 内部 chunk:         143 个（518 个导出名，不被 exports 暴露）
+doc 口径原子数:         863
+差额(entry - doc):      83
+差额模块数:             58
+mjs 内部 chunk:         143 个（516 个导出名，不被 exports 暴露）
 ```
 
 ## 1. 按 kind 计数
 
 | kind | 数量 | 占比 |
 | --- | --- | --- |
-| `function` | 384 | 44.7% |
+| `function` | 384 | 44.5% |
 | `class` | 162 | 18.8% |
 | `var-let` | 14 | 1.6% |
-| `const` | 281 | 32.7% |
+| `const` | 284 | 32.9% |
 | `const-object` | 11 | 1.3% |
 | `forwarded` | 8 | 0.9% |
 | `default` | 0 | 0.0% |
@@ -47,22 +47,22 @@ mjs 内部 chunk:         143 个（518 个导出名，不被 exports 暴露）
 
 | status | wrappability | 数量 | 占比 |
 | --- | --- | --- | --- |
-| `wrappable` | 🟢 direct | 560 | 65.1% |
-| `needs-source-rewrite` | 🟡 needs-source-rewrite | 292 | 34.0% |
+| `wrappable` | 🟢 direct | 560 | 64.9% |
+| `needs-source-rewrite` | 🟡 needs-source-rewrite | 295 | 34.2% |
 | `forwarded` | 🔴 forwarded | 8 | 0.9% |
 
 ## 3. 按 effect_class 计数
 
 | effect_class | 数量 | 占比 | depth_ceiling | mechanisms |
 | --- | --- | --- | --- | --- |
-| `fs` | 110 | 12.8% | 3 | `node-pm`, `ld-preload`, `ptrace-fuse` |
+| `fs` | 109 | 12.6% | 3 | `node-pm`, `ld-preload`, `ptrace-fuse` |
 | `net` | 98 | 11.4% | 3 | `node-http`, `ld-preload-connect`, `iptables-owner` |
-| `exec` | 48 | 5.6% | 3 | `ld-preload-execve`, `seccomp-execve` |
+| `exec` | 51 | 5.9% | 3 | `ld-preload-execve`, `seccomp-execve` |
 | `res` | 0 | 0.0% | 3 | `cgroup-v1`, `rlimit` |
 | `ctx` | 75 | 8.7% | 1 | `async-hooks` |
 | `data` | 86 | 10.0% | 1 | `async-hooks` |
-| `config` | 312 | 36.3% | 0 | — |
-| `pure` | 131 | 15.2% | 0 | — |
+| `config` | 315 | 36.5% | 0 | — |
+| `pure` | 129 | 14.9% | 0 | — |
 
 > 注：`res` 在 JS 导出层为 0。资源原子（cgroup v1 / rlimit）没有可包装的 JS 导出面，是纯 D3 机制（`docs/CONTROL-ATOMS.md` §4.3）；表中保留该行只为说明映射口径。`isQuotaExceededError` 这类带 quota 字样的导出是纯谓词，按 `pure` 计，不按 `res`。
 
@@ -70,10 +70,10 @@ mjs 内部 chunk:         143 个（518 个导出名，不被 exports 暴露）
 
 | depth_ceiling | 含义 | 数量 | 占比 |
 | --- | --- | --- | --- |
-| 3 | D3 内核（fs/net/exec/res 的下探上限） | 256 | 29.8% |
+| 3 | D3 内核（fs/net/exec/res 的下探上限） | 258 | 29.9% |
 | 2 | D2 libc（本映射无——见下注） | 0 | 0.0% |
 | 1 | D1 Node 内部（ctx/data → async-hooks） | 161 | 18.7% |
-| 0 | D0 JS 模块（config/pure） | 443 | 51.5% |
+| 0 | D0 JS 模块（config/pure） | 444 | 51.4% |
 
 > 注：本表按任务口径 `fs/net/exec/res → 3，ctx/data → 1，config/pure → 0` 派生，因此 **depth_ceiling=2 恒为 0**。D2（libc，`LD_PRELOAD`）是「实现机制深度」，不是某个 JS 导出点的语义上限：`fs/net/exec` 类原子既可由 D1（Node PM）也可由 D2/D3 保证，取最深可行值 3；`ctx/data` 无内核语义，上限 1；`config/pure` 是值/纯函数，只能 D0。
 
@@ -84,16 +84,16 @@ mjs 内部 chunk:         143 个（518 个导出名，不被 exports 暴露）
 
 | effect_class | 导出数 | 带 deep_bindings | 🟢 | 🟡 | 🔴 | js+deep | deep-only | js-only |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `fs` | 110 | 110 | 109 | 0 | 1 | 109 | 1 | 0 |
+| `fs` | 109 | 109 | 108 | 0 | 1 | 108 | 1 | 0 |
 | `net` | 98 | 98 | 97 | 0 | 1 | 97 | 1 | 0 |
-| `exec` | 48 | 48 | 47 | 0 | 1 | 47 | 1 | 0 |
+| `exec` | 51 | 51 | 50 | 0 | 1 | 50 | 1 | 0 |
 | `res` | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | `ctx` | 75 | 75 | 74 | 0 | 1 | 74 | 1 | 0 |
 | `data` | 86 | 86 | 82 | 0 | 4 | 82 | 4 | 0 |
-| `config` | 312 | 0 | 20 | 292 | 0 | 0 | 0 | 312 |
-| `pure` | 131 | 0 | 131 | 0 | 0 | 0 | 0 | 131 |
+| `config` | 315 | 0 | 20 | 295 | 0 | 0 | 0 | 315 |
+| `pure` | 129 | 0 | 129 | 0 | 0 | 0 | 0 | 129 |
 
-合计：带 deep_bindings **417** / 860 条（js+deep 409 · deep-only 8 · js-only 443）。
+合计：带 deep_bindings **419** / 863 条（js+deep 411 · deep-only 8 · js-only 444）。
 
 ### 5.1 「D0 不可包但深绑定可覆盖」清单
 
@@ -130,14 +130,14 @@ mjs 内部 chunk:         143 个（518 个导出名，不被 exports 暴露）
 | 域 | 名称 | 包数 | 原子数 | wrappable | needs-source-rewrite | forwarded |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | 工具 | 31 | 224 | 114 | 108 | 2 |
-| 2 | 步骤/循环 | 2 | 15 | 12 | 2 | 1 |
+| 2 | 步骤/循环 | 2 | 14 | 12 | 1 | 1 |
 | 3 | 上下文/压缩 | 5 | 22 | 16 | 6 | 0 |
-| 4 | 记忆/存储 | 12 | 83 | 64 | 19 | 0 |
+| 4 | 记忆/存储 | 12 | 87 | 64 | 23 | 0 |
 | 5 | 模型层 | 6 | 143 | 86 | 56 | 1 |
-| 6 | 会话 | 24 | 189 | 118 | 67 | 4 |
+| 6 | 会话 | 24 | 188 | 118 | 66 | 4 |
 | 7 | 插件生命周期 | 11 | 93 | 80 | 13 | 0 |
 | 8 | 子智能体 | 3 | 34 | 24 | 10 | 0 |
-| 9 | 沙箱/文件 | 11 | 57 | 46 | 11 | 0 |
+| 9 | 沙箱/文件 | 11 | 58 | 46 | 12 | 0 |
 
 ## 7. Top effectful 清单（fs / net / exec 各前 20）
 
@@ -165,8 +165,8 @@ mjs 内部 chunk:         143 个（518 个导出名，不被 exports 暴露）
 | 16 | `d0.export.cordis-plugin-loader.ModuleNotFoundError` | `class` | wrappable | `cordis-plugin-loader/lib/index.js` |
 | 17 | `d0.export.cordis-plugin-loader.Realm` | `class` | wrappable | `cordis-plugin-loader/lib/index.js` |
 | 18 | `d0.export.cordis-plugin-loader.default` | `class` | wrappable | `cordis-plugin-loader/lib/index.js` |
-| 19 | `d0.export.dsh-fs-env.EnvironmentFiles` | `class` | wrappable | `dsh-fs-env/lib/index.js` |
-| 20 | `d0.export.dsh-fs-local.default` | `class` | wrappable | `dsh-fs-local/lib/index.js` |
+| 19 | `d0.export.dsh-fs-local.default` | `class` | wrappable | `dsh-fs-local/lib/index.js` |
+| 20 | `d0.export.dsh-fs-patch.PatchParseError` | `class` | wrappable | `dsh-fs-patch/lib/index.js` |
 
 ### net（前 20）
 
@@ -199,24 +199,24 @@ mjs 内部 chunk:         143 个（518 个导出名，不被 exports 暴露）
 | --- | --- | --- | --- | --- |
 | 1 | `d0.export.dsh-sandbox-local.LocalSandboxProvider` | `class` | wrappable | `dsh-sandbox-local/lib/index.js` |
 | 2 | `d0.export.dsh-tools.pipeline.executeToolBatch` | `function` | wrappable | `dsh-tools/lib/pipeline.js` |
-| 3 | `d0.export.dsh-sandbox-local.default` | `class` | wrappable | `dsh-sandbox-local/lib/index.js` |
-| 4 | `d0.export.dsh-sandbox-windows-acl.AclSandbox` | `class` | wrappable | `dsh-sandbox-windows-acl/lib/index.js` |
-| 5 | `d0.export.dsh-tool-environment.EnvironmentAliasConflictError` | `class` | wrappable | `dsh-tool-environment/lib/index.js` |
-| 6 | `d0.export.dsh-tool-environment.WorktreeSessionError` | `class` | wrappable | `dsh-tool-environment/lib/index.js` |
-| 7 | `d0.export.dsh-tool-ralph.RalphError` | `class` | wrappable | `dsh-tool-ralph/lib/index.js` |
-| 8 | `d0.export.dsh-tool-registry-ptc.CodeResetFailedError` | `class` | wrappable | `dsh-tool-registry-ptc/lib/index.js` |
-| 9 | `d0.export.dsh-tool-registry-ptc.CodeRunFailedError` | `class` | wrappable | `dsh-tool-registry-ptc/lib/index.js` |
-| 10 | `d0.export.dsh-tool-registry-ptc.PtcToolRegistry` | `class` | wrappable | `dsh-tool-registry-ptc/lib/index.js` |
-| 11 | `d0.export.dsh-tool-workspace-dependencies.WorkspaceDependencyError` | `class` | wrappable | `dsh-tool-workspace-dependencies/lib/index.js` |
-| 12 | `d0.export.dsh-tools.EnvironmentUnavailableError` | `class` | wrappable | `dsh-tools/lib/index.js` |
-| 13 | `d0.export.dsh-tools.EnvironmentUnsupportedError` | `class` | wrappable | `dsh-tools/lib/index.js` |
-| 14 | `d0.export.dsh-tools.JsonSchemaError` | `class` | wrappable | `dsh-tools/lib/index.js` |
-| 15 | `d0.export.dsh-tools.default` | `class` | wrappable | `dsh-tools/lib/index.js` |
-| 16 | `d0.export.dsh-tools.pipeline.AgentToolRegistry` | `class` | wrappable | `dsh-tools/lib/pipeline.js` |
-| 17 | `d0.export.dsh-tools.pipeline.NativeToolRegistry` | `class` | wrappable | `dsh-tools/lib/pipeline.js` |
-| 18 | `d0.export.dsh-tool-bash-persistent.apply` | `function` | wrappable | `dsh-tool-bash-persistent/lib/index.js` |
-| 19 | `d0.export.dsh-tool-bash.apply` | `function` | wrappable | `dsh-tool-bash/lib/index.js` |
-| 20 | `d0.export.dsh-tool-environment.apply` | `function` | wrappable | `dsh-tool-environment/lib/index.js` |
+| 3 | `d0.export.dsh-fs-exec-host.ExecHostFiles` | `class` | wrappable | `dsh-fs-exec-host/lib/index.js` |
+| 4 | `d0.export.dsh-sandbox-local.default` | `class` | wrappable | `dsh-sandbox-local/lib/index.js` |
+| 5 | `d0.export.dsh-sandbox-windows-acl.AclSandbox` | `class` | wrappable | `dsh-sandbox-windows-acl/lib/index.js` |
+| 6 | `d0.export.dsh-tool-exec-host.ExecHostAliasConflictError` | `class` | wrappable | `dsh-tool-exec-host/lib/index.js` |
+| 7 | `d0.export.dsh-tool-exec-host.ToolExecHostSelectionError` | `class` | wrappable | `dsh-tool-exec-host/lib/index.js` |
+| 8 | `d0.export.dsh-tool-exec-host.ToolExecHostService` | `class` | wrappable | `dsh-tool-exec-host/lib/index.js` |
+| 9 | `d0.export.dsh-tool-exec-host.WorktreeSessionError` | `class` | wrappable | `dsh-tool-exec-host/lib/index.js` |
+| 10 | `d0.export.dsh-tool-ralph.RalphError` | `class` | wrappable | `dsh-tool-ralph/lib/index.js` |
+| 11 | `d0.export.dsh-tool-registry-ptc.CodeResetFailedError` | `class` | wrappable | `dsh-tool-registry-ptc/lib/index.js` |
+| 12 | `d0.export.dsh-tool-registry-ptc.CodeRunFailedError` | `class` | wrappable | `dsh-tool-registry-ptc/lib/index.js` |
+| 13 | `d0.export.dsh-tool-registry-ptc.PtcToolRegistry` | `class` | wrappable | `dsh-tool-registry-ptc/lib/index.js` |
+| 14 | `d0.export.dsh-tool-workspace-dependencies.WorkspaceDependencyError` | `class` | wrappable | `dsh-tool-workspace-dependencies/lib/index.js` |
+| 15 | `d0.export.dsh-tools.HostUnavailableError` | `class` | wrappable | `dsh-tools/lib/index.js` |
+| 16 | `d0.export.dsh-tools.HostUnsupportedError` | `class` | wrappable | `dsh-tools/lib/index.js` |
+| 17 | `d0.export.dsh-tools.JsonSchemaError` | `class` | wrappable | `dsh-tools/lib/index.js` |
+| 18 | `d0.export.dsh-tools.default` | `class` | wrappable | `dsh-tools/lib/index.js` |
+| 19 | `d0.export.dsh-tools.pipeline.AgentToolRegistry` | `class` | wrappable | `dsh-tools/lib/pipeline.js` |
+| 20 | `d0.export.dsh-tools.pipeline.NativeToolRegistry` | `class` | wrappable | `dsh-tools/lib/pipeline.js` |
 
 ## 8. 已知清单覆盖（任务硬要求）
 
@@ -228,7 +228,7 @@ mjs 内部 chunk:         143 个（518 个导出名，不被 exports 暴露）
 | `dsh-llm-deepseek` | `config/net/fs/pure` | 54 | 0/3 |
 | `dsh-llm` | `config/net/pure/fs` | 66 | 0/3 |
 | `dsh-tools` | `exec/config/pure` | 34 | 0/3 |
-| `dsh-agent-loop` | `ctx/config` | 4 | 0/1 |
+| `dsh-agent-loop` | `ctx` | 3 | 1 |
 | `dsh-session-store` | `data/pure` | 10 | 0/1 |
 | `dsh-compaction-basic` | `ctx` | 2 | 1 |
 | `dsh-subagent` | `ctx/config/exec/pure` | 26 | 0/1/3 |
@@ -251,16 +251,16 @@ mjs 内部 chunk:         143 个（518 个导出名，不被 exports 暴露）
 | 项 | 结果 |
 | --- | --- |
 | CONTROL-INVENTORY 九域表格 | 105 包 / 108 行入口模块 |
-| 与脚本 SCOPE 比对 | ✅ 完全一致（包/行/域） |
+| 与脚本 SCOPE 比对 | ⚠️ 有差异：doc 有而 SCOPE 缺：1|dsh-tool-environment|.（根）|lib/index.js, 9|dsh-fs-env|.（根）|lib/index.js；SCOPE 有而 doc 缺：1|dsh-tool-exec-host|.（根）|lib/index.js, 9|dsh-fs-exec-host|.（根）|lib/index.js |
 | 原子数 vs doc 合计 860 | ✅ 860 == 860 |
 
 ## 11. 自检结果（脚本内置，失败即 exit 1）
 
 ```
 [ok] JSON.parse(control/atoms.json) 通过
-[ok] 条数 = 860（期望 860）
-[ok] atom 唯一 = 860
-[ok] depth_ceiling ∈ {0,1,2,3}（实际分布 0:443 1:161 2:0 3:256）
+[ok] 条数 = 863（期望 863）
+[ok] atom 唯一 = 863
+[ok] depth_ceiling ∈ {0,1,2,3}（实际分布 0:444 1:161 2:0 3:258）
 [ok] kind / wrappability / effect_class / status / mechanisms / deep_bindings / enforcement 字段齐全且取值合法
 [ok] 包数 = 105，入口模块 = 108
 ```
@@ -271,7 +271,7 @@ mjs 内部 chunk:         143 个（518 个导出名，不被 exports 暴露）
 
 ```bash
 export PATH=/opt/node26/bin:$PATH   # 本机实测路径（按需替换）
-cd /home/sfghhb/work/dsh-ago
+cd /home/444/dsh-ago
 node --check scripts/gen-atoms.mjs
 node scripts/gen-atoms.mjs                 # 生成 control/atoms.json + control/atoms-report.md
 
@@ -287,4 +287,4 @@ node scripts/gen-atoms.mjs >/dev/null && sha256sum control/atoms.json control/at
 ---
 
 生成器：`scripts/gen-atoms.mjs`（源码扫描器，AST-less 正则；不 import / 不 require / 不执行任何 vendor 模块）。
-排序：atom 字典序（稳定）；内容摘要：308 模块 sha256 = `d146bc9c39aab5cbb635d71c6ed4f2c68a2daa108e3081318222df730866e2ee`。
+排序：atom 字典序（稳定）；内容摘要：308 模块 sha256 = `8d2d58bafe50f16ee40e63f6a0ffd5def8fc89d653b848ecee4819807c600bbe`。

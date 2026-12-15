@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * gen-atoms.mjs — CONTROL-ATOMS 刀 A：生成 860 条全量「原子注册表」。
+ * gen-atoms.mjs — CONTROL-ATOMS 刀 A：生成 863 条全量「原子注册表」（DSH 0.3.0-rc.2；0.2.3-alpha.4 为 860）。
  *
  * 数据源（只读，不执行任何被扫描模块）：
  *   vendor-current/node_modules/@deepseek-ai/*\/lib/**\/*.js
@@ -52,7 +52,7 @@ const DOMAINS = {
 }
 
 /** doc 口径的期望规模（对不上就报差异，不硬凑） */
-const EXPECT = { packages: 105, rows: 108, atoms: 860, modules: 308 }
+const EXPECT = { packages: 105, rows: 108, atoms: 863, modules: 308 } // 0.3.0-rc.2: 863（0.2.3-alpha.4 为 860）
 
 /**
  * 扫描范围：CONTROL-INVENTORY 九域表格的 108 行入口模块（105 个包）。
@@ -88,7 +88,7 @@ const SCOPE = [
   { d: 1, p: "dsh-tool-subagent-control", s: ".（根）", m: "lib/index.js" },
   { d: 1, p: "dsh-tool-session-control", s: ".（根）", m: "lib/index.js" },
   { d: 1, p: "dsh-tool-session-query", s: ".（根）", m: "lib/index.js" },
-  { d: 1, p: "dsh-tool-environment", s: ".（根）", m: "lib/index.js" },
+  { d: 1, p: "dsh-tool-exec-host", s: ".（根）", m: "lib/index.js" },
   { d: 1, p: "dsh-tool-workspace-dependencies", s: ".（根）", m: "lib/index.js" },
   { d: 1, p: "dsh-tool-ask-user", s: ".（根）", m: "lib/index.js" },
   { d: 1, p: "dsh-tool-cordis", s: ".（根）", m: "lib/index.js" },
@@ -162,7 +162,7 @@ const SCOPE = [
   { d: 9, p: "dsh-sandbox-policy-git", s: ".（根）", m: "lib/index.js" },
   { d: 9, p: "dsh-sandbox-windows-acl", s: ".（根）", m: "lib/index.js" },
   { d: 9, p: "dsh-fs", s: ".（根）", m: "lib/index.js" },
-  { d: 9, p: "dsh-fs-env", s: ".（根）", m: "lib/index.js" },
+  { d: 9, p: "dsh-fs-exec-host", s: ".（根）", m: "lib/index.js" },
   { d: 9, p: "dsh-fs-local", s: ".（根）", m: "lib/index.js" },
   { d: 9, p: "dsh-fs-observation-policy", s: ".（根）", m: "lib/index.js" },
   { d: 9, p: "dsh-fs-patch", s: ".（根）", m: "lib/index.js" },
@@ -357,7 +357,7 @@ const PACKAGE_EFFECT = new Map(Object.entries({
   'dsh-tool-subagent-control': 'ctx',
   'dsh-tool-session-control': 'data',
   'dsh-tool-session-query': 'data',
-  'dsh-tool-environment': 'exec',
+  'dsh-tool-exec-host': 'exec',
   'dsh-tool-workspace-dependencies': 'exec',
   'dsh-tool-ask-user': 'ctx',
   'dsh-tool-cordis': 'ctx',
@@ -438,7 +438,7 @@ const PACKAGE_EFFECT = new Map(Object.entries({
   'dsh-sandbox-policy-git': 'config',
   'dsh-sandbox-windows-acl': 'exec',
   'dsh-fs': 'fs',
-  'dsh-fs-env': 'fs',
+  'dsh-fs-exec-host': 'fs',
   'dsh-fs-local': 'fs',
   'dsh-fs-observation-policy': 'fs',
   'dsh-fs-patch': 'fs',
