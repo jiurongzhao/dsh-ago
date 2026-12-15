@@ -260,6 +260,11 @@ done < <(ls -1 "$PLUGIN_ROOT" 2>/dev/null | sort)
   echo "错误：$PLUGIN_ROOT 下没有含 cordis.patch.yml 的插件（官方设置页入口会消失）" >&2; exit 1;
 }
 
+# Android 连接器运行时（wecom/tmeet/dws CLI + skills）：由 scripts/fetch-connectors-android.sh
+# 组装到 server/prebuilt/connectors/connectors（约 89MB，不入库）。缺省时告警而非失败：
+# 老 runtime 仍能启动，只是 start.js 没有可同步的 connectors/，三连接器插件报 CLI 缺失。
+CONNECTORS_SRC="${CONNECTORS_SRC:-$REPO/server/prebuilt/connectors/connectors}"
+
 NODE_BYTES=$(dir_bytes "$NODE_SRC")
 if [ "$BIONIC_LAYOUT" = 1 ]; then
   LIB_BYTES=$(dir_bytes "$NODE_ROOT/lib")
@@ -312,14 +317,24 @@ build_stage() {
       cp -a "$NODE_ROOT/lib" "$STAGE/lib"
       cp -a "$NODE_ROOT/etc" "$STAGE/etc"
       chmod 755 "$STAGE/bin/node"
-      # 打进 pnpm.cjs：dsh 插件安装 `spawn pnpm` 依赖（dist/pnpm.cjs 是自包含 bundle，start.js
-      # 启动时会在 <runtime>/bin 幂等写 `pnpm` shim 用 bionic node 跑它）。大文件不入库，用
-      # scripts/fetch-pnpm.sh 从 npm registry 重建；缺省时告警而非失败（插件安装将仍报 EACCES）。
+      # 打进 pnpm.cjs + worker.js：dsh 插件安装 `spawn pnpm` 依赖（start.js 启动时会在
+      # <runtime>/bin 幂等写 `pnpm` shim 用 bionic node 跑 pnpm.cjs）。pnpm.cjs 非自包含：
+      # 其 tarball 解包 worker pool 按 __dirname 找同目录 worker.js，缺则安装必失败
+      # `Worker pnpm#N exited with code 1`。大文件不入库，用 scripts/fetch-pnpm.sh 从
+      # npm registry 重建；缺省时告警而非失败（插件安装将仍报 EACCES / worker 错误）。
       PNPM_CJS="${PNPM_CJS:-$REPO/server/prebuilt/pnpm/pnpm.cjs}"
       if [ -f "$PNPM_CJS" ]; then
         cp -a "$PNPM_CJS" "$STAGE/bin/pnpm.cjs"
         chmod 755 "$STAGE/bin/pnpm.cjs"
         echo "==> 打入 pnpm.cjs（$PNPM_CJS）"
+        PNPM_WORKER="$(dirname "$PNPM_CJS")/worker.js"
+        if [ -f "$PNPM_WORKER" ]; then
+          cp -a "$PNPM_WORKER" "$STAGE/bin/worker.js"
+          chmod 644 "$STAGE/bin/worker.js"
+          echo "==> 打入 worker.js（$PNPM_WORKER）"
+        else
+          echo "==> 警告：缺 $PNPM_WORKER（重跑 scripts/fetch-pnpm.sh），pnpm 解包 worker 将报 Worker pnpm#N exited with code 1"
+        fi
       else
         echo "==> 警告：缺 $PNPM_CJS（运行 scripts/fetch-pnpm.sh 重建），插件安装的 pnpm 将不可用"
       fi
@@ -334,7 +349,7 @@ build_stage() {
 
   echo "==> 复制 server/（start.js、package.json、node_modules）"
   mkdir -p "$STAGE/server"
-  for entry in start.js mcp-server.mjs acp-server.mjs memory-store.mjs workspace-snapshots.mjs repo-map.mjs package.json node_modules; do
+  for entry in start.js connectors-provision.js mcp-server.mjs acp-server.mjs memory-store.mjs workspace-snapshots.mjs repo-map.mjs package.json node_modules; do
     cp -a "$SERVER_SRC/$entry" "$STAGE/server/$entry"
   done
 
@@ -377,6 +392,17 @@ build_stage() {
   # 但 control/ast/instrument.mjs 从 control/ 向上解析，需 runtime 根 node_modules 有一份。
   cp -a "$VENDOR_SRC/node_modules/acorn" "$STAGE/node_modules/acorn"
   cp -a "$VENDOR_SRC/node_modules/acorn-walk" "$STAGE/node_modules/acorn-walk"
+
+  # 连接器运行时：<runtime>/connectors，start.js 启动时按 SHA256SUMS 同步到
+  # <filesDir>/connectors（稳定路径，跨 runtime 升级保留），并在 bundle 已安装时 seed
+  # binDir/skillsDir 到 profile cordis.patch.yml。缺失只告警。
+  if [ -d "$CONNECTORS_SRC" ] && [ -f "$CONNECTORS_SRC/SHA256SUMS" ]; then
+    echo "==> 打入 connectors/（$CONNECTORS_SRC → $STAGE/connectors）"
+    cp -a "$CONNECTORS_SRC" "$STAGE/connectors"
+    chmod -R a+rX "$STAGE/connectors" 2>/dev/null || true
+  else
+    echo "==> 警告：缺 $CONNECTORS_SRC（先跑 scripts/fetch-connectors-android.sh），runtime 将不含三连接器 CLI/skills"
+  fi
 
   echo "==> 复制容器兜底脚本"
   cp -a "$BOOT_SRC" "$STAGE/container-bootstrap.sh"
@@ -445,6 +471,7 @@ pack_tarball() {
     [ -e "$STAGE/node" ] && entries+=(node)
   fi
   entries+=(server vendor-current container-bootstrap.sh scripts)
+  [ -e "$STAGE/connectors" ] && entries+=(connectors)
   [ -e "$STAGE/control" ] && entries+=(control)
   [ -e "$STAGE/native" ] && entries+=(native)
   [ -e "$STAGE/plugin" ] && entries+=(plugin)

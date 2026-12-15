@@ -6,7 +6,7 @@
 
 | 指标 | 数值 |
 | --- | --- |
-| 全内置 APK | 1,472,876,552 字节（sha256 `24944e59…cfa2`），内置 DSH **0.3.0-rc.2** + Android 原生扩展，首启零联网 |
+| 全内置 APK | 1,500,631,048 字节（sha256 `67111fc2…5cb63`），内置 DSH **0.3.0-rc.2** + Android 原生扩展 + 连接器 CLI/PTY，首启零联网 |
 | 本地 Qwen3-1.7B | decode ≈27 tok/s，prefill ≈106 tok/s |
 | 长会话 hybrid 压缩 | 云端 prompt 2552 → 254–390（−85~90%）；规则压缩 −47%；短会话不压缩 |
 | localResidency=ondemand | 首次 0.6s 规则回退、就绪 2.7s、空闲 10 分钟卸载 |
@@ -15,7 +15,7 @@
 
 ### 真机验收记录（2026-12-15，云手机 Android 10/arm64）
 
-**最终 APK**：`1,472,876,552` 字节 / sha256 `24944e59…cfa2`，内置 `runtime-20261220`（DSH **0.3.0-rc.2** + Android `require-builtin` 原生扩展 + koffi 3.5.0）+ Qwen3-1.7B；GitHub `apk-latest` 与镜像 `http://39.106.131.12/com.dshago.apk` 已同步校验（`apk-latest` 校验以 GitHub 为准）。
+**最终 APK**：`1,500,631,048` 字节 / sha256 `67111fc2…5cb63`，内置 `runtime-20261221`（DSH **0.3.0-rc.2** + Android `require-builtin` + koffi 3.5.0 + 连接器 CLI + node-pty PTY）+ Qwen3-1.7B；GitHub `apk-latest` 与镜像 `http://39.106.131.12/com.dshago.apk` 已同步校验（`apk-latest` 校验以 GitHub 为准）。
 
 - **升级热切**：旧服务仍在跑时安装新包 → 检测 runtime 标记与资产长度不一致 → 重解压（约 20947 条目/2–3s）→ 换入前停旧服务 → 8080 恢复约 11s；`.initialized` 更新为 `runtimeLen=182408410`。
 - **插件加载（Wave4）**：6 个 bundle 全部 `[start] 插件已启用` 且**无 failed to import / did not activate**（`dshago-linux`、`dshago-reasoning-modes`、`dshago-tool-rag`、`dshago-skills`、`dshago-team`、`dshago-context-curator`）；修复 tool-rag `default export` 冲突 + 新 runtime 解压后立即补 `@dshago` 副本。
@@ -43,6 +43,17 @@
 | 官方功能 | 连接器 **飞书/Notion/腾讯文档/Linear** 激活；IM **飞书/QQ**（`dsh-im-bundle`）激活；企微/钉钉/腾讯会议缺 Android CLI；CUA 官方仅 macOS/Windows；插件市场 `dsh plugin add` 的 pnpm 在 bionic 上 worker 崩溃（本次用 npm 安装 profile 绕过） |
 
 文档：`docs/DSH-030-UPGRADE.md`、`docs/NATIVE-DEPS-030.md`、`docs/OFFICIAL-FEATURES-030.md`、`docs/ANDROID-ADDONS.md`。
+
+
+### 第二轮修复与官方功能补齐（2026-12-15 晚，runtime-20261221 / APK 67111fc2）
+
+| 项 | 结果 |
+|---|---|
+| 插件市场修复 | 根因：`pnpm.cjs` 非自包含，解包 worker pool 依赖同目录 `worker.js`，旧 runtime 漏打 → `dsh plugin add` 必报 `Worker pnpm#N exited`；补 `worker.js` + start.js seed profile `.npmrc`（`ignore-scripts=true`，绕过 `@larksuite/cli` 拒绝 android-arm64 的 postinstall）→ 真机 `dsh plugin add -w @deepseek-ai/dsh-feishu` **EXIT=0**，IM/企微/钉钉/腾讯会议同法安装成功 |
+| 连接器 7/7 | 新增 `connectors/` 运行时（企微 wecom-cli 1.3.4 static、腾讯会议 tmeet 1.1.4 static、钉钉 dws 1.0.71 glibc+自包含 ld-linux wrapper、三套 skills，~89MB）+ `connectors-provision.js`：启动时同步 `<runtime>/connectors → files/connectors`、按已装 bundle 幂等 seed `binDir/skillsDir`；真机 7 个连接器全部激活（无 `did not activate`） |
+| IM | 飞书/Lark、QQ 通过 `dsh-im-bundle` 激活；Telegram 0.3.0-rc.2 无 connector 包 |
+| node-pty PTY | NDK r27c 交叉编译 `pty.node`（636,592B，静态 libc++，NEEDED 仅 libc/libm/libdl）；真机 `pty.spawn('/system/bin/sh')` 输出 `PTY_OK` + `/dev/pts/0`，终端恢复 PTY（不再降 pipe） |
+| CUA | 仍不可用（官方 `ui-cua` 仅 macOS/Windows；无 Android 助手） |
 
 ## 1. 旗舰清单（①–⑰ 已验收 / 离线库 / 进行中）
 

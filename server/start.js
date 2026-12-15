@@ -35,6 +35,7 @@ const featureFlags = require('./flags.js');
 const { createSingleFlight } = require('./single-flight.js');
 const controlSingleFlight = createSingleFlight();
 const structuredLog = require('./structured-log.js');
+const { provisionConnectors } = require('./connectors-provision.js');
 
 // 统一开关（#79）：先解析，再按开关启用结构化日志（#72）与其它特性。
 const FLAGS = featureFlags.resolve();
@@ -1266,7 +1267,8 @@ function ensureBashShim() {
   return binDir;
 }
 
-/** Android 真机：写 <runtime>/bin/pnpm shim → bionic node 跑自包含 pnpm.cjs。
+/** Android 真机：写 <runtime>/bin/pnpm shim → bionic node 跑 pnpm.cjs（非自包含，
+ *  其解包 worker pool 按 __dirname 找同目录 worker.js）。
  *  插件管理器用 `execa('pnpm', ...)` 纯 PATH 解析，设备 PATH 无 pnpm 时 spawn 报 EACCES；
  *  这里提供与 bash shim 同目录的 pnpm shim，靠 buildDshEnv 已前置的 <runtime>/bin 命中。 */
 function ensurePnpmShim() {
@@ -1280,12 +1282,18 @@ function ensurePnpmShim() {
     console.warn(`[start] 缺 ${pnpmCjs}（需重新打包 runtime 或 scripts/fetch-pnpm.sh），插件安装 pnpm 可能仍 EACCES`);
     return null;
   }
+  // 旧 runtime 只打了 pnpm.cjs、漏 worker.js：pnpm 装包必失败 `Worker pnpm#N exited with code 1`
+  //（worker pool 按 __dirname 找同目录 worker.js），此处提前显式告警便于定位。
+  if (!fs.existsSync(path.join(binDir, 'worker.js'))) {
+    console.warn(`[start] 缺 ${path.join(binDir, 'worker.js')}（需 scripts/fetch-pnpm.sh 重建并重打 runtime），插件安装 pnpm 将报 Worker pnpm#N exited with code 1`);
+  }
   const nodeCand = path.join(binDir, 'node');
   const nodeBin = fs.existsSync(nodeCand) ? nodeCand : process.execPath;
   const shim = path.join(binDir, 'pnpm');
   const content = [
     '#!/system/bin/sh',
-    '# DSH AGO：pnpm shim → bionic node 跑自包含 pnpm.cjs（插件安装 `spawn pnpm` 依赖）。',
+    '# DSH AGO：pnpm shim → bionic node 跑 pnpm.cjs（插件安装 `spawn pnpm` 依赖；',
+    '# pnpm.cjs 的解包 worker pool 需同目录 worker.js，缺则报 Worker pnpm#N exited with code 1）。',
     `exec '${nodeBin}' '${pnpmCjs}' "$@"`,
     '',
   ].join('\n');
@@ -1304,6 +1312,49 @@ function ensurePnpmShim() {
   return binDir;
 }
 
+/** Android 真机：给 DSH_HOME/profiles/* 幂等 seed .npmrc（ignore-scripts=true）。
+ *  原因：部分插件的传递依赖（如 @larksuite/cli）postinstall 显式拒绝 android-arm64，
+ *  pnpm 9 默认跑依赖 lifecycle 脚本 → 安装 ELIFECYCLE 失败（worker.js 修复后用户会撞
+ *  到这个错）；profile 级 .npmrc 与 `--ignore-scripts` 等效，包本体照常落盘。
+ *  语义：
+ *  - .npmrc 不存在 → 创建并写入；已存在且无 ignore-scripts 行 → 追加（保留用户其它配置）；
+ *  - 已有 ignore-scripts 行（含用户显式 =false）→ 不动；
+ *  - profile 目录不存在 → 创建（目录里仅 .npmrc，不干扰 DSH 首次创建 profile：已实测
+ *    `dsh plugin --profile web add` 在预置 .npmrc 的空目录上正常初始化并安装成功）；
+ *  - 对 profiles/ 下所有已存在 profile 一并 seed（至少 web）；任何失败只告警，不影响启动。 */
+function ensureProfileNpmrc() {
+  const NPMRC_BODY = '# DSH AGO：Android 跳过依赖 postinstall（如 @larksuite/cli 拒绝 android-arm64），与 --ignore-scripts 等效。\nignore-scripts=true\n';
+  try {
+    const profilesRoot = path.join(DSH_HOME_DIR, 'profiles');
+    const names = ['web'];
+    try {
+      for (const entry of fs.readdirSync(profilesRoot, { withFileTypes: true })) {
+        if (entry.isDirectory() && !names.includes(entry.name)) names.push(entry.name);
+      }
+    } catch { /* profiles 根不存在（全新安装）：仅 seed 默认 web */ }
+    for (const name of names) {
+      try {
+        const dir = path.join(profilesRoot, name);
+        fs.mkdirSync(dir, { recursive: true });
+        const npmrc = path.join(dir, '.npmrc');
+        let current = null;
+        try { current = fs.readFileSync(npmrc, 'utf8'); } catch { /* 不存在：下面创建 */ }
+        if (current === null) {
+          fs.writeFileSync(npmrc, NPMRC_BODY, { mode: 0o644 });
+          console.log(`[start] .npmrc seed=on (${npmrc}: ignore-scripts=true)`);
+        } else if (!/^\s*ignore-scripts\s*=/m.test(current)) {
+          fs.appendFileSync(npmrc, `${current.endsWith('\n') ? '' : '\n'}ignore-scripts=true\n`);
+          console.log(`[start] .npmrc seed=append (${npmrc}: ignore-scripts=true)`);
+        }
+      } catch (error) {
+        console.warn(`[start] .npmrc seed 失败（profiles/${name}：${error.message}），postinstall 拒绝 android-arm64 的插件仍会安装失败`);
+      }
+    }
+  } catch (error) {
+    console.warn(`[start] .npmrc seed 失败（${error.message}），不影响启动`);
+  }
+}
+
 /** 组装 dsh 子进程的环境：控制膜 --import、档位、PM flags（pro/deep）。 */
 function buildDshEnv(plan) {
   const env = { ...process.env };
@@ -1317,6 +1368,14 @@ function buildDshEnv(plan) {
   if (shimDir !== null) {
     env.PATH = `${shimDir}${path.delimiter}${env.PATH ?? ''}`;
   }
+
+  // 与 pnpm shim 配套：profile .npmrc seed（ignore-scripts=true，见 ensureProfileNpmrc 注释）。
+  // 幂等且只在失败时告警；放在这里保证 dsh server 拉起前已就位，任何插件安装都读得到。
+  ensureProfileNpmrc();
+  // Android 连接器 provisioning：同步 <runtime>/connectors → <filesDir>/connectors，
+  // 并在 bundle 已安装时把三连接器的 binDir/skillsDir seed 进 profile cordis.patch.yml
+  // （幂等、不覆盖已有同 id 项；失败只告警，见 connectors-provision.js）。
+  provisionConnectors(RUNTIME_ROOT, DSH_HOME_DIR);
 
   // flock 重定向**最早**装（所有档位）：必须在任何业务模块 import flock 之前把
   // registerHooks() 的 resolve 钩子挂进解析链（同步 hooks，与 hook.mjs/pm-shim.mjs 同链）。

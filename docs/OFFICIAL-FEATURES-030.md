@@ -73,3 +73,14 @@
 - IM：`@deepseek-ai/dsh-im-bundle@0.3.0-rc.2` 自带 lark/qq adapter；Telegram 无 connector 包（仅 `dsh-im-telegram-store`），0.3.0-rc.2 不可用；
 - CUA：`ui-cua` 在 `process.platform` 非 darwin/win32 时 `disabled`；Android 无法启用（官方限制，非配置问题）；
 - 插件市场安装：`dsh plugin add` 依赖 pnpm，bionic 上 pnpm workspace 安装 `@deepseek-ai/*` 会 worker 崩溃；本次用 npm 安装绕过（后续需修）。
+
+
+---
+
+## 第二轮补齐结果（2026-12-15 晚，runtime-20261221 / APK 67111fc2）
+
+- **连接器 7/7**：飞书、Notion、腾讯文档、Linear、企微、钉钉、腾讯会议全部真机激活（企微/钉钉/腾讯会议通过 `connectors/` 内置 CLI+skills 与 profile `binDir/skillsDir` 配置；详见 `docs/CONNECTORS-ANDROID.md`）；此前"企微/钉钉/腾讯会议缺 Android CLI"已被适配解决。
+- **IM**：飞书/Lark、QQ 可用（`dsh-im-bundle`）；Telegram 仍无 connector 包（npm 404）。
+- **插件市场**：修复 pnpm `worker.js` + seed `.npmrc ignore-scripts=true`；真机 `dsh plugin add` 成功安装 feishu/IM/企微/钉钉/腾讯会议（详见 `docs/PLUGIN-INSTALL-ANDROID.md`）。
+- **终端**：node-pty Android `pty.node` 真机 `spawn` 输出 `PTY_OK` + `/dev/pts/0`，终端恢复 PTY（详见 `docs/NODE-PTY-ANDROID.md`）。
+- **CUA**：仍不可用（官方平台限制：`ui-cua` 仅 macOS/Windows，无 Android 助手）。

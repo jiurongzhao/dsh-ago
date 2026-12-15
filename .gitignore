@@ -23,6 +23,8 @@ server/prebuilt/bionic-node/SHA256SUMS
 
 # runtime 打包产物（329MB，由 scripts/pack-runtime.sh 生成）
 app/src/main/assets/runtime.tar.gz
+# Android 连接器运行时产物（~96MB，由 scripts/fetch-connectors-android.sh 生成，不入库）
+server/prebuilt/connectors/
 
 # 桌面端打包产物（tar.gz 300MB+/个，由 desktop 打包脚本生成，不入库）
 dist/desktop/

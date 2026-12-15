@@ -1,0 +1,51 @@
+name: Build node-pty Android arm64
+
+# 为 Android arm64 (bionic) + bionic node v26.14.0 交叉编译 node-pty 的 pty.node。
+# 独立于 build-dsh-android-addons.yml（不改动后者）；产物结构 prebuilds/android-arm64/pty.node，
+# 可直接放入 vendor-current/node_modules/node-pty/ 后由 scripts/pack-runtime.sh 打包。
+# 对应说明见 docs/NODE-PTY-ANDROID.md，本地脚本 scripts/build-node-pty-android.sh。
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-node-pty-android.yml'
+      - 'scripts/build-node-pty-android.sh'
+      - 'scripts/node-pty-android/**'
+      - 'docs/NODE-PTY-ANDROID.md'
+
+permissions:
+  contents: read
+
+jobs:
+  node-pty-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Android NDK (r27c)
+        id: setup_ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+          add-to-path: false
+
+      - name: Build pty.node + self-check
+        env:
+          NDK_HOME: ${{ steps.setup_ndk.outputs.ndk-path }}
+          OUTDIR: /tmp/node-pty-out
+        run: |
+          set -euo pipefail
+          bash scripts/build-node-pty-android.sh
+          echo '--- artifact ---'
+          find "$OUTDIR" -type f -printf '%P  %s bytes\n' | sort
+          file "$OUTDIR/prebuilds/android-arm64/pty.node"
+          cat "$OUTDIR/readelf.txt"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-pty-android-arm64
+          path: /tmp/node-pty-out/
+          if-no-files-found: error
+          retention-days: 14

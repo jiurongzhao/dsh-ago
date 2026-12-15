@@ -2,15 +2,15 @@
   "schema": 1,
   "version": "0.3.0-rc.2",
   "minSdk": 29,
-  "url": "http://39.106.131.12/runtime-20261220.tar.gz",
-  "size": 305229079,
-  "sha256": "fc8cc11c6c95170eb515f6bb4e80b82b4e59c17dcbc5cd6f70aa5a40b4303021",
+  "url": "http://39.106.131.12/runtime-20261221.tar.gz",
+  "size": 339008530,
+  "sha256": "67353026d073880925dcc97082cac660604f92658df0c27cb01f5eadc270d0da",
   "filename": "runtime.tar.gz",
-  "unpackedBytes": 906689160,
-  "requiredFreeBytes": 1800000000,
+  "unpackedBytes": 998264101,
+  "requiredFreeBytes": 2000000000,
   "notes": [
-    "DSH 0.3.0-rc.2 升级（vendor 665 包）+ Android arm64 原生扩展（require-builtin）",
-    "含 koffi 3.5.0+android、6 插件（8 个真 DSH 工具）、控制面 v1、CaMeL 加固、compressAlgo、specType=ngram-simple 默认开、网关新默认开关",
+    "DSH 0.3.0-rc.2 升级 + Android 原生扩展（require-builtin napi-v9）+ koffi 3.5.0",
+    "新增：pnpm worker.js（修复插件市场安装）、profile .npmrc seed（ignore-scripts）、连接器 CLI/skills 运行时（企微/钉钉/腾讯会议）与 node-pty PTY",
     "tar.gz 资产（RuntimeUpdater 内置 gzip 解压，兼容旧版 App）；node v26.14.0 随包"
   ]
 }

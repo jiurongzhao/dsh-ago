@@ -1,6 +1,6 @@
 # 文档总索引（docs/INDEX）
 
-本索引收录 `docs/` 下的全部 114 篇 Markdown 文档（不含本索引自身），按主题分为 10 类，每篇给出一句话说明与状态标签。内容概括均依据各文档正文或文档头部的状态说明，未做推测性补充。
+本索引收录 `docs/` 下的全部 117 篇 Markdown 文档（不含本索引自身），按主题分为 10 类，每篇给出一句话说明与状态标签。内容概括均依据各文档正文或文档头部的状态说明，未做推测性补充。
 
 ## 状态标签说明
 
@@ -129,6 +129,9 @@
 
 ## 7. 构建、发布与更新
 
+- [CONNECTORS-ANDROID.md](CONNECTORS-ANDROID.md) — 官方连接器（企微/钉钉/腾讯会议/飞书/Notion/腾讯文档/Linear）在 Android/bionic 的 CLI 适配、binDir/skillsDir 配置、运行时 provisioning；Telegram 无包。 `active`
+- [NODE-PTY-ANDROID.md](NODE-PTY-ANDROID.md) — node-pty Android arm64 交叉编译（NDK r27c、静态 libc++、bionic openpty shim）、落位与验证。 `active`
+- [PLUGIN-INSTALL-ANDROID.md](PLUGIN-INSTALL-ANDROID.md) — Android 插件市场 pnpm 修复（worker.js 缺失根因）与 profile `.npmrc` ignore-scripts seed。 `active`
 - [ANDROID-ADDONS.md](ANDROID-ADDONS.md) — Android 原生扩展构建：GitHub Actions + NDK 交叉编译 `node-addon-require-builtin`（静态 libc++，napi-v9，落位 `build/napi/napi-v9-android-arm64/require_builtin.node`），供 DSH 0.3.0 在 bionic 启动。 `active`
 - [NATIVE-DEPS-030.md](NATIVE-DEPS-030.md) — DSH 0.3.0 原生依赖在 Android bionic 的实测：require-builtin 为唯一启动硬阻塞；koffi 可升 3.5.0+android 包；node-pty 需 NDK 重编；sharp/sherpa 无 android 降级；install-scripts 白名单。 `active`
 - [BUILD.md](BUILD.md) — 从零构建并安装 APK 的完整步骤、外部产物准备与验证清单。 `active`

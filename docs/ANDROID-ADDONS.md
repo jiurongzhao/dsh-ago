@@ -41,7 +41,7 @@ tsu -c "cd /data/user/0/com.dshago/files/runtime/vendor-current && \
 | 包 | 状态 |
 |---|---|
 | `koffi` | vendor 升 **3.5.0** + `@koromix/koffi-android-arm64@3.5.0`，真机加载成功 |
-| `node-pty` | 无 Android 预编译（社区包 dlopen 失败）→ 终端降级 pipe；需要时 NDK 重编 |
+| `node-pty` | 已用 NDK r27c 交叉编译 `pty.node`（静态 libc++，无 `libc++_shared`/`_Unwind_Resume` 依赖），见 `docs/NODE-PTY-ANDROID.md`；未放入前仍降级 pipe |
 | `@deepseek-ai/node-addon-system` | SQLite 用；可降级 jsonl |
 | `sharp` / `sherpa-onnx` | 无 Android 预编译 → 图片/本地语音降级 |
 | 连接器 CLI | 飞书/Notion/腾讯文档/Linear 可用；企微/钉钉/腾讯会议缺 Android CLI 二进制 |
