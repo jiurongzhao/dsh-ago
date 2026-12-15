@@ -26,7 +26,7 @@
 - **验证型缓存**：`stats` 含 `semanticVerify/semanticMinSim=0.92/semanticMargin=0.04` 与计数；`cache/probe` 返回 `top1/top2/margin/polarity/wouldHit`（启用→`p=1;n=0`，禁用→`p=0;n=1`）。
 - **本地加速与基准**：`llama-server` cmdline 含 `--cache-type-k q8_0 --cache-type-v q4_0 --ubatch-size 512 -t 6`（无 `--lookup-cache-dynamic`）；本地基准 **prefill 75.57 tok/s / decode 23.93 tok/s**、3.6KB 压缩 43.9s；离线压缩 A/B：首尾截断 0/8 vs 次模 8/8（`docs/LOCAL-BENCH.md`）。
 - **pnpm 修复**：`start.js` 打 `pnpm shim=on`，`runtime/bin/pnpm --version` → **9.15.9**。
-- **网关第二批接线（默认关闭/可回滚）**：`traceEnabled`（OTel JSONL 追加）、`cacheIndexEnabled`、`llmGuardEnabled`（scanSafety 拦截）、`compressVerifyEnabled`（checkFacts 保真，失败回退 legacy）、`routePolicy=off|sprt|bandit`、`memoryEnabled`（`/llm/memory/add`、`/llm/memory/retrieve`）；`/llm/config` 回显与 `stats` 计数已落地；`scripts/gateway-contract --live` 与 e2e 全部通过。
+- **网关第二批接线（默认关闭/可回滚）**：`traceEnabled`（OTel JSONL 追加）、`cacheIndexEnabled`、`llmGuardEnabled`（scanSafety 拦截）、`compressVerifyEnabled`（checkFacts 保真，失败回退 legacy）、`routePolicy=off|sprt|bandit`、`memoryEnabled`（`/llm/memory/add`、`/llm/memory/retrieve`）；`/llm/config` 回显、`stats` 回显 `guardBlocked/compressVerifyFailed/routePolicyDecisions/memoryItems` 已落地（`traceLines` 内部计数未回显）；真机验证 `/llm/memory/add→retrieve` 返回事实文本；`scripts/gateway-contract --live`（16 PASS）与 e2e（9 PASS/2 SKIP）通过。
 
 ## 1. 旗舰清单（①–⑰ 已验收 / 离线库 / 进行中）
 

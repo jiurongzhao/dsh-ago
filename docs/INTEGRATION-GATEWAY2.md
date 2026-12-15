@@ -9,7 +9,7 @@
 
 ## 新增功能
 
-1. **OTel 追踪** `traceEnabled`：云端计费后追加写 `logs/genai-trace.jsonl`，字段含 `trace_id/model/latency_ms/tokens/cost_usd`，行数记入 `traceLines`。
+1. **OTel 追踪** `traceEnabled`：云端计费后追加写 `logs/genai-trace.jsonl`，字段含 `trace_id/model/latency_ms/tokens/cost_usd`，内部计数 `traceLines`（当前未在 `stats()` 回显，待后续）。
 2. **缓存语义索引** `cacheIndexEnabled`：`cachePut` 命中后 `CacheIndex.add(key,text)` 建倒排索引。
 3. **本地输入守卫** `llmGuardEnabled`：routeImpl 在本地可用时自遍历 `messages` 取最后一条 user 文本，`scanSafety` 拦截时返回 `guard` 错误并累计 `guardBlocked`。
 4. **压缩保真校验** `compressVerifyEnabled`：`ruleSummary` 在 submod/qaware 产出摘要后用 `checkFacts` 校验 `ratio>=0.6`，失败回退 legacy 并累计 `compressVerifyFailed`。
