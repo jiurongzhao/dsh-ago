@@ -21,12 +21,15 @@
 - **ngram 免训练投机解码**（`--spec-type ngram-simple`）：llama.cpp 从上下文里查「与当前生成
   后缀匹配的最长 n-gram」作为草稿，一次验证多个 token；无需小模型、无需训练，纯 CPU 友好。
   收益与「输出复用输入结构」强相关：结构化输出 / JSON / 代码 / 工具调用收益高，开放文本收益低。
-  默认 `--spec-ngram-simple-size-n 12`（lookup n-gram）、`-size-m 48`（draft m-gram）、
-  `-min-hits 1`；每次草稿长度 `--spec-draft-n-max 3`（可调大换更高收益，代价是接受率低时更费算力）。
+  代码默认只追加 `--spec-type ngram-simple`（实测组合），不显式传 `--spec-ngram-simple-*`，
+  依赖 llama.cpp 默认 `-size-n 12`/`-size-m 48`/`-min-hits 1`、草稿长度 `-spec-draft-n-max 3`；
+  这些额外参数未在设备实测，暂不启用（如需调参须先真机验证）。
   - `--spec-type` 可选：`none,draft-simple,draft-eagle3,draft-mtp,draft-dflash,draft-dspark,
     draft-flash2,draft-lilicorr,ngram-simple,ngram-map-k,ngram-map-k4v,ngram-mod,ngram-cache`。
   - ⚠️ 旧 `--lookup-cache-dynamic/-static`（`-lcd/-lcs`）参数是**缓存文件路径 FNAME**，不是
-    `-4,2` 这类表达式；旧 `lookupExpr` 字段语义错误，改统一走 `--spec-type ngram-*`。
+    `-4,2` 这类表达式；已从启动参数中删除，统一走 `--spec-type ngram-*`。
+    `lookupEnabled` 现为 `specType != "none"` 的兼容别名；`lookupExpr` deprecated（仅回显 +
+    格式校验，不参与启动参数）。
 - **KV 量化**：K 用 `q8_0`、V 用 `q4_0`，在 8GB/无 GPU 设备上主要收益是内存占用下降，
   间接允许更长上下文、减少 swap 抖动；对吞吐是次要收益。
 
@@ -48,8 +51,9 @@ POST /llm/config
 { "kvQuantEnabled": false, "specType": "none", "ubatchSize": 0 }
 ```
 
-响应体回显当前值，便于确认是否生效。字段校验：`specType` ∈ `--spec-type` 枚举，
-`threads` 1..32，`ubatchSize >= 0`。
+响应体回显当前值（含 `specType`，`lookupEnabled` 回显 `specType != "none"`）。字段校验：
+`specType` ∈ `{none, ngram-simple}`（其余 `--spec-type` 枚举暂不开放），`threads` 1..32，
+`ubatchSize >= 0`；`lookupExpr` 仍校验 `-4,2` 格式（deprecated）。
 
 ## 基准脚本（A/B）
 
@@ -75,5 +79,5 @@ node scripts/bench-local-infer.mjs --url http://127.0.0.1:8090 --runs 3 --histor
    旧 `--draft*` / `--spec-ngram-size-*` 系列参数已移除（`--help` 标注 removed）。
 3. KV 量化 `q8_0/q4_0` 要求 head_dim 被 block 整除（Qwen3-1.7B head_dim=128，block 32 整除，可用）。
 4. `--prio` 未默认启用：App uid 下 `setpriority` 返回 EPERM，实测只在 root 下生效。
-5. ⚠️ 待改代码：`LlmEngine.kt` 当前仍是 `lookupEnabled`(默认 false) + `--lookup-cache-dynamic -4,2`，
-   需改为 `specType` + `--spec-type ngram-simple`（见 root 下一步）。
+5. `lookupEnabled`/`lookupExpr` 为兼容字段：`lookupEnabled` ⇔ `specType != "none"`，
+   `lookupExpr` deprecated（仅回显 + 格式校验，不再参与启动参数）；新配置一律用 `specType`。

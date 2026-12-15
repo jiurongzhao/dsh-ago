@@ -47,9 +47,11 @@ object LlmEngine {
     // ---- 推理加速（spec2：训练-free 投机解码 + KV 量化）----
     /** KV cache 量化：K 用 q8_0 / V 用 q4_0，省内存、允许更长上下文。默认开，可关闭回滚。 */
     @Volatile var kvQuantEnabled: Boolean = true
-    /** Prompt Lookup 投机解码（训练-free，ngram 后缀自动机）。默认开，可关闭回滚。 */
-    @Volatile var lookupEnabled: Boolean = false
-    /** lookup 动态缓存表达式 `行数,ngram`；负数行数 = 从上下文末尾倒数。 */
+    /** 免训练投机解码类型；合法 none|ngram-simple，默认 ngram-simple（开），可回滚。 */
+    @Volatile var specType: String = "ngram-simple"
+    /** 兼容别名（deprecated）：true ⇔ specType != "none"；写入请用 [specType]。 */
+    val lookupEnabled: Boolean get() = specType != "none"
+    /** 兼容字段（deprecated）：不再用于启动参数，仅回显；configure 仍校验格式。 */
     @Volatile var lookupExpr: String = "-4,2"
     /** llama-server 线程数（-t）。 */
     @Volatile var threads: Int = 6
@@ -357,6 +359,7 @@ object LlmEngine {
         kvQuant: Boolean? = null,
         lookup: Boolean? = null,
         lookupExprIn: String? = null,
+        specTypeIn: String? = null,
         threadsIn: Int? = null,
         ubatchIn: Int? = null,
     ): JSONObject {
@@ -367,16 +370,20 @@ object LlmEngine {
             fallbackModel = fallback
         }
         if (kvQuant != null) kvQuantEnabled = kvQuant
-        if (lookup != null) lookupEnabled = lookup
+        if (lookup != null) specType = if (lookup) "ngram-simple" else "none"
         if (lookupExprIn != null) {
             if (!Regex("^-?\\d+,\\d+$").matches(lookupExprIn)) return json("ok" to false, "error" to "非法 lookupExpr（形如 -4,2）")
             lookupExpr = lookupExprIn
+        }
+        if (specTypeIn != null) {
+            if (specTypeIn != "none" && specTypeIn != "ngram-simple") return json("ok" to false, "error" to "非法 specType（合法 none|ngram-simple）")
+            specType = specTypeIn
         }
         if (threadsIn != null && threadsIn in 1..32) threads = threadsIn
         if (ubatchIn != null && ubatchIn >= 0) ubatchSize = ubatchIn
         return json(
             "ok" to true, "idleUnloadMs" to idleUnloadMs, "rssWarnMb" to rssWarnMb, "fallbackModel" to fallbackModel,
-            "kvQuantEnabled" to kvQuantEnabled, "lookupEnabled" to lookupEnabled,
+            "kvQuantEnabled" to kvQuantEnabled, "specType" to specType, "lookupEnabled" to lookupEnabled,
             "lookupExpr" to lookupExpr, "threads" to threads, "ubatchSize" to ubatchSize,
         )
     }
@@ -411,7 +418,7 @@ object LlmEngine {
 
     /**
      * 组装 llama-server 启动参数。在既有最优配置（-t / -lm mmap|dio / 前缀缓存 slot）基础上，
-     * 追加可回滚的加速项：KV 量化 + prompt-lookup 投机解码 + ubatch。
+     * 追加可回滚的加速项：KV 量化 + ngram 免训练投机解码（--spec-type）+ ubatch。
      * 全部开关默认开，可在启动前通过 [configure] 关闭（回滚到基线）。
      */
     private fun buildServerArgs(ctx: Context, freePort: Int): List<String> {
@@ -425,12 +432,12 @@ object LlmEngine {
             a.add("--cache-type-k"); a.add("q8_0")
             a.add("--cache-type-v"); a.add("q4_0")
         }
+        if (specType != "none") { a.add("--spec-type"); a.add(specType) }
         a.add("--slot-save-path"); a.add(File(dir(ctx), "slots").absolutePath)
         a.add("-lm"); a.add(if (largeModel(ctx)) "mmap" else "dio")   // 大模型用 mmap：按需换页，避免一次性 4.4GB 撑爆
-        if (lookupEnabled) { a.add("--lookup-cache-dynamic"); a.add(lookupExpr) }
         a.add("--port"); a.add(freePort.toString())
         a.add("--host"); a.add("127.0.0.1")
-        Log.i(TAG, "启动参数：KV量化=${kvQuantEnabled} lookup=${lookupEnabled}($lookupExpr) ubatch=${ubatchSize} threads=${threads}")
+        Log.i(TAG, "启动参数：KV量化=${kvQuantEnabled} specType=${specType} ubatch=${ubatchSize} threads=${threads}")
         return a
     }
 

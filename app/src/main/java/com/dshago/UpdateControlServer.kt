@@ -888,6 +888,7 @@ object UpdateControlServer {
                 kvQuant = if (o.has("kvQuantEnabled")) o.optBoolean("kvQuantEnabled") else null,
                 lookup = if (o.has("lookupEnabled")) o.optBoolean("lookupEnabled") else null,
                 lookupExprIn = if (o.has("lookupExpr")) o.optString("lookupExpr") else null,
+                specTypeIn = if (o.has("specType")) o.optString("specType") else null,
                 threadsIn = if (o.has("threads")) o.optInt("threads") else null,
                 ubatchIn = if (o.has("ubatchSize")) o.optInt("ubatchSize") else null,
             )
