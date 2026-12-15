@@ -13,13 +13,13 @@
 - **Web 控制台**：App 内嵌 Chromium（或降级系统 WebView）加载本机 DSH 官方 Web 界面；DSH 官方内置 sidebar 终端插件随 Web 界面提供，8080 反代支持其 WebSocket 升级（终端实际显示/交互以真机为准）。
 - **本地小模型**：全内置包携带 **Qwen3-1.7B-Instruct UD-Q4_K_XL**，用作长会话压缩/本地辅助，并支持动态驻留与空闲卸载。
 - **LLM 网关**：App 内提供 OpenAI 兼容网关（`127.0.0.1:18091`），支持多模式压缩、预算控制、令牌桶、精确/语义缓存、共享计划、监督者与压缩引擎。
-- **DSH agent 插件**：`@dshago/dshago-reasoning-modes`（推理档位）与 `@dshago/dshago-linux`（内嵌 Linux 环境），以及运行时控制膜 `control/`（membrane）。
+- **DSH agent 插件**：`@dshago/dshago-reasoning-modes`（推理档位）与 `@dshago/dshago-linux`（内嵌 Linux 环境）+ 4 个离线库 bundle（tool-rag/skills/team/context-curator，空 `apply()` 可加载），以及运行时控制膜 `control/`（membrane）。
 - **自包含运行时与自愈**：私有目录内的 bionic Node 运行时、事务式运行环境升级、90s 健康检查、失败回滚、插件自动投放、按需权限（启动零弹窗）。
 
 当前最新**全内置 APK** 由三部分构成：
 
 ```
-全内置 APK = runtime（release runtime-20261216）
+全内置 APK = runtime（release runtime-20261218）
            + 模型 Qwen3-1.7B-Instruct UD-Q4_K_XL（release llm-qwen3-1.7b）
            + 应用（Android 壳 + 服务端 + 插件 + 控制膜）
 ```
@@ -32,7 +32,7 @@
 | --- | --- |
 | `app/` | Android 壳工程（Kotlin，`com.dshago`）：初始化、Web 容器、本地推理引擎、LLM 网关、控制面、更新与权限层 |
 | `server/` | Node 反向代理与 DSH 子进程管理（`start.js`）、控制面鉴权、限流、熔断、测试 |
-| `plugin/` | `@dshago` DSH 插件：推理档位、Linux 环境 |
+| `plugin/` | `@dshago` DSH 插件：推理档位、Linux 环境 + 4 个离线库 bundle（tool-rag/skills/team/context-curator）；`plugin-sdk/` 最小插件 SDK |
 | `control/` | 控制膜 `hook.mjs`、策略矩阵、审计、operator/反馈/闭环等深控运行时组件 |
 | `native/` | seccomp / ptrace / preload / fuse / zstd 等原生模块与构建脚本 |
 | `scripts/` | 构建、打包、发布、运行时更新、vendor 更新、编译校验脚本 |
@@ -50,7 +50,7 @@
 
 | 亮点 | 说明 |
 | --- | --- |
-| **全内置、装完即用** | 最新全内置 APK 同时包含 runtime（`runtime-20261216`）、Qwen3-1.7B-Instruct UD-Q4_K_XL（`llm-qwen3-1.7b`）与应用；首启自动解压并启动本地服务 |
+| **全内置、装完即用** | 最新全内置 APK 同时包含 runtime（`runtime-20261218`）、Qwen3-1.7B-Instruct UD-Q4_K_XL（`llm-qwen3-1.7b`）与应用；首启自动解压并启动本地服务 |
 | **本地小模型动态驻留** | `localResidency=off / ondemand / always`（默认 `ondemand`）：首次请求约 0.6s 规则回退并后台拉起，就绪约 2.7s；空闲 10 分钟自动卸载 |
 | **长会话显著省 token** | 混合压缩下，长会话云端 prompt 可从 **2552** 降到 **254–390（−85%～−90%）**；规则压缩约 **−47%**；短会话不压缩 |
 | **LLM 网关省钱/压缩/缓存** | 模式 `auto/lean/frugal/hybrid/custom` 等 + 能力瓦片；USD/token/wall 预算与令牌桶；精确 + 近似/语义缓存；共享计划；监督者；压缩引擎 |
@@ -58,6 +58,9 @@
 | **控制膜（membrane）** | `control/hook.mjs` 以 `--import` 注入 DSH 子进程，提供分档策略、审计、文件/网络策略与沙箱；不改动 vendor |
 | **自愈与事务升级** | `.initialized` 标记校验 runtime 完整性；启动/升级健康检查 90s；失败先停服务再安全回滚；`@dshago` 插件自动投放；5s 看门狗守护 |
 | **按需权限** | 启动与后台零权限弹窗、零 `su` 探测；权限入口只在需要时由用户点击触发；无障碍服务默认空实现 |
+| **平台化（Wave4）** | 控制面 v1（`/__dshago/v1/capabilities|health|mode` + 统一错误，旧路由兼容）；最小插件 SDK（manifest schema/校验器/mock host/示例/8 测试）；6 个插件 bundle 全部可被 DSH 正常加载 |
+| **压缩算法可切换** | `compressAlgo=legacy|submod|qaware`（默认 legacy 不变；次模 CELF / Query-aware + 预算 DP 已接入 `ContextEngine`，`/llm/config` 校验回显、`stats` 可观测、可回滚） |
+| **安全加固** | CaMeL 红队加固：membrane 45/45、误伤 0/11、单测 13/13；注入评测 45 条；static 34/34 |
 
 ### 旗舰算法与评测底座（①–⑰）
 
@@ -98,6 +101,10 @@
 | 投机解码 + KV 量化 | KV 量化 q8_0/q4_0 + ubatch 512 + threads 6 默认开启；Prompt Lookup 当前设备二进制不支持、默认关闭 | `LlmEngine.kt` | [`docs/SPECULATIVE-DECODE.md`](docs/SPECULATIVE-DECODE.md) |
 | 推理档位插件 | 官方设置页四档「推理模型」选择器；持久化 `control/profile.json`；自动判定预览与开关 | `plugin/dshago-reasoning-modes/`、`server/start.js` | [`docs/REASONING-MODES.md`](docs/REASONING-MODES.md)、[`docs/AGENT-AUTO-MODE.md`](docs/AGENT-AUTO-MODE.md) |
 | Linux 环境 | 内嵌 `proot + Alpine` rootfs；设置页状态行与重置；Linux 探测/基准接口 | `plugin/dshago-linux/`、`LinuxEnvironment.kt`、`linux-payload.tar.gz` | [`docs/PROOT-DEEP-OPTIMIZE.md`](docs/PROOT-DEEP-OPTIMIZE.md) |
+| 控制面 v1 + 插件 SDK | `/__dshago/v1/*`（capabilities/health/mode、统一错误）；`plugin-sdk/`（manifest schema、校验器、mock host、hello-plugin、契约测试） | `server/start.js`、`plugin-sdk/` | [`docs/PLATFORM-V1.md`](docs/PLATFORM-V1.md)、[`docs/PLUGIN-BUNDLES.md`](docs/PLUGIN-BUNDLES.md) |
+| 压缩算法接线 | `compressAlgo=legacy|submod|qaware` + `compressAlgoAutoFallback`；ContextEngine 分派、`/llm/config` 校验回显、stats 观测 | `LlmGateway.kt`、`UpdateControlServer.kt` | [`docs/INTEGRATION-COMPRESS.md`](docs/INTEGRATION-COMPRESS.md)、[`docs/SUBMODULAR-COMPRESS.md`](docs/SUBMODULAR-COMPRESS.md)、[`docs/QUERY-AWARE-COMPRESS.md`](docs/QUERY-AWARE-COMPRESS.md) |
+| 架构 / 手册 / 验收 | 架构总览、操作手册、QA 报告、E2E/契约/安全评测、云电脑探索归档 | `docs/`、`scripts/e2e`、`scripts/gateway-contract`、`scripts/security-eval` | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)、[`docs/PLAYBOOK.md`](docs/PLAYBOOK.md)、[`docs/E2E.md`](docs/E2E.md)、[`docs/CLOUD-PC-EXPLORATION.md`](docs/CLOUD-PC-EXPLORATION.md) |
+
 | 控制膜 / 深控 | 四档策略、审计轮转、文件/网络策略、per-session 沙箱、ptrace/seccomp/rlimit/cgroup/fuse | `control/`、`server/start.js` | [`control/README.md`](control/README.md)、[`docs/DEEP-CONTROL.md`](docs/DEEP-CONTROL.md)、[`docs/DATA-MEMBRANE.md`](docs/DATA-MEMBRANE.md) |
 | 控制面 / 可观测性 | 能力协商、状态、更新检查、APK 更新、root 探测/执行、健康/Metrics、会话导出、暂停/恢复 | `UpdateControlServer.kt`、`server/start.js` | [`docs/CONTROL-API.md`](docs/CONTROL-API.md) |
 | 更新通道 | 应用内 runtime 更新、APK 更新、浏览器内核更新；`runtime/manifest.json` 含 size/sha256 | `RuntimeUpdater.kt`、`AppUpdater.kt`、`KernelUpdater.kt` | [`docs/RUNTIME-UPDATE.md`](docs/RUNTIME-UPDATE.md)、[`docs/UPDATE.md`](docs/UPDATE.md)、[`docs/KERNEL-UPDATE.md`](docs/KERNEL-UPDATE.md) |
@@ -159,8 +166,8 @@
 | --- | --- |
 | 下载地址（GitHub，权威） | <https://github.com/jiurongzhao/dsh-ago/releases/download/apk-latest/com.dshago.apk> |
 | 镜像地址（可能滞后，**以 GitHub 为准**） | <http://39.106.131.12/com.dshago.apk> |
-| 大小 | **1,433,837,576 字节** |
-| SHA-256 | `b242ea1ebf3e81efbf736f17cbb7bade92e05691c69c9ce1c0e8edeb58b606e3` |
+| 大小 | **1,433,817,096 字节** |
+| SHA-256 | `04c8d8ff03b4e0d8a93c0796063eea4835f929dd0425fb61dd4a4ef21fe34d58` |
 | 安装所需空闲空间 | **≥ 3 GB** |
 
 ### 校验并安装
@@ -172,9 +179,9 @@ curl -fL --retry 3 -o com.dshago.apk \
 
 # 2) 校验大小与 SHA-256
 ls -l com.dshago.apk
-# 期望：1433837576 字节
+# 期望：1433817096 字节
 sha256sum com.dshago.apk
-# 期望：b242ea1ebf3e81efbf736f17cbb7bade92e05691c69c9ce1c0e8edeb58b606e3
+# 期望：04c8d8ff03b4e0d8a93c0796063eea4835f929dd0425fb61dd4a4ef21fe34d58
 ```
 
 Windows 可用 `certutil -hashfile com.dshago.apk SHA256` 校验。
@@ -417,7 +424,7 @@ App 内网关监听 `127.0.0.1:18091`（基址，占用时顺延），提供 Ope
 
 ### 4. 存储空间需要多少？
 
-- 全内置 APK 本体 **1,433,837,576 字节**（约 1.43 GB），安装与首次释放 runtime、模型需要额外空间，设备至少预留 **3 GB 空闲空间**。
+- 全内置 APK 本体 **1,433,817,096 字节**（约 1.43 GB），安装与首次释放 runtime、模型需要额外空间，设备至少预留 **3 GB 空闲空间**。
 - 安装完成后可删除下载目录中的 APK 副本以释放空间；应用私有目录中的 runtime、模型与会话数据请勿随意删除。
 
 ### 5. 无障碍服务是必需的吗？

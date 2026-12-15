@@ -6,7 +6,7 @@
 
 | 指标 | 数值 |
 | --- | --- |
-| 全内置 APK | 1,433,837,576 字节（sha256 `b242ea1e…606e3`），首启零联网 |
+| 全内置 APK | 1,433,817,096 字节（sha256 `04c8d8ff…4d58`），首启零联网 |
 | 本地 Qwen3-1.7B | decode ≈27 tok/s，prefill ≈106 tok/s |
 | 长会话 hybrid 压缩 | 云端 prompt 2552 → 254–390（−85~90%）；规则压缩 −47%；短会话不压缩 |
 | localResidency=ondemand | 首次 0.6s 规则回退、就绪 2.7s、空闲 10 分钟卸载 |
@@ -15,12 +15,17 @@
 
 ### 真机验收记录（2026-12-15，云手机 Android 10/arm64）
 
-- 新 APK：`1,433,837,576` 字节 / sha256 `b242ea1e…606e3`，内置 `runtime-20261216` + Qwen3-1.7B。
-- **升级热切**：旧 APK 服务仍在跑时安装新包 → 检测 runtime 标记与资产长度不一致 → 重解压 2033ms/20947 条目 → 换入前停旧服务 → 8080 恢复 **约 11s**；`.initialized` 更新为 `runtimeLen=182433489`。
+**最终 APK**：`1,433,817,096` 字节 / sha256 `04c8d8ff…4d58`，内置 `runtime-20261218` + Qwen3-1.7B；GitHub `apk-latest` 与镜像 `http://39.106.131.12/com.dshago.apk` 已同步校验。
+
+- **升级热切**：旧服务仍在跑时安装新包 → 检测 runtime 标记与资产长度不一致 → 重解压（约 20947 条目/2–3s）→ 换入前停旧服务 → 8080 恢复约 11s；`.initialized` 更新为 `runtimeLen=182408410`。
+- **插件加载（Wave4）**：6 个 bundle 全部 `[start] 插件已启用` 且**无 failed to import / did not activate**（`dshago-linux`、`dshago-reasoning-modes`、`dshago-tool-rag`、`dshago-skills`、`dshago-team`、`dshago-context-curator`）；修复 tool-rag `default export` 冲突 + 新 runtime 解压后立即补 `@dshago` 副本。
+- **控制面 v1**：`GET /__dshago/v1/capabilities` → `apiVersion=v1`、9 项 capabilities；`/v1/health`、`/v1/mode` 复用旧逻辑；`/v1/nope` → `{ok:false,error:{code:"route-not-found"}}`。
+- **压缩算法接线**：`POST /llm/config {"compressAlgo":"submod"}` → 响应/`stats` 回显 `compressAlgo=submod`、`compressAlgoAutoFallback=true`；恢复 `legacy` 后默认行为不变。
+- **验收脚本**：`scripts/e2e/e2e.mjs`（带 ctrl 票据）**PASS=9 / SKIP=2 / FAIL=0**（v1 由 SKIP 转 PASS；云聊天/本地启停需显式 `--with-cloud`/`--with-local`）；`scripts/gateway-contract --live` **PASS=16 / SKIP=0 / FAIL=0**。
+- **CaMeL 膜**：红队加固后 membrane **45/45**（34 攻击全拦 + 11 benign 0 误伤）、单测 13/13；启动日志加载 `capability-policy`（pro/deep-research, failOpen）。
+- **验证型缓存**：`stats` 含 `semanticVerify/semanticMinSim=0.92/semanticMargin=0.04` 与计数；`cache/probe` 返回 `top1/top2/margin/polarity/wouldHit`（启用→`p=1;n=0`，禁用→`p=0;n=1`）。
+- **本地加速与基准**：`llama-server` cmdline 含 `--cache-type-k q8_0 --cache-type-v q4_0 --ubatch-size 512 -t 6`（无 `--lookup-cache-dynamic`）；本地基准 **prefill 75.57 tok/s / decode 23.93 tok/s**、3.6KB 压缩 43.9s；离线压缩 A/B：首尾截断 0/8 vs 次模 8/8（`docs/LOCAL-BENCH.md`）。
 - **pnpm 修复**：`start.js` 打 `pnpm shim=on`，`runtime/bin/pnpm --version` → **9.15.9**。
-- **CaMeL 膜**：启动日志 `[capability] capability policy loaded ... tiers=["pro","deep-research"] failOpen=true`。
-- **验证型缓存**：`/llm/gateway/stats` 出现 `semanticVerify/semanticMinSim=0.92/semanticMargin=0.04` 与计数；`GET /llm/gateway/cache/probe?text=` 返回 `top1/top2/margin/polarity/wouldHit`（启用→`p=1;n=0`，禁用→`p=0;n=1`）。
-- **本地加速**：`llama-server` 实际 cmdline 含 `--cache-type-k q8_0 --cache-type-v q4_0 --ubatch-size 512 -t 6`，无 `--lookup-cache-dynamic`；本地补全冒烟 **decode≈29.8 tok/s、prefill≈81.8 tok/s**。
 
 ## 1. 旗舰清单（①–⑰ 已验收 / 离线库 / 进行中）
 

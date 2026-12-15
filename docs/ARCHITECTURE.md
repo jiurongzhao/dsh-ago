@@ -81,7 +81,7 @@ LLM 请求 → `LlmGateway` 按模式/瓦片/预算路由 → 本地 `llama-serv
 
 - **第三方子智能体**：通过 `acme-gateway`（见 [docs/ACCEPTANCE-acme-gateway.md](ACCEPTANCE-acme-gateway.md)）接入，root 环境逐项验收。
 - **测试/评测/真机**：单元测试 `node --test server/test` 与 `control/test`；评测底座已验收（HIGHLIGHTS ⑤）；
-  真机基线 = APK 1,433,837,576 字节、decode≈27 tok/s、40 并发 40/40。
+  真机基线 = APK 1,433,817,096 字节、decode≈27 tok/s、40 并发 40/40。
 - **契约/QA 脚本**：`server/test/`（19 文件，含 smoke/update-check/warmup）、`control/test/`；回归见 [docs/REGRESSION.md](REGRESSION.md)。
 - **约束**：不训练模型、不调用官方 API、面向 8GB 手机；验收以 root 真机为准，构建/校验见 [docs/BUILD.md](BUILD.md) / [docs/VERIFY.md](VERIFY.md)。
 

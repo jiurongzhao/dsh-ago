@@ -52,14 +52,14 @@ edge-ai
 ### 1. `apk-latest`（最新全内置 APK）
 
 - **性质**：GitHub Actions 滚动构建的预发布（prerelease）Release，资产名 `com.dshago.apk`。
-- **内容**：全内置包 = runtime（`runtime-20261216`）+ 模型 Qwen3-1.7B-Instruct UD-Q4_K_XL（`llm-qwen3-1.7b`）+ 应用。
-- **大小**：`1,433,837,576` 字节。
-- **SHA-256**：`b242ea1ebf3e81efbf736f17cbb7bade92e05691c69c9ce1c0e8edeb58b606e3`。
+- **内容**：全内置包 = runtime（`runtime-20261218`）+ 模型 Qwen3-1.7B-Instruct UD-Q4_K_XL（`llm-qwen3-1.7b`）+ 应用。
+- **大小**：`1,433,817,096` 字节。
+- **SHA-256**：`04c8d8ff03b4e0d8a93c0796063eea4835f929dd0425fb61dd4a4ef21fe34d58`。
 - **安装要求**：设备剩余空间 ≥ 3 GB。
 - **下载**：<https://github.com/jiurongzhao/dsh-ago/releases/download/apk-latest/com.dshago.apk>
 - **镜像**：<http://39.106.131.12/com.dshago.apk>（可能滞后，以 GitHub 为准；下载后仍按上述大小与 SHA-256 校验）。
 
-### 2. `runtime-20261216`（运行时）
+### 2. `runtime-20261218`（运行时）
 
 - **Release 标题**：Runtime 2026-12-14（含 agent 自动档位修复）。
 - **资产**：`runtime.tar.zst`（`180,754,194` 字节，SHA-256 `b37ff199ac40dff49e546651fe7630fa91a446f70fdedc167414bf3f49f829c9`）。
