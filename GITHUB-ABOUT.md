@@ -53,8 +53,8 @@ edge-ai
 
 - **性质**：GitHub Actions 滚动构建的预发布（prerelease）Release，资产名 `com.dshago.apk`。
 - **内容**：全内置包 = runtime（`runtime-20261218`）+ 模型 Qwen3-1.7B-Instruct UD-Q4_K_XL（`llm-qwen3-1.7b`）+ 应用。
-- **大小**：`1,433,817,096` 字节。
-- **SHA-256**：`04c8d8ff03b4e0d8a93c0796063eea4835f929dd0425fb61dd4a4ef21fe34d58`。
+- **大小**：`1,433,821,192` 字节。
+- **SHA-256**：`04f2bf78cf950f9cecfedf3fc0cf91710810f138c70c058e53c832fe9fb6bdb2`。
 - **安装要求**：设备剩余空间 ≥ 3 GB。
 - **下载**：<https://github.com/jiurongzhao/dsh-ago/releases/download/apk-latest/com.dshago.apk>
 - **镜像**：<http://39.106.131.12/com.dshago.apk>（可能滞后，以 GitHub 为准；下载后仍按上述大小与 SHA-256 校验）。

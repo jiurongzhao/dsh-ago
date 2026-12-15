@@ -61,6 +61,7 @@
 | **平台化（Wave4）** | 控制面 v1（`/__dshago/v1/capabilities|health|mode` + 统一错误，旧路由兼容）；最小插件 SDK（manifest schema/校验器/mock host/示例/8 测试）；6 个插件 bundle 全部可被 DSH 正常加载 |
 | **压缩算法可切换** | `compressAlgo=legacy|submod|qaware`（默认 legacy 不变；次模 CELF / Query-aware + 预算 DP 已接入 `ContextEngine`，`/llm/config` 校验回显、`stats` 可观测、可回滚） |
 | **安全加固** | CaMeL 红队加固：membrane 45/45、误伤 0/11、单测 13/13；注入评测 45 条；static 34/34 |
+| **网关第二批接线** | LocalVerifier 守门/压缩保真、SPRT/AdaptiveRouter 路由策略（off/sprt/bandit）、CacheIndex、OTel JSONL 追踪、RAPTOR/MemoryOS 记忆 API（`/llm/memory/add|retrieve`）；**全部默认关闭、可回滚、`stats` 可观测** |
 
 ### 旗舰算法与评测底座（①–⑰）
 
@@ -166,8 +167,8 @@
 | --- | --- |
 | 下载地址（GitHub，权威） | <https://github.com/jiurongzhao/dsh-ago/releases/download/apk-latest/com.dshago.apk> |
 | 镜像地址（可能滞后，**以 GitHub 为准**） | <http://39.106.131.12/com.dshago.apk> |
-| 大小 | **1,433,817,096 字节** |
-| SHA-256 | `04c8d8ff03b4e0d8a93c0796063eea4835f929dd0425fb61dd4a4ef21fe34d58` |
+| 大小 | **1,433,821,192 字节** |
+| SHA-256 | `04f2bf78cf950f9cecfedf3fc0cf91710810f138c70c058e53c832fe9fb6bdb2` |
 | 安装所需空闲空间 | **≥ 3 GB** |
 
 ### 校验并安装
@@ -179,9 +180,9 @@ curl -fL --retry 3 -o com.dshago.apk \
 
 # 2) 校验大小与 SHA-256
 ls -l com.dshago.apk
-# 期望：1433817096 字节
+# 期望：1433821192 字节
 sha256sum com.dshago.apk
-# 期望：04c8d8ff03b4e0d8a93c0796063eea4835f929dd0425fb61dd4a4ef21fe34d58
+# 期望：04f2bf78cf950f9cecfedf3fc0cf91710810f138c70c058e53c832fe9fb6bdb2
 ```
 
 Windows 可用 `certutil -hashfile com.dshago.apk SHA256` 校验。
@@ -424,7 +425,7 @@ App 内网关监听 `127.0.0.1:18091`（基址，占用时顺延），提供 Ope
 
 ### 4. 存储空间需要多少？
 
-- 全内置 APK 本体 **1,433,817,096 字节**（约 1.43 GB），安装与首次释放 runtime、模型需要额外空间，设备至少预留 **3 GB 空闲空间**。
+- 全内置 APK 本体 **1,433,821,192 字节**（约 1.43 GB），安装与首次释放 runtime、模型需要额外空间，设备至少预留 **3 GB 空闲空间**。
 - 安装完成后可删除下载目录中的 APK 副本以释放空间；应用私有目录中的 runtime、模型与会话数据请勿随意删除。
 
 ### 5. 无障碍服务是必需的吗？

@@ -1,6 +1,6 @@
 # 文档总索引（docs/INDEX）
 
-本索引收录 `docs/` 下的全部 106 篇 Markdown 文档（不含本索引自身），按主题分为 10 类，每篇给出一句话说明与状态标签。内容概括均依据各文档正文或文档头部的状态说明，未做推测性补充。
+本索引收录 `docs/` 下的全部 107 篇 Markdown 文档（不含本索引自身），按主题分为 10 类，每篇给出一句话说明与状态标签。内容概括均依据各文档正文或文档头部的状态说明，未做推测性补充。
 
 ## 状态标签说明
 
@@ -56,6 +56,7 @@
 
 ## 4. 本地模型与网关
 
+- [INTEGRATION-GATEWAY2.md](INTEGRATION-GATEWAY2.md) — 网关第二批接线：LocalVerifier 守门/压缩保真、SPRT/AdaptiveRouter 路由策略、CacheIndex、OTel JSONL、RAPTOR 记忆 API（默认全关、stats 回显）；含 /llm/memory/add|retrieve。 `active`
 - [INTEGRATION-COMPRESS.md](INTEGRATION-COMPRESS.md) — 压缩算法接线：`compressAlgo=legacy|submod|qaware`（默认 legacy 不变）、`compressAlgoAutoFallback`、`/llm/config` 校验与 stats 回显。 `active`
 - [LLAMA-TUNING.md](LLAMA-TUNING.md) — 云手机 CPU 上 llama.cpp 的调参、量化与真机实测基线。 `active`
 - [LLAMA-WORKFLOW.md](LLAMA-WORKFLOW.md) — 本地小模型前缀缓存、工具调用等工作流层优化。 `active`

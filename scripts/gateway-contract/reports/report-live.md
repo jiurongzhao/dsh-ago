@@ -1,8 +1,8 @@
 # 网关控制面契约校验报告（live）
 
 - 目标：`http://127.0.0.1:18091`
-- 时间：2026-12-14T18:21:28.479Z
-- 汇总：PASS=15 SKIP=1 FAIL=0 TOTAL=16
+- 时间：2026-12-15T04:41:26.369Z
+- 汇总：PASS=16 SKIP=0 FAIL=0 TOTAL=16
 
 | # | 检查项 | 结果 | 说明 |
 |---|--------|------|------|
@@ -14,7 +14,7 @@
 | 6 | GET /llm/gateway/health 形状 | PASS | 缺失=无 |
 | 7 | GET /llm/gateway/stats 必需字段 | PASS | 缺失=无 共7项 |
 | 8 | /llm/config 语义参数回环(0.92/0.04) | PASS | config status=200；echo minSim=0.92 margin=0.04；已恢复原始语义参数 |
-| 9 | /llm/config compressAlgo(无字段→SKIP) | SKIP | 真机不支持 compressAlgo（用 localCompress/compressThresholdChars），跳过 |
+| 9 | /llm/config compressAlgo(无字段→SKIP) | PASS | echo="legacy" |
 | 10 | /llm/config lookupExpr 非法→ok:false | PASS | status=200 ok=false error=非法 lookupExpr（形如 -4,2） |
 | 11 | /llm/config 非 POST→405 | PASS | status=405 |
 | 12 | cache/probe 中文文本(URL 编码) | PASS | status=200 缺失=无 |

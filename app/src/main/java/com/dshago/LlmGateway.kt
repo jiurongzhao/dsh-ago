@@ -602,7 +602,11 @@ object LlmGateway {
     fun memoryAdd(subject: String, predicate: String, obj: String): Boolean {
         if (!memoryEnabled) return false
         return runCatching {
-            memoryOs.addFact(subject, predicate, obj, System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            memoryOs.addFact(subject, predicate, obj, now)
+            // 事实同时写入 recall 工作记忆，pageIn 才能检索到（MemoryOs.pageIn 只扫 core/recall/archival）。
+            memoryOs.recall.add(MemoryOs.RecallItem("$subject:$predicate", "$subject $predicate $obj", now, 1.0))
+            if (memoryOs.recall.size > 256) memoryOs.pageOut(256)
             memoryItems++
             true
         }.getOrDefault(false)

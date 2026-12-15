@@ -1,11 +1,11 @@
 {
   "mode": "live",
   "base": "http://127.0.0.1:18091",
-  "generatedAt": "2026-12-14T18:21:28.479Z",
+  "generatedAt": "2026-12-15T04:41:26.369Z",
   "summary": {
     "total": 16,
-    "pass": 15,
-    "skip": 1,
+    "pass": 16,
+    "skip": 0,
     "fail": 0
   },
   "results": [
@@ -72,9 +72,9 @@
     },
     {
       "name": "/llm/config compressAlgo(无字段→SKIP)",
-      "status": "SKIP",
+      "status": "PASS",
       "notes": [
-        "真机不支持 compressAlgo（用 localCompress/compressThresholdChars），跳过"
+        "echo=\"legacy\""
       ]
     },
     {

@@ -6,7 +6,7 @@
 
 | 指标 | 数值 |
 | --- | --- |
-| 全内置 APK | 1,433,817,096 字节（sha256 `04c8d8ff…4d58`），首启零联网 |
+| 全内置 APK | 1,433,821,192 字节（sha256 `04f2bf78…bdb2`），首启零联网 |
 | 本地 Qwen3-1.7B | decode ≈27 tok/s，prefill ≈106 tok/s |
 | 长会话 hybrid 压缩 | 云端 prompt 2552 → 254–390（−85~90%）；规则压缩 −47%；短会话不压缩 |
 | localResidency=ondemand | 首次 0.6s 规则回退、就绪 2.7s、空闲 10 分钟卸载 |
@@ -15,7 +15,7 @@
 
 ### 真机验收记录（2026-12-15，云手机 Android 10/arm64）
 
-**最终 APK**：`1,433,817,096` 字节 / sha256 `04c8d8ff…4d58`，内置 `runtime-20261218` + Qwen3-1.7B；GitHub `apk-latest` 与镜像 `http://39.106.131.12/com.dshago.apk` 已同步校验。
+**最终 APK**：`1,433,821,192` 字节 / sha256 `04f2bf78…bdb2`，内置 `runtime-20261218` + Qwen3-1.7B；GitHub `apk-latest` 与镜像 `http://39.106.131.12/com.dshago.apk` 已同步校验。
 
 - **升级热切**：旧服务仍在跑时安装新包 → 检测 runtime 标记与资产长度不一致 → 重解压（约 20947 条目/2–3s）→ 换入前停旧服务 → 8080 恢复约 11s；`.initialized` 更新为 `runtimeLen=182408410`。
 - **插件加载（Wave4）**：6 个 bundle 全部 `[start] 插件已启用` 且**无 failed to import / did not activate**（`dshago-linux`、`dshago-reasoning-modes`、`dshago-tool-rag`、`dshago-skills`、`dshago-team`、`dshago-context-curator`）；修复 tool-rag `default export` 冲突 + 新 runtime 解压后立即补 `@dshago` 副本。
@@ -26,6 +26,7 @@
 - **验证型缓存**：`stats` 含 `semanticVerify/semanticMinSim=0.92/semanticMargin=0.04` 与计数；`cache/probe` 返回 `top1/top2/margin/polarity/wouldHit`（启用→`p=1;n=0`，禁用→`p=0;n=1`）。
 - **本地加速与基准**：`llama-server` cmdline 含 `--cache-type-k q8_0 --cache-type-v q4_0 --ubatch-size 512 -t 6`（无 `--lookup-cache-dynamic`）；本地基准 **prefill 75.57 tok/s / decode 23.93 tok/s**、3.6KB 压缩 43.9s；离线压缩 A/B：首尾截断 0/8 vs 次模 8/8（`docs/LOCAL-BENCH.md`）。
 - **pnpm 修复**：`start.js` 打 `pnpm shim=on`，`runtime/bin/pnpm --version` → **9.15.9**。
+- **网关第二批接线（默认关闭/可回滚）**：`traceEnabled`（OTel JSONL 追加）、`cacheIndexEnabled`、`llmGuardEnabled`（scanSafety 拦截）、`compressVerifyEnabled`（checkFacts 保真，失败回退 legacy）、`routePolicy=off|sprt|bandit`、`memoryEnabled`（`/llm/memory/add`、`/llm/memory/retrieve`）；`/llm/config` 回显与 `stats` 计数已落地；`scripts/gateway-contract --live` 与 e2e 全部通过。
 
 ## 1. 旗舰清单（①–⑰ 已验收 / 离线库 / 进行中）
 
