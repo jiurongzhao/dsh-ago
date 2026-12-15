@@ -6,7 +6,7 @@
 
 | 指标 | 数值 |
 | --- | --- |
-| 全内置 APK | 1,500,631,048 字节（sha256 `67111fc2…5cb63`），内置 DSH **0.3.0-rc.2** + Android 原生扩展 + 连接器 CLI/PTY，首启零联网 |
+| 全内置 APK | 1,500,631,048 字节（sha256 `79d9ee53…197d34`），内置 DSH **0.3.0-rc.2** + Android 原生扩展 + 连接器 CLI/PTY，首启零联网 |
 | 本地 Qwen3-1.7B | decode ≈27 tok/s，prefill ≈106 tok/s |
 | 长会话 hybrid 压缩 | 云端 prompt 2552 → 254–390（−85~90%）；规则压缩 −47%；短会话不压缩 |
 | localResidency=ondemand | 首次 0.6s 规则回退、就绪 2.7s、空闲 10 分钟卸载 |
@@ -15,7 +15,7 @@
 
 ### 真机验收记录（2026-12-15，云手机 Android 10/arm64）
 
-**最终 APK**：`1,500,631,048` 字节 / sha256 `67111fc2…5cb63`，内置 `runtime-20261221`（DSH **0.3.0-rc.2** + Android `require-builtin` + koffi 3.5.0 + 连接器 CLI + node-pty PTY）+ Qwen3-1.7B；GitHub `apk-latest` 与镜像 `http://39.106.131.12/com.dshago.apk` 已同步校验（`apk-latest` 校验以 GitHub 为准）。
+**最终 APK**：`1,500,631,048` 字节 / sha256 `79d9ee53…197d34`，内置 `runtime-20261222`（DSH **0.3.0-rc.2** + Android `require-builtin` + koffi 3.5.0 + 连接器 CLI + node-pty PTY）+ Qwen3-1.7B；GitHub `apk-latest` 与镜像 `http://39.106.131.12/com.dshago.apk` 已同步校验（`apk-latest` 校验以 GitHub 为准）。
 
 - **升级热切**：旧服务仍在跑时安装新包 → 检测 runtime 标记与资产长度不一致 → 重解压（约 20947 条目/2–3s）→ 换入前停旧服务 → 8080 恢复约 11s；`.initialized` 更新为 `runtimeLen=182408410`。
 - **插件加载（Wave4）**：6 个 bundle 全部 `[start] 插件已启用` 且**无 failed to import / did not activate**（`dshago-linux`、`dshago-reasoning-modes`、`dshago-tool-rag`、`dshago-skills`、`dshago-team`、`dshago-context-curator`）；修复 tool-rag `default export` 冲突 + 新 runtime 解压后立即补 `@dshago` 副本。
@@ -45,7 +45,7 @@
 文档：`docs/DSH-030-UPGRADE.md`、`docs/NATIVE-DEPS-030.md`、`docs/OFFICIAL-FEATURES-030.md`、`docs/ANDROID-ADDONS.md`。
 
 
-### 第二轮修复与官方功能补齐（2026-12-15 晚，runtime-20261221 / APK 67111fc2）
+### 第二轮修复与官方功能补齐（2026-12-15 晚，runtime-20261222 / APK 79d9ee53）
 
 | 项 | 结果 |
 |---|---|

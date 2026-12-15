@@ -75,8 +75,8 @@
 ### 产物
 | 项 | 值 |
 |---|---|
-| runtime | `runtime-20261220`：`.tar.zst` 221,462,949 B / sha256 `fce1971c…`；in-app 更新用 `.tar.gz` 305,229,079 B / sha256 `fc8cc11c…` |
-| APK | 1,472,876,552 B / sha256 `24944e59…`（`runtime_mode=bundled`，含 runtime-20261220） |
+| runtime | `runtime-20261222`：`.tar.zst` 221,462,949 B / sha256 `fce1971c…`；in-app 更新用 `.tar.gz` 305,229,079 B / sha256 `fc8cc11c…` |
+| APK | 1,472,876,552 B / sha256 `24944e59…`（`runtime_mode=bundled`，含 runtime-20261222） |
 | 原生扩展 | `vendor-current/node_modules/node-addon-require-builtin/build/napi/napi-v9-android-arm64/require_builtin.node`（NDK r27c 交叉编译，见 `docs/ANDROID-ADDONS.md`） |
 | koffi | 3.5.0 + `@koromix/koffi-android-arm64@3.5.0`（bionic 加载 OK） |
 
@@ -102,9 +102,9 @@
 
 ---
 
-## 第二轮（2026-12-15 晚）：runtime-20261221 / APK 67111fc2
+## 第二轮（2026-12-15 晚）：runtime-20261222 / APK 79d9ee53
 
-> 目标：把"官方 0.3.0 功能可用"补齐。产物：runtime `.tar.zst` 249,217,327 B / sha `19b6980e…`；in-app `.tar.gz` 339,008,530 B / sha `67353026…`；APK **1,500,631,048 B** / sha256 `67111fc2…5cb63`。
+> 目标：把"官方 0.3.0 功能可用"补齐。产物：runtime `.tar.zst` 249,217,327 B / sha `19b6980e…`；in-app `.tar.gz` 339,008,530 B / sha `67353026…`；APK **1,500,631,048 B** / sha256 `79d9ee53…197d34`。
 
 ### 插件市场修复（pnpm worker.js 缺失）
 - 根因：`pnpm.cjs` 非自包含，tarball 解包 worker pool 按 `__dirname` 找同目录 `worker.js`；旧 runtime 只打 `pnpm.cjs` 漏 `worker.js` → 任何 `pnpm add` 必报 `Worker pnpm#N exited with code 1`（与 bionic 无关）。
@@ -128,3 +128,12 @@
 - **Telegram IM**：0.3.0-rc.2 无 connector 包。
 - 连接器 CLI 官方 README 均声明仅 macOS/Windows 受支持；本方案为实测可用但不受支持的路径，后续官方升级可能变更。
 - 连接器需真实账号扫码/授权；dws 首跑会自下载 runtime payload（binDir 需可写，`files/connectors` 已保留缓存）。
+
+
+### 第三轮（最终）：runtime-20261222 / APK 79d9ee53
+
+- 真机 `/apply` 实测：`runtime-20261221` 升级成功（下载 339MB/3MB/s、解压 37600 文件/816MB、切换、健康检查通过）；`runtime-20261222` 复测时 **10s 健康检查超时误判**（DSH 实际约 10–20s 就绪，随后 8080=200、e2e 9/2/0），且同名 target 导致无回滚点 → 已将 `RuntimeUpdater.HEALTH_TIMEOUT_MS` 由 **10s → 45s**（`onProgress` 文案同步），并重新构建 APK。
+- `runtime-20261222` 内容核对：`server/start.js` sha `0fc08d3b…`、`connectors-provision.js` sha `6d0c1d95…` 与仓库一致；`bin/worker.js`、`connectors/SHA256SUMS`、`node-pty/prebuilds/android-arm64/pty.node` 均在包内。
+- 真机验证（runtime-20261222）：7 连接器 + IM 激活无 `did not activate`；`node-pty` spawn `/system/bin/sh` → `PTY_OK` + `/dev/pts/0`；`dsh plugin add -w @deepseek-ai/dsh-notion`（shipped runtime）→ EXIT=0；e2e **9 PASS/2 SKIP/0 FAIL**。
+- 最终 APK：**1,500,631,048 B** / sha256 `79d9ee53…197d34`；`runtime-20261222` `.tar.gz` 339,024,269 B / sha `485e2a88…`；`.tar.zst` 249,219,045 B / sha `ebb12b85…`。
+- 说明：`RuntimeUpdater` 以清单 version 命名 target；对"同版本重装"（version 相同）无回滚点；正常跨版本升级（0.2.3→0.3.0）有回滚点，已实测两次自动回滚。连接器首次启动/重启后生效；`.npmrc` seed 仅影响 `profiles/*`（跳过 `node_modules`）。

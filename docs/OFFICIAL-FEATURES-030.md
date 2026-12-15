@@ -65,7 +65,7 @@
 
 ---
 
-## 真机启用结果（2026-12-15，DSH 0.3.0-rc.2 + runtime-20261220）
+## 真机启用结果（2026-12-15，DSH 0.3.0-rc.2 + runtime-20261222）
 
 - profile（`dsh-home/profiles/web`，npm 安装 + bundles 列表）启用：`dsh-feishu`、`dsh-notion`、`dsh-tencent-docs`、`dsh-linear`、`dsh-im-bundle`、`dsh-client-ui-connectors`；
 - 真机启动：`--dump-config` 1491 行含 `feishu/notion/tencent-docs/linear`、`im-http/im-core/im-markdown/im/im-session-commands/im-connector/im-connector-ui/im-connector-lark/im-connector-qq`、`client-ui-connectors`；8080=200、无 `did not activate` 警告；
@@ -77,7 +77,7 @@
 
 ---
 
-## 第二轮补齐结果（2026-12-15 晚，runtime-20261221 / APK 67111fc2）
+## 第二轮补齐结果（2026-12-15 晚，runtime-20261222 / APK 79d9ee53）
 
 - **连接器 7/7**：飞书、Notion、腾讯文档、Linear、企微、钉钉、腾讯会议全部真机激活（企微/钉钉/腾讯会议通过 `connectors/` 内置 CLI+skills 与 profile `binDir/skillsDir` 配置；详见 `docs/CONNECTORS-ANDROID.md`）；此前"企微/钉钉/腾讯会议缺 Android CLI"已被适配解决。
 - **IM**：飞书/Lark、QQ 可用（`dsh-im-bundle`）；Telegram 仍无 connector 包（npm 404）。

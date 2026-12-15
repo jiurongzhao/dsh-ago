@@ -19,7 +19,7 @@
 当前最新**全内置 APK** 由三部分构成：
 
 ```
-全内置 APK = runtime（release runtime-20261221，DSH 0.3.0-rc.2 + Android 原生扩展 + 连接器/PTY）
+全内置 APK = runtime（release runtime-20261222，DSH 0.3.0-rc.2 + Android 原生扩展 + 连接器/PTY）
            + 模型 Qwen3-1.7B-Instruct UD-Q4_K_XL（release llm-qwen3-1.7b）
            + 应用（Android 壳 + 服务端 + 插件 + 控制膜）
 ```
@@ -50,7 +50,7 @@
 
 | 亮点 | 说明 |
 | --- | --- |
-| **全内置、装完即用** | 最新全内置 APK 同时包含 runtime（`runtime-20261221`，内置 **DSH 0.3.0-rc.2** + Android `require-builtin` 原生扩展 + koffi 3.5.0 + 连接器 CLI/PTY）、Qwen3-1.7B-Instruct UD-Q4_K_XL（`llm-qwen3-1.7b`）与应用；首启自动解压并启动本地服务 |
+| **全内置、装完即用** | 最新全内置 APK 同时包含 runtime（`runtime-20261222`，内置 **DSH 0.3.0-rc.2** + Android `require-builtin` 原生扩展 + koffi 3.5.0 + 连接器 CLI/PTY）、Qwen3-1.7B-Instruct UD-Q4_K_XL（`llm-qwen3-1.7b`）与应用；首启自动解压并启动本地服务 |
 | **本地小模型动态驻留** | `localResidency=off / ondemand / always`（默认 `ondemand`）：首次请求约 0.6s 规则回退并后台拉起，就绪约 2.7s；空闲 10 分钟自动卸载 |
 | **长会话显著省 token** | 混合压缩下，长会话云端 prompt 可从 **2552** 降到 **254–390（−85%～−90%）**；规则压缩约 **−47%**；短会话不压缩 |
 | **LLM 网关省钱/压缩/缓存** | 模式 `auto/lean/frugal/hybrid/custom` 等 + 能力瓦片；USD/token/wall 预算与令牌桶；精确 + 近似/语义缓存；共享计划；监督者；压缩引擎 |
@@ -170,7 +170,7 @@
 | 下载地址（GitHub，权威） | <https://github.com/jiurongzhao/dsh-ago/releases/download/apk-latest/com.dshago.apk> |
 | 镜像地址（可能滞后，**以 GitHub 为准**） | <http://39.106.131.12/com.dshago.apk> |
 | 大小 | **1,500,631,048 字节** |
-| SHA-256 | `67111fc2ecbc867b8e6494d544c57b7b2667effee750683bdaf2c0cc9065cb63` |
+| SHA-256 | `79d9ee53d289e0873a0e2fe363ab09f1a2639f6d37bcacc9dba6a13b7f197d34` |
 | 安装所需空闲空间 | **≥ 3 GB** |
 
 ### 校验并安装
@@ -184,7 +184,7 @@ curl -fL --retry 3 -o com.dshago.apk \
 ls -l com.dshago.apk
 # 期望：1500631048 字节
 sha256sum com.dshago.apk
-# 期望：67111fc2ecbc867b8e6494d544c57b7b2667effee750683bdaf2c0cc9065cb63
+# 期望：79d9ee53d289e0873a0e2fe363ab09f1a2639f6d37bcacc9dba6a13b7f197d34
 ```
 
 Windows 可用 `certutil -hashfile com.dshago.apk SHA256` 校验。
