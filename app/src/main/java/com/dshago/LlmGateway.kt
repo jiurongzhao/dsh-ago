@@ -386,6 +386,24 @@ object LlmGateway {
     @Volatile private var draining: Boolean = false
     @Volatile private var sjfEnabled: Boolean = false
 
+    // ---- Wave4 第二批接线（默认全部关闭，/llm/config 可开，catch 回退 legacy）----
+    @Volatile private var traceEnabled: Boolean = false
+    @Volatile private var tracePath: String = ""
+    @Volatile private var traceLines: Long = 0
+    @Volatile private var cacheIndexEnabled: Boolean = false
+    private val cacheIndex = CacheIndex()
+    @Volatile private var llmGuardEnabled: Boolean = false
+    @Volatile private var guardBlocked: Long = 0
+    @Volatile private var compressVerifyEnabled: Boolean = false
+    @Volatile private var compressVerifyFailed: Long = 0
+    @Volatile private var routePolicy: String = "off"
+    @Volatile private var routePolicyDecisions: Long = 0
+    private val spr: Sprt = Sprt(0.5, 0.9)
+    @Volatile private var bandit: AdaptiveRouter.LinUcb? = null
+    @Volatile private var memoryEnabled: Boolean = false
+    private val memoryOs = MemoryOs()
+    @Volatile private var memoryItems: Long = 0
+
     // ---- SJF 调度（短作业优先）：按预计输出长度排序，单 worker 串行 ----
     private data class Job(val id: Long, val cost: Long, val enqueuedAt: Long, val future: java.util.concurrent.CompletableFuture<JSONObject>, val body: JSONObject)
     // 老化：等待越久优先级越高（effective = cost - ageSec*8），防止长任务饿死
@@ -499,6 +517,18 @@ object LlmGateway {
     /** 当前压缩算法与回退开关（供 /llm/config 响应回显）。 */
     fun compressAlgoCurrent(): String = compressAlgo
     fun compressAlgoAutoFallbackCurrent(): Boolean = compressAlgoAutoFallback
+    /** 当前 OTel 追踪开关。 */
+    fun traceEnabledCurrent(): Boolean = traceEnabled
+    /** 当前 CacheIndex 开关。 */
+    fun cacheIndexEnabledCurrent(): Boolean = cacheIndexEnabled
+    /** 当前 LLM Guard 开关。 */
+    fun llmGuardEnabledCurrent(): Boolean = llmGuardEnabled
+    /** 当前压缩保真校验开关。 */
+    fun compressVerifyEnabledCurrent(): Boolean = compressVerifyEnabled
+    /** 当前路由策略（off/sprt/bandit）。 */
+    fun routePolicyCurrent(): String = routePolicy
+    /** 当前 RAPTOR 记忆开关。 */
+    fun memoryEnabledCurrent(): Boolean = memoryEnabled
 
     /** 瓦片自由组合：prefix(始终保留) / tools / middle / facts / plan / rule|local|cloudsum / cache */
     fun configureTiles(list: List<String>?) {
@@ -560,6 +590,27 @@ object LlmGateway {
     fun configureShadow(enabled: Boolean?, router: Boolean?) {
         if (enabled != null) shadowEnabled = enabled
         if (router != null) routerEnabled = router
+    }
+
+    fun configureTrace(enabled: Boolean?) { if (enabled != null) traceEnabled = enabled }
+    fun configureCacheIndex(enabled: Boolean?) { if (enabled != null) cacheIndexEnabled = enabled }
+    fun configureLlmGuard(enabled: Boolean?) { if (enabled != null) llmGuardEnabled = enabled }
+    fun configureCompressVerify(enabled: Boolean?) { if (enabled != null) compressVerifyEnabled = enabled }
+    fun configureRoutePolicy(policy: String?) { if (policy != null && policy in setOf("off", "sprt", "bandit")) routePolicy = policy }
+    fun configureMemory(enabled: Boolean?) { if (enabled != null) memoryEnabled = enabled }
+
+    fun memoryAdd(subject: String, predicate: String, obj: String): Boolean {
+        if (!memoryEnabled) return false
+        return runCatching {
+            memoryOs.addFact(subject, predicate, obj, System.currentTimeMillis())
+            memoryItems++
+            true
+        }.getOrDefault(false)
+    }
+
+    fun memoryRetrieve(query: String, k: Int): String {
+        if (!memoryEnabled || query.isBlank()) return ""
+        return runCatching { memoryOs.pageIn(query, k.coerceIn(1, 16)) }.getOrDefault("")
     }
 
     fun startDrain() { draining = true }
@@ -783,6 +834,7 @@ object LlmGateway {
         cache[key] = CacheEntry(body, System.currentTimeMillis(), routed, sig, text)
         for (bk in bandKeys(sig)) lsh.getOrPut(bk) { ArrayList() }.add(key)
         trimCacheLocked()
+        if (cacheIndexEnabled) runCatching { cacheIndex.add(key, text) }
     }
 
     /**
@@ -858,6 +910,28 @@ object LlmGateway {
         ewmaPromptTokens = if (ewmaPromptTokens == 0.0) pt.toDouble() else 0.7 * ewmaPromptTokens + 0.3 * pt
         ewmaCostUsd = if (ewmaCostUsd == 0.0) usd else 0.7 * ewmaCostUsd + 0.3 * usd
         refreshBudgetFlags()
+        if (traceEnabled) {
+            runCatching {
+                val dir = ctxRef.get()?.filesDir ?: throw IllegalStateException("no ctx")
+                val path = tracePath.ifBlank { java.io.File(dir, "logs/genai-trace.jsonl").absolutePath }
+                val f = java.io.File(path)
+                f.parentFile?.mkdirs()
+                val line = JSONObject()
+                    .put("timestamp", System.currentTimeMillis())
+                    .put("trace_id", java.util.UUID.randomUUID().toString())
+                    .put("name", "gen_ai.chat")
+                    .put("provider", "cloud")
+                    .put("model", lastEngine.ifBlank { "cloud" })
+                    .put("session", session)
+                    .put("latency_ms", wallMs)
+                    .put("prompt_tokens", pt)
+                    .put("completion_tokens", ct)
+                    .put("cost_usd", usd)
+                    .toString()
+                f.appendText(line + "\n")
+                traceLines++
+            }.onFailure { Log.w(TAG, "[trace] 写入失败", it) }
+        }
     }
 
     /** 令牌桶：消耗 tokens，超速返回 false（进入省钱模式）。 */
@@ -963,6 +1037,16 @@ object LlmGateway {
         .put("sjfEnabled", sjfEnabled)
         .put("sjfQueue", jobQueue.size)
         .put("inFlight", inFlight.get())
+        .put("traceEnabled", traceEnabled)
+        .put("cacheIndexEnabled", cacheIndexEnabled)
+        .put("llmGuardEnabled", llmGuardEnabled)
+        .put("guardBlocked", guardBlocked)
+        .put("compressVerifyEnabled", compressVerifyEnabled)
+        .put("compressVerifyFailed", compressVerifyFailed)
+        .put("routePolicy", routePolicy)
+        .put("routePolicyDecisions", routePolicyDecisions)
+        .put("memoryEnabled", memoryEnabled)
+        .put("memoryItems", memoryItems)
         .also { o -> synchronized(cache) { o.put("cacheSize", cache.size); o.put("lshBands", lsh.size) } }
 
     /** P1：/v1/models —— 本地可用模型 + 云端是否配置。 */
@@ -1174,6 +1258,12 @@ object LlmGateway {
                 .putLong("cfg.cacheTtl", cacheTtlMs).putLong("cfg.cacheMax", cacheMax.toLong())
                 .putBoolean("cfg.semanticVerify", semanticVerify)
                 .putFloat("cfg.semanticMinSim", semanticMinSim.toFloat()).putFloat("cfg.semanticMargin", semanticMargin.toFloat())
+                .putBoolean("cfg.traceEnabled", traceEnabled)
+                .putBoolean("cfg.cacheIndexEnabled", cacheIndexEnabled)
+                .putBoolean("cfg.llmGuardEnabled", llmGuardEnabled)
+                .putBoolean("cfg.compressVerifyEnabled", compressVerifyEnabled)
+                .putString("cfg.routePolicy", routePolicy)
+                .putBoolean("cfg.memoryEnabled", memoryEnabled)
                 .apply()
         }
     }
@@ -1192,6 +1282,12 @@ object LlmGateway {
                 if (v in COMPRESS_ALGO_VALUES) compressAlgo = v
             }
             compressAlgoAutoFallback = p.getBoolean("cfg.compressAlgoAutoFallback", true)
+            traceEnabled = p.getBoolean("cfg.traceEnabled", false)
+            cacheIndexEnabled = p.getBoolean("cfg.cacheIndexEnabled", false)
+            llmGuardEnabled = p.getBoolean("cfg.llmGuardEnabled", false)
+            compressVerifyEnabled = p.getBoolean("cfg.compressVerifyEnabled", false)
+            routePolicy = p.getString("cfg.routePolicy", "off").let { if (it in setOf("off", "sprt", "bandit")) it else "off" }
+            memoryEnabled = p.getBoolean("cfg.memoryEnabled", false)
             if (!p.contains("cfg.budgetTokens")) { lastLoadError = "no-cfg-keys"; return }
             budgetTokens = p.getLong("cfg.budgetTokens", budgetTokens)
             budgetUsd = p.getFloat("cfg.budgetUsd", budgetUsd.toFloat()).toDouble()
@@ -1507,7 +1603,27 @@ object LlmGateway {
             cacheMisses++
         }
 
-        val decision = when {
+        if (llmGuardEnabled && localReady) {
+            var lastUserText = ""
+            val gMsgs = body.optJSONArray("messages")
+            if (gMsgs != null) {
+                for (i in 0 until gMsgs.length()) {
+                    val gm = gMsgs.optJSONObject(i)
+                    if (gm != null && gm.optString("role") == "user") lastUserText = gm.optString("content")
+                }
+            }
+            if (lastUserText.isNotBlank()) {
+                val ss = runCatching { scanSafety(lastUserText) }.getOrNull()
+                if (ss != null && ss.blocked) {
+                    guardBlocked++
+                    Log.w(TAG, "[guard] 输入被拦截：" + ss.reasons.joinToString(";"))
+                    return JSONObject().put("ok", false).put("error", "guard: 输入包含不安全内容")
+                        .put("reasons", org.json.JSONArray(ss.reasons))
+                }
+            }
+        }
+
+        var decision = when {
             force == "local" -> "local"
             routerEnabled && hasCloud(ctx) && !exhausted && !sessionBudgetExceeded(sessionKey(body)) &&
                 Router.score(Router.features(body)) > 0.5 -> "cloud"
@@ -1520,6 +1636,44 @@ object LlmGateway {
             hasCloud(ctx) && !cloudReachable && !localReady -> "cloud"   // 云端暂不可达但无本地：仍尝试
             hasCloud(ctx) -> "cloud"
             else -> "local"
+        }
+        var sprLocal: String? = null
+        var banditArm: String? = null
+        var banditCtx: DoubleArray? = null
+        if (routePolicy == "sprt" && hasCloud(ctx) && localReady && !exhausted && decision == "local") {
+            runCatching {
+                val lr = callLocal(body)
+                sprLocal = lr
+                val content = lr?.let { JSONObject(it).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content") ?: "" } ?: ""
+                val expected = ContextEngine.factsOf(ptext).keys.toList()
+                val fc = checkFacts(content, expected)
+                val ok = lr != null && fc.ratio >= 0.6
+                val d = spr.update(ok)
+                routePolicyDecisions++
+                decision = if (d == Decision.ACCEPT_LOCAL) "local" else "cloud"
+            }.onFailure { t -> Log.w(TAG, "[sprt] 决策异常", t) }
+        }
+        if (routePolicy == "bandit" && hasCloud(ctx) && localReady) {
+            runCatching {
+                var b = bandit
+                if (b == null) { b = AdaptiveRouter.LinUcb(listOf("lean", "frugal", "hybrid"), 5); bandit = b }
+                val f = doubleArrayOf(
+                    (body.optJSONArray("messages")?.length() ?: 0).toDouble(),
+                    ptext.length.toDouble(),
+                    (if (budgetTokens > 0) (usedTokens.toDouble() / budgetTokens).coerceIn(0.0, 1.0) else 0.0),
+                    if (ptext.contains("```") || ptext.contains("tool") || ptext.contains("function")) 1.0 else 0.0,
+                    1.0,
+                )
+                val arm = b.select(f)
+                banditArm = arm; banditCtx = f
+                routePolicyDecisions++
+                decision = when (arm) {
+                    "lean" -> "local"
+                    "frugal" -> if (exhausted) "local" else "cloud"
+                    "hybrid" -> "cloud"
+                    else -> decision
+                }
+            }.onFailure { t -> Log.w(TAG, "[bandit] 决策异常", t) }
         }
         lastDecision = decision
 
@@ -1542,7 +1696,7 @@ object LlmGateway {
                         else null
                     } else r
                 }
-                else -> callLocal(body)
+                else -> sprLocal ?: callLocal(body)
             }
         } catch (t: Throwable) {
             null
@@ -1553,6 +1707,12 @@ object LlmGateway {
             runCatching { accountCloud(JSONObject(result).optJSONObject("usage"), lastMs, sessionKey(body)) }
         }
         if (result == null) return JSONObject().put("ok", false).put("error", "gateway: no backend available")
+        if (banditArm != null && banditCtx != null) runCatching {
+            val c = JSONObject(result).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")?.trim() ?: ""
+            val deg = c.length < 2 || (c.length >= 8 && c.chunked(c.length / 4).toSet().size == 1)
+            val ok = !(decision.startsWith("local") && deg)
+            bandit?.update(banditCtx!!, banditArm!!, if (ok) 1.0 else 0.0)
+        }
         // 本地守卫：空/极短/复读输出 → 升级云端（质量兜底）
         if (decision.startsWith("local")) {
             val content = JSONObject(result).optJSONArray("choices")?.optJSONObject(0)
@@ -1834,27 +1994,34 @@ object LlmGateway {
                     }
                 }.getOrDefault("")
                 if (summary.isNotBlank()) {
-                    compressAlgoUsed = algo
-                    compressAlgoCalls++
-                    Log.i(TAG, "[compress] algo=$algo budgetChars=$budgetChars outChars=${summary.length}")
-                    val title = when (algo) {
-                        "submod" -> "## 历史要点（Submodular）"
-                        "qaware" -> "## 历史要点（Query-Aware）"
-                        else -> "## 历史要点（TextRank+MMR）"
+                    val vfacts = factsOf(sents.joinToString("\n") + " " + lastUser)
+                    val fc = runCatching { checkFacts(summary, vfacts.keys.toList()) }.getOrNull()
+                    val verifyOk = !compressVerifyEnabled || fc == null || fc.ratio >= 0.6
+                    if (verifyOk) {
+                        compressAlgoUsed = algo
+                        compressAlgoCalls++
+                        Log.i(TAG, "[compress] algo=$algo budgetChars=$budgetChars outChars=${summary.length}")
+                        val title = when (algo) {
+                            "submod" -> "## 历史要点（Submodular）"
+                            "qaware" -> "## 历史要点（Query-Aware）"
+                            else -> "## 历史要点（TextRank+MMR）"
+                        }
+                        val out = JSONObject(body.toString()); val arr = org.json.JSONArray()
+                        arr.put(org.json.JSONObject().put("role", "system").put("content",
+                            "## 系统\n" + sys.toString().ifBlank { "你是助手。" } +
+                            (if (vfacts.isEmpty()) "" else "\n## 事实表\n" + vfacts.entries.take(24).joinToString("\n") { (k, v) -> "- $k = $v" })))
+                        arr.put(org.json.JSONObject().put("role", "user").put("content",
+                            title + "\n" + summary + "\n## 当前任务\n" + lastUser))
+                        out.put("messages", arr)
+                        return out
                     }
-                    val facts = factsOf(sents.joinToString("\n") + " " + lastUser)
-                    val out = JSONObject(body.toString()); val arr = org.json.JSONArray()
-                    arr.put(org.json.JSONObject().put("role", "system").put("content",
-                        "## 系统\n" + sys.toString().ifBlank { "你是助手。" } +
-                        (if (facts.isEmpty()) "" else "\n## 事实表\n" + facts.entries.take(24).joinToString("\n") { (k, v) -> "- $k = $v" })))
-                    arr.put(org.json.JSONObject().put("role", "user").put("content",
-                        title + "\n" + summary + "\n## 当前任务\n" + lastUser))
-                    out.put("messages", arr)
-                    return out
+                    compressVerifyFailed++
+                    Log.w(TAG, "[compress] 事实保真校验失败 ratio=${fc?.ratio}，回退 legacy")
+                } else {
+                    compressAlgoUsed = "legacy"
+                    Log.w(TAG, "[compress] algo=$algo 产出为空/异常，" + if (compressAlgoAutoFallback) "回退 legacy" else "跳过压缩")
+                    if (!compressAlgoAutoFallback) return body
                 }
-                compressAlgoUsed = "legacy"
-                Log.w(TAG, "[compress] algo=$algo 产出为空/异常，" + if (compressAlgoAutoFallback) "回退 legacy" else "跳过压缩")
-                if (!compressAlgoAutoFallback) return body
             }
             val idf = idfCorpus(sents)
             val scores = mixtureScore(sents, lastUser, idf, roles, 0.25)

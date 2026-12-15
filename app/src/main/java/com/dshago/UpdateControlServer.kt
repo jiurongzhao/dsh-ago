@@ -827,6 +827,39 @@ object UpdateControlServer {
             writeJson(out, if (res.optBoolean("ok")) 200 else 500, res)
             return
         }
+        if (path == "/llm/memory/add") {
+            if (request.method != "POST") { writeJson(out, 405, errorJson("method not allowed")); return }
+            val o = runCatching { org.json.JSONObject(String(request.body, Charsets.UTF_8)) }.getOrNull()
+                ?: return writeJson(out, 400, errorJson("bad json"))
+            var subject = o.optString("subject")
+            var predicate = o.optString("predicate")
+            var obj = o.optString("object", o.optString("obj"))
+            if (subject.isBlank() && predicate.isBlank() && obj.isBlank() && o.has("text")) {
+                subject = "self"; predicate = "note"; obj = o.optString("text")
+            }
+            if (subject.isBlank() || predicate.isBlank() || obj.isBlank()) {
+                writeJson(out, 400, errorJson("subject/predicate/object 或 text 必填"))
+                return
+            }
+            val ok = LlmGateway.memoryAdd(subject, predicate, obj)
+            writeJson(out, 200, JSONObject().put("ok", ok).put("enabled", LlmGateway.memoryEnabledCurrent()))
+            return
+        }
+        if (path == "/llm/memory/retrieve") {
+            if (request.method != "GET") { writeJson(out, 405, errorJson("method not allowed")); return }
+            val q = request.target.substringAfter("?", "")
+            val params = q.split("&").filter { it.isNotBlank() }.associate {
+                val kv = it.split("=", limit = 2)
+                kv[0] to (if (kv.size > 1) java.net.URLDecoder.decode(kv[1], "UTF-8") else "")
+            }
+            val query = params["query"] ?: ""
+            val k = (params["k"]?.toIntOrNull() ?: 3).coerceIn(1, 16)
+            val text = LlmGateway.memoryRetrieve(query, k)
+            writeJson(out, 200, JSONObject().put("ok", true)
+                .put("enabled", LlmGateway.memoryEnabledCurrent())
+                .put("text", text))
+            return
+        }
         if (path == "/llm/config") {
             if (request.method != "POST") { writeJson(out, 405, errorJson("method not allowed")); return }
             val o = runCatching { org.json.JSONObject(String(request.body, Charsets.UTF_8)) }.getOrNull()
@@ -928,6 +961,24 @@ object UpdateControlServer {
                 )
             }
             runCatching {
+                LlmGateway.configureTrace(if (o.has("traceEnabled")) o.optBoolean("traceEnabled") else null)
+            }
+            runCatching {
+                LlmGateway.configureCacheIndex(if (o.has("cacheIndexEnabled")) o.optBoolean("cacheIndexEnabled") else null)
+            }
+            runCatching {
+                LlmGateway.configureLlmGuard(if (o.has("llmGuardEnabled")) o.optBoolean("llmGuardEnabled") else null)
+            }
+            runCatching {
+                LlmGateway.configureCompressVerify(if (o.has("compressVerifyEnabled")) o.optBoolean("compressVerifyEnabled") else null)
+            }
+            runCatching {
+                LlmGateway.configureRoutePolicy(if (o.has("routePolicy")) o.optString("routePolicy") else null)
+            }
+            runCatching {
+                LlmGateway.configureMemory(if (o.has("memoryEnabled")) o.optBoolean("memoryEnabled") else null)
+            }
+            runCatching {
                 LlmGateway.configureBudget(
                     tokens = if (o.has("budgetTokens")) o.optLong("budgetTokens") else null,
                     usd = if (o.has("budgetUsd")) o.optDouble("budgetUsd") else null,
@@ -947,6 +998,12 @@ object UpdateControlServer {
             res.put("localResidency", LlmGateway.localResidencyMode())
             res.put("compressAlgo", LlmGateway.compressAlgoCurrent())
             res.put("compressAlgoAutoFallback", LlmGateway.compressAlgoAutoFallbackCurrent())
+            res.put("traceEnabled", LlmGateway.traceEnabledCurrent())
+            res.put("cacheIndexEnabled", LlmGateway.cacheIndexEnabledCurrent())
+            res.put("llmGuardEnabled", LlmGateway.llmGuardEnabledCurrent())
+            res.put("compressVerifyEnabled", LlmGateway.compressVerifyEnabledCurrent())
+            res.put("routePolicy", LlmGateway.routePolicyCurrent())
+            res.put("memoryEnabled", LlmGateway.memoryEnabledCurrent())
             writeJson(out, 200, res)
             return
         }
