@@ -61,3 +61,15 @@
 - **koffi**：vendor 3.1.1 的 glibc 包不可用；需升级 `koffi@3.5.0` + `@koromix/koffi-android-arm64@3.5.0`（真机实测可加载）。
 - **连接器 / IM**：官方 npm 包存在（`next=0.3.0-rc.2`），定位为「需安装启用」而非「不可用」；CUA 才是官方平台锁死（仅 macOS/Windows）。
 - 权威原生依赖结论以 `docs/NATIVE-DEPS-030.md` 为准。
+
+
+---
+
+## 真机启用结果（2026-12-15，DSH 0.3.0-rc.2 + runtime-20261220）
+
+- profile（`dsh-home/profiles/web`，npm 安装 + bundles 列表）启用：`dsh-feishu`、`dsh-notion`、`dsh-tencent-docs`、`dsh-linear`、`dsh-im-bundle`、`dsh-client-ui-connectors`；
+- 真机启动：`--dump-config` 1491 行含 `feishu/notion/tencent-docs/linear`、`im-http/im-core/im-markdown/im/im-session-commands/im-connector/im-connector-ui/im-connector-lark/im-connector-qq`、`client-ui-connectors`；8080=200、无 `did not activate` 警告；
+- 不可激活（官方缺 Android 二进制）：`dsh-wecom`（`@wecom/cli-android-arm64` npm 不存在）、`dsh-dingtalk`（`dws` 无 android-arm64 archive）、`dsh-tencent-meeting`（`@tencentcloud/tmeet` 无 android 可执行）→ 已从本机 profile 移除；
+- IM：`@deepseek-ai/dsh-im-bundle@0.3.0-rc.2` 自带 lark/qq adapter；Telegram 无 connector 包（仅 `dsh-im-telegram-store`），0.3.0-rc.2 不可用；
+- CUA：`ui-cua` 在 `process.platform` 非 darwin/win32 时 `disabled`；Android 无法启用（官方限制，非配置问题）；
+- 插件市场安装：`dsh plugin add` 依赖 pnpm，bionic 上 pnpm workspace 安装 `@deepseek-ai/*` 会 worker 崩溃；本次用 npm 安装绕过（后续需修）。

@@ -6,7 +6,7 @@
 
 | 指标 | 数值 |
 | --- | --- |
-| 全内置 APK | 1,433,821,192 字节（sha256 `8bb56097…e8c5`），首启零联网 |
+| 全内置 APK | 1,472,876,552 字节（sha256 `24944e59…cfa2`），内置 DSH **0.3.0-rc.2** + Android 原生扩展，首启零联网 |
 | 本地 Qwen3-1.7B | decode ≈27 tok/s，prefill ≈106 tok/s |
 | 长会话 hybrid 压缩 | 云端 prompt 2552 → 254–390（−85~90%）；规则压缩 −47%；短会话不压缩 |
 | localResidency=ondemand | 首次 0.6s 规则回退、就绪 2.7s、空闲 10 分钟卸载 |
@@ -15,7 +15,7 @@
 
 ### 真机验收记录（2026-12-15，云手机 Android 10/arm64）
 
-**最终 APK**：`1,433,821,192` 字节 / sha256 `8bb56097…e8c5`，内置 `runtime-20261218` + Qwen3-1.7B；GitHub `apk-latest` 与镜像 `http://39.106.131.12/com.dshago.apk` 已同步校验。
+**最终 APK**：`1,472,876,552` 字节 / sha256 `24944e59…cfa2`，内置 `runtime-20261220`（DSH **0.3.0-rc.2** + Android `require-builtin` 原生扩展 + koffi 3.5.0）+ Qwen3-1.7B；GitHub `apk-latest` 与镜像 `http://39.106.131.12/com.dshago.apk` 已同步校验（`apk-latest` 校验以 GitHub 为准）。
 
 - **升级热切**：旧服务仍在跑时安装新包 → 检测 runtime 标记与资产长度不一致 → 重解压（约 20947 条目/2–3s）→ 换入前停旧服务 → 8080 恢复约 11s；`.initialized` 更新为 `runtimeLen=182408410`。
 - **插件加载（Wave4）**：6 个 bundle 全部 `[start] 插件已启用` 且**无 failed to import / did not activate**（`dshago-linux`、`dshago-reasoning-modes`、`dshago-tool-rag`、`dshago-skills`、`dshago-team`、`dshago-context-curator`）；修复 tool-rag `default export` 冲突 + 新 runtime 解压后立即补 `@dshago` 副本。
@@ -27,6 +27,22 @@
 - **本地加速与基准**：`llama-server` cmdline 含 `--cache-type-k q8_0 --cache-type-v q4_0 --ubatch-size 512 -t 6`（无 `--lookup-cache-dynamic`）；本地基准 **prefill 75.57 tok/s / decode 23.93 tok/s**、3.6KB 压缩 43.9s；离线压缩 A/B：首尾截断 0/8 vs 次模 8/8（`docs/LOCAL-BENCH.md`）。
 - **pnpm 修复**：`start.js` 打 `pnpm shim=on`，`runtime/bin/pnpm --version` → **9.15.9**。
 - **网关第二批接线（默认关闭/可回滚）**：`traceEnabled`（OTel JSONL 追加）、`cacheIndexEnabled`、`llmGuardEnabled`（scanSafety 拦截）、`compressVerifyEnabled`（checkFacts 保真，失败回退 legacy）、`routePolicy=off|sprt|bandit`、`memoryEnabled`（`/llm/memory/add`、`/llm/memory/retrieve`）；`/llm/config` 回显、`stats` 回显 `guardBlocked/compressVerifyFailed/routePolicyDecisions/memoryItems` 已落地（`traceLines` 内部计数未回显）；真机验证 `/llm/memory/add→retrieve` 返回事实文本；`scripts/gateway-contract --live`（16 PASS）与 e2e（9 PASS/2 SKIP）通过。
+
+
+### DSH 0.3.0-rc.2 升级与官方功能验收（2026-12-15，第二轮真机）
+
+| 项 | 结果 |
+|---|---|
+| 底座升级 | vendor `0.2.3-alpha.4` → **0.3.0-rc.2**（665 包）；`gen-atoms` exec-host 改名 + 重生成 `control/atoms.json`（**863** 条）；`feedback-bus` 测试同步 863 口径 |
+| 启动硬阻塞与修复 | 0.3.0 强制 `node-addon-require-builtin`（npm 仅 glibc/musl/win32）；CI + Android NDK r27c 交叉编译 `require_builtin.node`（250,432 B，napi-v9，落位 `build/napi/napi-v9-android-arm64/`）→ bionic 加载成功、0.3.0 启动通过 |
+| 应用内升级 | 0.2.3 App 上 `/check` → `/apply`：下载 305MB tar.gz（~3MB/s）→ sha256 → 解压 32800 文件/688MB → 切软链 → 重启 → 健康检查通过 → `runtime.version=0.3.0-rc.2`；缺 addon/目标残留两种失败均**自动回滚**（已实测） |
+| 新 APK 安装 | zstd 49122 条目/3.7s 重解压（runtimeLen=221462949）；`.initialized` 更新；新版 Kotlin 生效 |
+| 原生依赖 | koffi 升 3.5.0 + `@koromix/koffi-android-arm64@3.5.0`（真机加载 OK）；node-pty 无 Android 预编译（终端降级 pipe）；sharp/sherpa 降级 |
+| 网关新默认 | 0.3.0 真机 `/llm/config`：`specType=ngram-simple`、`lookupEnabled=true`、`routePolicy=sprt`、`llmGuardEnabled/compressVerifyEnabled/cacheIndexEnabled=true`、`trace/memory=false`；新增一次性迁移 `migrateWave4Defaults()`（旧默认组合→新默认，用户自定义不覆盖） |
+| 回归 | e2e **9 PASS / 2 SKIP / 0 FAIL**；gateway-contract `--live` **16 PASS**；gateway2-tests `--live` **OK**；6 插件全部启用、无 `did not activate`；`runtimeUpdateAvailable=false` |
+| 官方功能 | 连接器 **飞书/Notion/腾讯文档/Linear** 激活；IM **飞书/QQ**（`dsh-im-bundle`）激活；企微/钉钉/腾讯会议缺 Android CLI；CUA 官方仅 macOS/Windows；插件市场 `dsh plugin add` 的 pnpm 在 bionic 上 worker 崩溃（本次用 npm 安装 profile 绕过） |
+
+文档：`docs/DSH-030-UPGRADE.md`、`docs/NATIVE-DEPS-030.md`、`docs/OFFICIAL-FEATURES-030.md`、`docs/ANDROID-ADDONS.md`。
 
 ## 1. 旗舰清单（①–⑰ 已验收 / 离线库 / 进行中）
 

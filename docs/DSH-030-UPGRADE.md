@@ -1,6 +1,6 @@
 # DSH-030 升级记录：runtime 内置 DSH 0.2.3-alpha.4 → 0.3.0-rc.2
 
-> **状态：已实施（2026-12-15）**——按本报告应用 `scripts/gen-atoms.mjs` 改名（exec-host-rename）+ 重新生成 `control/atoms.json`（863 条，原 860），vendor 换为 0.3.0-rc.2 并重建 runtime/APK。原生 install-scripts（koffi/node-pty）与 ARM64+bionic 验证在真机复测中确认；残留风险见文末。
+> **状态：已实施并真机验证通过（2026-12-15）**——按本报告应用 `scripts/gen-atoms.mjs` 改名 + 重生成 `control/atoms.json`（863 条，原 860）；vendor 换 0.3.0-rc.2；补齐 Android 原生扩展（`node-addon-require-builtin`，NDK 交叉编译）与 koffi 3.5.0；真机 `/apply` 从 0.2.3 升级到 0.3.0 成功。
 
 ## 结论
 **可升级，低风险。** 试跑 `npm install @deepseek-ai/dsh@0.3.0-rc.2` 成功（665 包，`--version`=0.3.0-rc.2）。
@@ -66,3 +66,35 @@
 ## 其它
 - 不 commit/push、不改 runtime/、不改 repo 现有文件、不重建 APK（本任务约束）。
 - 旧版对照 tarball：`/home/444/work/dsh030/old-023/package/lib/index.js`（0.2.3-alpha.4）。
+
+
+---
+
+## 真机实施结果（2026-12-15，云手机 Android 10 / arm64 / bionic node v26.14.0）
+
+### 产物
+| 项 | 值 |
+|---|---|
+| runtime | `runtime-20261220`：`.tar.zst` 221,462,949 B / sha256 `fce1971c…`；in-app 更新用 `.tar.gz` 305,229,079 B / sha256 `fc8cc11c…` |
+| APK | 1,472,876,552 B / sha256 `24944e59…`（`runtime_mode=bundled`，含 runtime-20261220） |
+| 原生扩展 | `vendor-current/node_modules/node-addon-require-builtin/build/napi/napi-v9-android-arm64/require_builtin.node`（NDK r27c 交叉编译，见 `docs/ANDROID-ADDONS.md`） |
+| koffi | 3.5.0 + `@koromix/koffi-android-arm64@3.5.0`（bionic 加载 OK） |
+
+### 升级通道（`/check` → `/apply`，经 0.2.3 App 实测）
+- `/check`：拉镜像清单（ECDSA 验签通过）→ `runtimeUpdateAvailable:true`；
+- `/apply`：下载 305MB tar.gz（~3MB/s，~1.5min）→ sha256 校验 → 解压 32800 文件/688MB → 切换软链 → 重启 → **健康检查通过** → `runtime.version=0.3.0-rc.2`、`runtimeUpdateAvailable:false`；
+- 失败自动回滚也实测两次：① 缺 addon（启动失败）；② 目标目录有 root 残留（EACCES）→ 均自动回滚到 0.2.3，设备可继续用；
+- 注意：`RuntimeUpdater` 内置解压器只支持 **gzip**；manifest 必须指向 `.tar.gz`（`.tar.zst` 会 `Not in GZIP format`）。
+- 旧缓存分片会导致 `完整性校验失败`（sha 不一致）：更新前清理 `files/runtime-download/` 即可复现/规避。
+
+### 启动与回归
+- DSH 0.3.0-rc.2 在 bionic 启动成功：8080=200；dsh.log 无 fatal；6 个 `@dshago` 插件全部 `插件已启用`；控制膜正常 wrap 0.3.0 新包（tools/session/subagent/llm 等）；
+- `require('node-addon-require-builtin').requireBuiltin('internal/modules/cjs/loader')` 返回 object；`require('koffi').version` = 3.5.0；
+- APK 升级重解压：zstd 49122 条目 / 3.7s，换入后启动 ~10s；
+- 回归：e2e **9 PASS / 2 SKIP / 0 FAIL**；gateway-contract `--live` **16 PASS**；gateway2-tests `--live` **OK**；`runtimeUpdateAvailable:false`；
+- 默认开关迁移：新增 `LlmGateway.migrateWave4Defaults()`——老 prefs 的旧默认组合（guard/compressVerify/cacheIndex=false, routePolicy=off）一次性迁移到新默认（true/true/true/sprt），用户自定义值不覆盖。
+
+### 官方功能在 Android 的实测结论（详见 `docs/OFFICIAL-FEATURES-030.md`）
+- **可用**：连接器 **飞书 / Notion / 腾讯文档 / Linear**（纯 HTTP，npm 安装后激活）；IM **飞书/Lark、QQ**（`@deepseek-ai/dsh-im-bundle` 激活；Telegram 0.3.0-rc.2 无 connector 包）；语音输入/朗读/TTS（经 API）、时间线、会话恢复、MCP/ACP；
+- **不可用**：Computer Use（官方 `ui-cua` 仅 macOS/Windows；无 Android 助手）；企微/钉钉/腾讯会议连接器（官方 CLI 无 android-arm64 二进制）；LibreOffice 渲染；sharp 图片处理；node-pty 终端（降级 pipe）；本地 sherpa 语音；
+- **插件市场安装注意**：0.3.0 的 `dsh plugin add` 走 pnpm；在 bionic 上 pnpm 9/10/8 对 `@deepseek-ai/*` workspace 安装出现 `Worker pnpm#N exited with code 1`（未定位到根因）；本次连接器/IM 用 **npm install 到 profile + 手写 bundles 列表** 完成安装并验证；后续需修 pnpm 或提供预装脚本。
