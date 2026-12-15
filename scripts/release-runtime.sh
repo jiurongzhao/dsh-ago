@@ -287,10 +287,21 @@ build_stage() {
   mkdir -p "$STAGE/server"
   local entry
   # panel.js / static/ 已随自研注入终端删除（2026-12-09），这里不再列入
-  for entry in start.js package.json node_modules; do
+  for entry in start.js connectors-provision.js package.json node_modules; do
     [ -e "$SERVER_SRC/$entry" ] || continue
     cp -a "$SERVER_SRC/$entry" "$STAGE/server/$entry"
   done
+  # Android 连接器运行时候选（企微/钉钉/腾讯会议 CLI+skills，~89MB，由
+  # scripts/fetch-connectors-android.sh 生成到 server/prebuilt/connectors/connectors，不入库）。
+  # 缺省只告警：start.js 的 connectors-provision 会跳过同步，连接器插件报 CLI 缺失。
+  local connectors_src="$REPO/server/prebuilt/connectors/connectors"
+  if [ -d "$connectors_src" ] && [ -f "$connectors_src/SHA256SUMS" ]; then
+    info "==> 复制 connectors/（$connectors_src）"
+    cp -a "$connectors_src" "$STAGE/connectors"
+    chmod -R a+rX "$STAGE/connectors" 2>/dev/null || true
+  else
+    warn "缺 $connectors_src（先跑 scripts/fetch-connectors-android.sh）：runtime 将不含连接器 CLI/skills"
+  fi
   # 顶层 vendor-current 在仓库里是软链，这里解析后 cp -a（内部 .bin 软链原样保留）
   cp -a "$VENDOR_SRC" "$STAGE/vendor-current"
   # 官方设置页插件：plugin/ 供 start.js 遍历多个 --patch 使用；
@@ -338,6 +349,7 @@ build_stage() {
 pack_tarball() {
   local out="$1"
   local entries=(server vendor-current control plugin node_modules)
+  [ -e "$STAGE/connectors" ] && entries+=(connectors)
   [ -e "$STAGE/native" ] && entries+=(native)
   [ -e "$STAGE/node" ] && entries=(node "${entries[@]}")
   [ -e "$STAGE/container-bootstrap.sh" ] && entries+=(container-bootstrap.sh)
@@ -416,9 +428,14 @@ write_manifest() { # write_manifest <url>
   "contents": [
     "node",
     "server/start.js",
+    "server/connectors-provision.js",
     "server/node_modules",
     "vendor-current/node_modules/@deepseek-ai/dsh/lib/bin.js",
-${PLUGIN_CONTENTS}    "control/hook.mjs",
+${PLUGIN_CONTENTS}    "connectors/bin-wecom/wecom-cli",
+    "connectors/bin-tmeet/tmeet",
+    "connectors/bin-dws/dws",
+    "connectors/skills/wecom/wecomcli-cli/SKILL.md",
+    "control/hook.mjs",
     "control/policy.json",
     "control/atoms.json",
     "control/pm-shim.mjs",
