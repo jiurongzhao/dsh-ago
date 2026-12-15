@@ -1,6 +1,6 @@
 # 文档总索引（docs/INDEX）
 
-本索引收录 `docs/` 下的全部 112 篇 Markdown 文档（不含本索引自身），按主题分为 10 类，每篇给出一句话说明与状态标签。内容概括均依据各文档正文或文档头部的状态说明，未做推测性补充。
+本索引收录 `docs/` 下的全部 113 篇 Markdown 文档（不含本索引自身），按主题分为 10 类，每篇给出一句话说明与状态标签。内容概括均依据各文档正文或文档头部的状态说明，未做推测性补充。
 
 ## 状态标签说明
 
@@ -171,6 +171,7 @@
 
 ## 10. 使用手册与产品备查
 
+- [OFFICIAL-FEATURES-030.md](OFFICIAL-FEATURES-030.md) — DSH 0.3.0 官方功能在 Android 的可用性：连接器/IM 需安装启用、CUA 仅 macOS/Windows、语音/TTS/时间线/MCP/ACP 可用；配置兼容性（acme/subagent/agent-default 注入正常）。 `active`
 - [DSH-030-UPGRADE.md](DSH-030-UPGRADE.md) — DSH 0.2.3-alpha.4 → 0.3.0-rc.2 升级评估/记录：破坏面 24 条仅 1 条影响（exec-host 改名 + atoms 重生成），试跑与兼容矩阵、阻塞与风险。 `active`
 - [PLAYBOOK.md](PLAYBOOK.md) — 使用者操作手册：快速开始、网关 recipes、评测基准、①–⑰ 算法库三态、插件与平台、故障排查。 `active`
 - [CLOUD-PC-EXPLORATION.md](CLOUD-PC-EXPLORATION.md) — 云电脑探索归档（WorkBuddy 云电脑调研、同类产品全景、4 方向对比、算法/论文、脚手架接入路径与任务清单）；**状态：暂缓/未启用**。 `legacy`
