@@ -1,0 +1,111 @@
+name: Offline Tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Syntax check — server JS
+        run: node --check server/*.js
+
+      - name: Syntax check — scripts / control / plugin
+        run: |
+          set -euo pipefail
+          find scripts control -name '*.mjs' \
+            -not -path '*/reports/*' -not -path '*/node_modules/*' \
+            -print0 | xargs -0 -r -n1 node --check
+          find plugin -name 'index.js' -print0 | xargs -0 -r -n1 node --check
+
+      - name: Shell syntax check
+        run: bash -n scripts/*.sh
+
+      # ast-instrument.test.mjs 在缺 acorn 时 SKIP（exit 0）；装好后跑满 27 条真实断言。
+      - name: Install acorn (ast-instrument)
+        run: npm install --no-save --no-audit --no-fund acorn@8.11.3 acorn-walk@8.3.4
+
+      - name: Unit tests (node --test)
+        run: |
+          set -euo pipefail
+          node --test \
+            plugin/*/test/*.test.mjs \
+            control/test/*.test.mjs \
+            control/operators/*.test.mjs \
+            control/*.test.mjs \
+            plugin-sdk/test/*.test.mjs
+
+      - name: Offline eval scripts (no flags)
+        run: |
+          set -euo pipefail
+          node scripts/raptor-eval.mjs
+          node scripts/queryaware-eval.mjs
+          node scripts/submodular-eval.mjs
+          node scripts/cache-index-eval.mjs
+          node scripts/verifier-eval.mjs
+          node scripts/sprt-eval.mjs
+          node scripts/sentinel-bandit-eval.mjs
+          node scripts/team-eval.mjs
+          node scripts/skills-eval.mjs
+          node scripts/tool-rag-eval.mjs
+          node scripts/context-cache-eval.mjs
+
+      - name: Offline eval / bench / security (parameterized)
+        run: |
+          set -euo pipefail
+          node scripts/evals/run-eval.mjs --dataset all --dry-run
+          node scripts/bench/bench.mjs --suite all --dry-run
+          node scripts/security-eval/run-security-eval.mjs --mode static
+          node scripts/security-eval/run-security-eval.mjs --mode membrane
+          node scripts/observability/obs-eval.mjs
+          node scripts/plugin-bundle-test.mjs
+          node scripts/docs-lint.mjs
+          node scripts/check-control-api.mjs
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-reports
+          path: |
+            scripts/evals/reports/
+            scripts/bench/reports/
+            scripts/security-eval/reports/
+            scripts/gateway-contract/reports/
+            logs/
+          if-no-files-found: ignore
+
+  gateway-contract-mock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Gateway contract (mock)
+        run: node scripts/gateway-contract/contract.mjs --mock
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gateway-contract-report
+          path: scripts/gateway-contract/reports/
+          if-no-files-found: ignore
