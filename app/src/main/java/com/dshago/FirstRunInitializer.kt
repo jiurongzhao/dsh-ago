@@ -487,6 +487,13 @@ object FirstRunInitializer {
             }
         }
 
+        // ①.6 新 runtime 就位后立刻补齐 @dshago 插件副本（dsh-home / vendor-current / profile）。
+        //       升级 APK 带来新插件时，启动早期（解压前）的 ensureAgentPlugins 还看不到它们；
+        //       若等到下次启动才补，DSH 首次启动会报插件 import 失败。复制为 App uid，权限天然正确。
+        runCatching {
+            if (ensureAgentPlugins(ctx)) log("已补齐新 runtime 的 @dshago 插件副本")
+        }
+
         // ② 同步到共享位置：**已停用**。
         // 2026-12-09 起 node 直接从 App 私有 runtime 以 App uid exec（见 RootNodeLauncher.startFrom），
         // 私有目录本身就是可执行目录；再 `cp -a` 约 1.1GB 到 /data/local/tmp 实测 64.8s，

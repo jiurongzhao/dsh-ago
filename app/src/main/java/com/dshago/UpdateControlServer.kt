@@ -945,6 +945,8 @@ object UpdateControlServer {
             }
             runCatching { LlmGateway.saveConfig(ctx) }
             res.put("localResidency", LlmGateway.localResidencyMode())
+            res.put("compressAlgo", LlmGateway.compressAlgoCurrent())
+            res.put("compressAlgoAutoFallback", LlmGateway.compressAlgoAutoFallbackCurrent())
             writeJson(out, 200, res)
             return
         }

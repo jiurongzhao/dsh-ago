@@ -129,7 +129,6 @@ export function planDag(toolCalls) {
   return { layers, order, hasCycle: false };
 }
 
-export default { toolIndex, selectTools, planDag };
 
 // Host 面为空：本包是离线工具库（toolIndex / selectTools / planDag），通过命名导出
 // 供 AGO 管线调用，自身不注册 Host service / Client 模块。空 apply 只是让 DSH 把它

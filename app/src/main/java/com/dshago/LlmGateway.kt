@@ -496,6 +496,10 @@ object LlmGateway {
 
     fun localResidencyMode(): String = localResidency
 
+    /** 当前压缩算法与回退开关（供 /llm/config 响应回显）。 */
+    fun compressAlgoCurrent(): String = compressAlgo
+    fun compressAlgoAutoFallbackCurrent(): Boolean = compressAlgoAutoFallback
+
     /** 瓦片自由组合：prefix(始终保留) / tools / middle / facts / plan / rule|local|cloudsum / cache */
     fun configureTiles(list: List<String>?) {
         if (list == null) return
