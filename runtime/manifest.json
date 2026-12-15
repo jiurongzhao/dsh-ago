@@ -1,14 +1,16 @@
 {
   "schema": 1,
-  "version": "0.3.45",
+  "version": "0.3.0-rc.2",
   "minSdk": 29,
-  "url": "http://39.106.131.12/runtime-slim.tar.zst",
-  "size": 152381715,
-  "sha256": "dc0c0ca0075275a42fe19ac4eb622e82e4a749fb7606d24cf088a8aee4cb57bb",
-  "filename": "runtime-slim.tar.zst",
-  "unpackedBytes": 593000000,
-  "requiredFreeBytes": 1200000000,
+  "url": "http://39.106.131.12/runtime-20261219.tar.zst",
+  "size": 221020238,
+  "sha256": "83fd138a545c2e4e8f80682c7ed52f5404b9275bfebc1cc16a346f40075ca01d",
+  "filename": "runtime.tar.zst",
+  "unpackedBytes": 904708923,
+  "requiredFreeBytes": 1800000000,
   "notes": [
-    "slim runtime：不含 bin/node 与 lib/（APK 的 jniLibs 提供）"
+    "DSH 0.3.0-rc.2 升级（vendor 665 包）+ Wave4 全部接线",
+    "含 6 插件（8 个真 DSH 工具）、控制面 v1、CaMeL 加固、compressAlgo、specType=ngram-simple 默认开、网关新默认开关",
+    "node v26.14.0 随包；旧版 runtime 保留为 rollback 点"
   ]
 }
