@@ -265,7 +265,127 @@ export function renderSkillPrompt(skills, maxChars = 600) {
   return out;
 }
 
-// Host 面为空：本包是离线 skill/经验库（SkillStore / extractSkill / renderSkillPrompt），
-// 通过命名导出供 AGO 管线调用，自身不注册 Host service / Client 模块。空 apply 只是让
-// DSH 把它当 bundle 正常加载而不报错；注册成真正的 DSH 工具留待后续步骤。
-export function apply() {}
+// ---------------------------------------------------------------------------
+// DSH Host 工具注册：把离线 skill/经验库暴露为真正的 DSH 工具。共享一个模块级
+// SkillStore 实例，工具调用间经验可累积。命名导出保持不变，供 AGO 管线直接 import。
+// ---------------------------------------------------------------------------
+
+const skillStore = new SkillStore();
+
+const skillAddTool = {
+  name: 'skill_add',
+  description: '向共享技能库添加或合并一条技能（name/description/steps/tags），返回其 id。',
+  parameters: {
+    type: 'object',
+    properties: {
+      name: { type: 'string', description: '技能名（必填）' },
+      description: { type: 'string', description: '技能描述' },
+      steps: { type: 'array', items: { type: 'string' }, description: '执行步骤列表' },
+      tags: { type: 'array', items: { type: 'string' }, description: '标签列表' },
+    },
+    required: ['name'],
+  },
+  output: {
+    schema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: '技能 id' },
+        merged: { type: 'boolean', description: '是否合并进已有技能' },
+      },
+      required: ['id', 'merged'],
+    },
+    render: (args, value) => [{ type: 'text', text: `${value?.merged ? 'merged into' : 'added'} skill ${value?.id ?? ''}` }],
+  },
+  execute: async (args) => {
+    const name = String(args?.name ?? '').trim();
+    if (!name) throw new Error('name is required');
+    return skillStore.addSkill(
+      name,
+      String(args?.description ?? ''),
+      Array.isArray(args?.steps) ? args.steps.map(String) : [],
+      Array.isArray(args?.tags) ? args.tags.map(String) : []
+    );
+  },
+};
+
+const skillSearchTool = {
+  name: 'skill_search',
+  description: '在共享技能库中用 BM25 + 关键字 + 经验分检索最相关的 top-k 技能。',
+  parameters: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', description: '检索查询（必填）' },
+      k: { type: 'number', description: '返回条数，默认 3' },
+    },
+    required: ['query'],
+  },
+  output: {
+    schema: {
+      type: 'object',
+      properties: {
+        matches: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', description: '技能 id' },
+              name: { type: 'string', description: '技能名' },
+              score: { type: 'number', description: '综合得分' },
+            },
+            required: ['id', 'name', 'score'],
+          },
+        },
+      },
+      required: ['matches'],
+    },
+    render: (args, value) => {
+      const matches = Array.isArray(value?.matches) ? value.matches : [];
+      const text = matches.length
+        ? matches.map((m) => `${m?.name}\t(${Number(m?.score ?? 0).toFixed(3)})`).join('\n')
+        : '(no skills yet — try skill_add first)';
+      return [{ type: 'text', text }];
+    },
+  },
+  execute: async (args) => {
+    const query = String(args?.query ?? '');
+    const k = args?.k != null ? Math.max(1, args.k | 0) : 3;
+    return { matches: skillStore.searchSkills(query, k) };
+  },
+};
+
+const skillExtractTool = {
+  name: 'skill_extract',
+  description: '从一段对话/操作记录中启发式抽取可复用技能（name/description/steps/tags）。',
+  parameters: {
+    type: 'object',
+    properties: {
+      transcript: { type: 'string', description: '要抽取技能的原始文本（必填）' },
+    },
+    required: ['transcript'],
+  },
+  output: {
+    schema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        description: { type: 'string' },
+        steps: { type: 'array', items: { type: 'string' } },
+        tags: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['name', 'description', 'steps', 'tags'],
+    },
+    render: (args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
+  },
+  execute: async (args) => {
+    return extractSkill(String(args?.transcript ?? ''));
+  },
+};
+
+export const inject = ['tools'];
+
+export function apply(ctx) {
+  if (typeof ctx?.tools?.register !== 'function') return;
+  ctx.tools.register(skillAddTool);
+  ctx.tools.register(skillSearchTool);
+  ctx.tools.register(skillExtractTool);
+}

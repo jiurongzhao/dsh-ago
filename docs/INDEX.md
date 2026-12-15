@@ -1,6 +1,6 @@
 # 文档总索引（docs/INDEX）
 
-本索引收录 `docs/` 下的全部 109 篇 Markdown 文档（不含本索引自身），按主题分为 10 类，每篇给出一句话说明与状态标签。内容概括均依据各文档正文或文档头部的状态说明，未做推测性补充。
+本索引收录 `docs/` 下的全部 110 篇 Markdown 文档（不含本索引自身），按主题分为 10 类，每篇给出一句话说明与状态标签。内容概括均依据各文档正文或文档头部的状态说明，未做推测性补充。
 
 ## 状态标签说明
 
@@ -111,6 +111,7 @@
 
 ## 6. agent 插件与控制膜
 
+- [PLUGIN-TOOLS.md](PLUGIN-TOOLS.md) — 离线库插件注册真实 DSH 工具（ctx.tools.register）：tool_rag_select/plan_dag、skill_add/search/extract、team_dispatch、cache_savings/stable_prefix_check 共 8 个工具；含 schema/契约测试与限制。 `active`
 - [PLUGIN-BUNDLES.md](PLUGIN-BUNDLES.md) — 6 个插件 bundle 分类（2 官方 UI + 4 离线库）；离线库加空 `apply()` 以便 DSH 加载；打包进 runtime 说明与契约测试。 `active`
 - [CAMEL-MEMBRANE.md](CAMEL-MEMBRANE.md) — ④ CaMeL 能力/数据流隔离膜：capability-engine/policy/hook 接入、10→11 单测、membrane 17/17 与加固记录、局限。 `active`
 - [PLATFORM-V1.md](PLATFORM-V1.md) — 控制面 v1（/__dshago/v1/capabilities|health|mode + 统一错误，旧路由兼容）与最小插件 SDK（manifest schema/校验器/mock host/示例）。 `active`

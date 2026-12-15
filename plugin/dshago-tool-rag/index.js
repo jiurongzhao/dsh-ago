@@ -130,7 +130,121 @@ export function planDag(toolCalls) {
 }
 
 
-// Host 面为空：本包是离线工具库（toolIndex / selectTools / planDag），通过命名导出
-// 供 AGO 管线调用，自身不注册 Host service / Client 模块。空 apply 只是让 DSH 把它
-// 当 bundle 正常加载而不报错；把库能力注册成真正的 DSH 工具留待后续步骤。
-export function apply() {}
+// ---------------------------------------------------------------------------
+// DSH Host 工具注册：把离线库能力暴露为真正的 DSH 工具。apply(ctx) 通过优雅探测
+// ctx.tools.register 挂载；探测不到时保持空 apply 行为（契约测试 apply() 无参不抛）。
+// 命名导出（tokenize / toolIndex / selectTools / planDag）保持不变，供 AGO 管线直接 import。
+// ---------------------------------------------------------------------------
+
+const ragSelectTool = {
+  name: 'tool_rag_select',
+  description:
+    '在给定工具列表中，用 BM25（英文小写词 + 中文 bigram）为任务文本检索最相关的 top-k 工具。',
+  parameters: {
+    type: 'object',
+    properties: {
+      task: { type: 'string', description: '要匹配的任务/查询文本' },
+      tools: {
+        type: 'array',
+        description: '候选工具列表，每项含 name、description、可选 schema',
+        items: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: '工具名' },
+            description: { type: 'string', description: '工具描述' },
+            schema: { type: 'object', description: '可选：工具的 JSON Schema 描述' },
+          },
+          required: ['name'],
+        },
+      },
+      k: { type: 'number', description: '返回条数，默认 3' },
+    },
+    required: ['task', 'tools'],
+  },
+  output: {
+    schema: {
+      type: 'object',
+      properties: {
+        matches: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string', description: '匹配到的工具名' },
+              score: { type: 'number', description: 'BM25 相关度得分' },
+            },
+            required: ['name', 'score'],
+          },
+        },
+      },
+      required: ['matches'],
+    },
+    render: (args, value) => {
+      const matches = Array.isArray(value?.matches) ? value.matches : [];
+      const text = matches.length
+        ? matches.map((m) => `${m?.name}\t${Number(m?.score ?? 0).toFixed(3)}`).join('\n')
+        : '(no matches)';
+      return [{ type: 'text', text }];
+    },
+  },
+  execute: async (args) => {
+    const task = String(args?.task ?? '');
+    const tools = Array.isArray(args?.tools) ? args.tools : [];
+    const k = args?.k != null ? Math.max(1, args.k | 0) : 3;
+    const index = toolIndex(tools);
+    return { matches: selectTools(task, index, k) };
+  },
+};
+
+const ragPlanDagTool = {
+  name: 'tool_rag_plan_dag',
+  description:
+    '把一组工具调用规划成按依赖（显式 dependsOn + 资源读写冲突）分层的 DAG，返回可并行的分层执行顺序。',
+  parameters: {
+    type: 'object',
+    properties: {
+      toolCalls: {
+        type: 'array',
+        description: '工具调用列表，每项含 id、name、可选 args、可选 dependsOn',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: '调用 id' },
+            name: { type: 'string', description: '工具名' },
+          },
+          required: ['id', 'name'],
+        },
+      },
+    },
+    required: ['toolCalls'],
+  },
+  output: {
+    schema: {
+      type: 'object',
+      properties: {
+        layers: { type: 'array', description: '每层可并行执行的 id 列表', items: { type: 'array', items: { type: 'string' } } },
+        order: { type: 'array', description: '拓扑排序后的 id 顺序', items: { type: 'string' } },
+        hasCycle: { type: 'boolean', description: '是否存在依赖环' },
+      },
+      required: ['layers', 'order', 'hasCycle'],
+    },
+    render: (args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
+  },
+  execute: async (args) => {
+    const raw = Array.isArray(args?.toolCalls) ? args.toolCalls : [];
+    const toolCalls = raw.map((c) => {
+      const id = String(c?.id ?? '');
+      const d = c?.dependsOn;
+      return { ...c, id, dependsOn: d == null ? undefined : Array.isArray(d) ? d.map(String) : String(d) };
+    });
+    return planDag(toolCalls);
+  },
+};
+
+export const inject = ['tools'];
+
+export function apply(ctx) {
+  if (typeof ctx?.tools?.register !== 'function') return;
+  ctx.tools.register(ragSelectTool);
+  ctx.tools.register(ragPlanDagTool);
+}

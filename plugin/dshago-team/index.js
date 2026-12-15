@@ -206,8 +206,76 @@ export function dispatch(tasks, workers) {
   return { layers, unassigned };
 }
 
-// Host 面为空：本包是离线 Contract Net + blackboard 任务分配库（Blackboard /
-// ContractNet / BudgetBucket / dispatch），通过命名导出供 AGO 管线调用，自身不注册
-// Host service / Client 模块。空 apply 只是让 DSH 把它当 bundle 正常加载而不报错；
-// 注册成真正的 DSH 工具留待后续步骤。
-export function apply() {}
+// ---------------------------------------------------------------------------
+// DSH Host 工具注册：把离线任务分配库暴露为真正的 DSH 工具。命名导出保持不变。
+// ---------------------------------------------------------------------------
+
+const teamDispatchTool = {
+  name: 'team_dispatch',
+  description:
+    '把带依赖的任务集合按 Contract Net（能力匹配 + 成本 + 负载）+ 预算桶分配到一组 worker，返回分层执行计划与未分配项。',
+  parameters: {
+    type: 'object',
+    properties: {
+      tasks: {
+        type: 'array',
+        description: '任务列表，每项含 id、可选 deps/priority/cost/requires',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: '任务 id' },
+          },
+          required: ['id'],
+        },
+      },
+      workers: {
+        type: 'array',
+        description: 'worker 列表，每项含 id、可选 skills|abilities/cost/load/budget/refillPerSec',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: 'worker id' },
+          },
+          required: ['id'],
+        },
+      },
+    },
+    required: ['tasks', 'workers'],
+  },
+  output: {
+    schema: {
+      type: 'object',
+      properties: {
+        layers: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              layer: { type: 'array', items: { type: 'object' } },
+            },
+            required: ['layer'],
+          },
+        },
+        unassigned: { type: 'array', items: { type: 'object' } },
+      },
+      required: ['layers', 'unassigned'],
+    },
+    render: (args, value) => {
+      const layers = Array.isArray(value?.layers) ? value.layers : [];
+      const unassigned = Array.isArray(value?.unassigned) ? value.unassigned : [];
+      return [{ type: 'text', text: JSON.stringify({ layers, unassigned }, null, 2) }];
+    },
+  },
+  execute: async (args) => {
+    const tasks = (Array.isArray(args?.tasks) ? args.tasks : []).filter((t) => t && t.id != null);
+    const workers = (Array.isArray(args?.workers) ? args.workers : []).filter((w) => w && w.id != null);
+    return dispatch(tasks, workers);
+  },
+};
+
+export const inject = ['tools'];
+
+export function apply(ctx) {
+  if (typeof ctx?.tools?.register !== 'function') return;
+  ctx.tools.register(teamDispatchTool);
+}

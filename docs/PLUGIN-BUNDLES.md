@@ -13,21 +13,24 @@
 | `dshago-team` | 离线库 | Contract Net + blackboard 任务分配（`Blackboard`/`ContractNet`/`BudgetBucket`/`dispatch`）。 |
 | `dshago-context-curator` | 离线库 | Radix 前缀缓存 + 上下文稳定性 curator（`RadixTree`/`stablePrefixCheck`/`cacheAwareOrder`/`estimateSavings`）。 |
 
-## 为什么离线库也要 `apply()`
+## 离线库的 `apply()`：注册真实 DSH 工具
 
-DSH 的 bundle 加载器在加载每个 bundle 时会调用其 `index.js` 导出的 `apply()`。离线库
-自身不注册任何 Host service / Client 模块，因此它的 `apply()` 是**空的**：
-
-- 它的能力通过**命名导出**（函数/类）暴露给 AGO 管线直接 `import` 使用；
-- 空 `apply()` 只为让 DSH 能把它当 bundle 正常加载而不报错。
-
-这 4 个离线库的 `index.js` 末尾因此都加了：
+DSH 的 bundle 加载器会调用 `index.js` 导出的 `apply()`。4 个离线库除保留**命名导出**
+（供 AGO 管线直接 `import`）外，`apply()` 现在把库能力注册成 DSH 可调用的真实工具：
 
 ```js
-export function apply() {}
+export const inject = ['tools'];
+
+export function apply(ctx) {
+  if (typeof ctx?.tools?.register !== 'function') return; // 无 tools 时保持空 apply 不抛
+  ctx.tools.register(someTool);
+}
 ```
 
-官方 UI bundle `dshago-reasoning-modes` 的空 `apply()` 同理：它的 Host 行只是让 Client
+- `ctx.tools.register` 是 DSH 的 ToolsService；优雅探测保证契约测试 `apply()`（无参）仍不抛；
+- 每个工具的注册细节、入参/返回签名、schema 约束见 `docs/PLUGIN-TOOLS.md`。
+
+官方 UI bundle `dshago-reasoning-modes` 的 `apply()` 保持为空：它的 Host 行只是让 Client
 模块进入 Loader，实际行为都在 Client 侧。
 
 ## bundle 契约
@@ -42,7 +45,8 @@ export function apply() {}
 - `test/*.test.mjs`：单元测试（`node --test`）。
 
 契约测试：`node scripts/plugin-bundle-test.mjs`，校验 4 个离线库的 `apply()` 可调用、
-patch 文件存在、`cordis.patch.yml` 的 id/name 与包名一致。
+patch 文件存在、`cordis.patch.yml` 的 id/name 与包名一致；工具注册/调用另见
+`node scripts/plugin-tools-test.mjs`（见 `docs/PLUGIN-TOOLS.md`）。
 
 ## 打包进 runtime
 
@@ -53,8 +57,15 @@ patch 文件存在、`cordis.patch.yml` 的 id/name 与包名一致。
 
 之后 runtime 内即可 `import` 它们的命名导出。
 
-## 后续步骤
+## 工具注册状态
 
-目前 4 个离线库只是“可加载的库”，尚未注册成 DSH 真正可调用的工具。下一步是给每个库
-补一个 Host/Client 入口，把 `toolIndex`/`selectTools`、`SkillStore`、`ContractNet`、
-`RadixTree` 等能力注册为 DSH 工具（Tool）或服务，供 Agent 在任务中调用。
+4 个离线库已完成真实工具注册（8 个工具，详见 `docs/PLUGIN-TOOLS.md`）：
+
+| 插件 | 工具 |
+| --- | --- |
+| `dshago-tool-rag` | `tool_rag_select`、`tool_rag_plan_dag` |
+| `dshago-skills` | `skill_add`、`skill_search`、`skill_extract` |
+| `dshago-team` | `team_dispatch` |
+| `dshago-context-curator` | `cache_savings`、`stable_prefix_check` |
+
+待办：在真实 runtime/APK 中验证 `ctx.tools` 注入与工具在 Agent 工具列表中的可见性。
