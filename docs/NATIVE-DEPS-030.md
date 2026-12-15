@@ -60,6 +60,6 @@ node v26.14.0 android arm64 abi 147
 ## 实施结果（2026-12-15，已上真机）
 
 - **require-builtin**：CI（`.github/workflows/build-dsh-android-addons.yml`，NDK r27c）成功产出 `require_builtin.node`（250,432 B，AArch64 ELF）→ 放 `vendor-current/.../build/napi/napi-v9-android-arm64/`；真机 bionic node `require()` 与 `requireBuiltin('internal/modules/cjs/loader')` 均成功；DSH 0.3.0 启动通过；应用内 `/apply` 升级 0.2.3→0.3.0 成功。
-- **koffi**：`koffi@3.5.0` + `@koromix/koffi-android-arm64@3.5.0` 已打进 runtime-20261220；真机 `require('koffi').version === '3.5.0'` 且 DSH 0.3.0 启动/工具正常（`dsh-fs-local` 声明 3.1.1，实测 3.5.0 兼容）。
+- **koffi**：`koffi@3.5.0` + `@koromix/koffi-android-arm64@3.5.0` 已打进 runtime（当前 `runtime-20261222`）；真机 `require('koffi').version === '3.5.0'` 且 DSH 0.3.0 启动/工具正常（`dsh-fs-local` 声明 3.1.1，实测 3.5.0 兼容）。
 - **node-pty / sharp / sherpa-onnx / node-addon-system**：仍按本报告降级（终端 pipe；图片/本地语音不可用；SQLite 用 jsonl 兜底）。
 - **pnpm/插件市场**：bionic 上 `dsh plugin add`（pnpm 9/10/8）安装 `@deepseek-ai/*` workspace 报 `Worker pnpm#N exited with code 1`（未定位）；连接器/IM 改用 npm 安装到 profile + 手写 bundles 列表，已真机激活。

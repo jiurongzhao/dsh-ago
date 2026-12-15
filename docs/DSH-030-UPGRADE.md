@@ -76,7 +76,7 @@
 | 项 | 值 |
 |---|---|
 | runtime | `runtime-20261222`：`.tar.zst` 221,462,949 B / sha256 `fce1971c…`；in-app 更新用 `.tar.gz` 305,229,079 B / sha256 `fc8cc11c…` |
-| APK | 1,472,876,552 B / sha256 `24944e59…`（`runtime_mode=bundled`，含 runtime-20261222） |
+| APK | **1,500,631,048 B / sha256 `79d9ee53…197d34`**（`runtime_mode=bundled`，含 `runtime-20261222`） |
 | 原生扩展 | `vendor-current/node_modules/node-addon-require-builtin/build/napi/napi-v9-android-arm64/require_builtin.node`（NDK r27c 交叉编译，见 `docs/ANDROID-ADDONS.md`） |
 | koffi | 3.5.0 + `@koromix/koffi-android-arm64@3.5.0`（bionic 加载 OK） |
 
@@ -132,8 +132,8 @@
 
 ### 第三轮（最终）：runtime-20261222 / APK 79d9ee53
 
-- 真机 `/apply` 实测：`runtime-20261221` 升级成功（下载 339MB/3MB/s、解压 37600 文件/816MB、切换、健康检查通过）；`runtime-20261222` 复测时 **10s 健康检查超时误判**（DSH 实际约 10–20s 就绪，随后 8080=200、e2e 9/2/0），且同名 target 导致无回滚点 → 已将 `RuntimeUpdater.HEALTH_TIMEOUT_MS` 由 **10s → 45s**（`onProgress` 文案同步），并重新构建 APK。
+- 真机 `/apply` 实测：首轮中间包 `runtime-20261221` 升级成功（下载 339MB/3MB/s、解压 37600 文件/816MB、切换、健康检查通过）；`runtime-20261222` 复测时 **10s 健康检查超时误判**（DSH 实际约 10–20s 就绪，随后 8080=200、e2e 9/2/0），且同名 target 导致无回滚点 → 已将 `RuntimeUpdater.HEALTH_TIMEOUT_MS` 由 **10s → 45s**（`onProgress` 文案同步），并重新构建 APK。
 - `runtime-20261222` 内容核对：`server/start.js` sha `0fc08d3b…`、`connectors-provision.js` sha `6d0c1d95…` 与仓库一致；`bin/worker.js`、`connectors/SHA256SUMS`、`node-pty/prebuilds/android-arm64/pty.node` 均在包内。
 - 真机验证（runtime-20261222）：7 连接器 + IM 激活无 `did not activate`；`node-pty` spawn `/system/bin/sh` → `PTY_OK` + `/dev/pts/0`；`dsh plugin add -w @deepseek-ai/dsh-notion`（shipped runtime）→ EXIT=0；e2e **9 PASS/2 SKIP/0 FAIL**。
-- 最终 APK：**1,500,631,048 B** / sha256 `79d9ee53…197d34`；`runtime-20261222` `.tar.gz` 339,024,269 B / sha `485e2a88…`；`.tar.zst` 249,219,045 B / sha `ebb12b85…`。
+- 最终 APK：**1,500,631,048 B** / sha256 `79d9ee53…197d34`，已真机安装：zstd 解压 37600 文件→新 runtime 健康检查约 20s→8080=200；`.initialized` runtimeLen=249219045；6 插件 + 7 连接器 + IM 全激活、无 `did not activate`；`runtime-20261222` `.tar.gz` 339,024,269 B / sha `485e2a88…`；`.tar.zst` 249,219,045 B / sha `ebb12b85…`。
 - 说明：`RuntimeUpdater` 以清单 version 命名 target；对"同版本重装"（version 相同）无回滚点；正常跨版本升级（0.2.3→0.3.0）有回滚点，已实测两次自动回滚。连接器首次启动/重启后生效；`.npmrc` seed 仅影响 `profiles/*`（跳过 `node_modules`）。
