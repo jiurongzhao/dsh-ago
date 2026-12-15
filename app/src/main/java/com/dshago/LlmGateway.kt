@@ -386,17 +386,20 @@ object LlmGateway {
     @Volatile private var draining: Boolean = false
     @Volatile private var sjfEnabled: Boolean = false
 
-    // ---- Wave4 第二批接线（默认全部关闭，/llm/config 可开，catch 回退 legacy）----
+    // ---- Wave4 第二批接线（guard/compressVerify/cacheIndex/sprt 默认开，其余默认关，/llm/config 可单项回滚）----
     @Volatile private var traceEnabled: Boolean = false
     @Volatile private var tracePath: String = ""
     @Volatile private var traceLines: Long = 0
-    @Volatile private var cacheIndexEnabled: Boolean = false
+    @Volatile private var cacheIndexEnabled: Boolean = true
     private val cacheIndex = CacheIndex()
-    @Volatile private var llmGuardEnabled: Boolean = false
+    @Volatile private var cacheIndexHits: Long = 0
+    @Volatile private var cacheIndexMisses: Long = 0
+    @Volatile private var cacheIndexEvictions: Long = 0
+    @Volatile private var llmGuardEnabled: Boolean = true
     @Volatile private var guardBlocked: Long = 0
-    @Volatile private var compressVerifyEnabled: Boolean = false
+    @Volatile private var compressVerifyEnabled: Boolean = true
     @Volatile private var compressVerifyFailed: Long = 0
-    @Volatile private var routePolicy: String = "off"
+    @Volatile private var routePolicy: String = "sprt"
     @Volatile private var routePolicyDecisions: Long = 0
     private val spr: Sprt = Sprt(0.5, 0.9)
     @Volatile private var bandit: AdaptiveRouter.LinUcb? = null
@@ -614,7 +617,21 @@ object LlmGateway {
 
     fun memoryRetrieve(query: String, k: Int): String {
         if (!memoryEnabled || query.isBlank()) return ""
-        return runCatching { memoryOs.pageIn(query, k.coerceIn(1, 16)) }.getOrDefault("")
+        return runCatching {
+            val kk = k.coerceIn(1, 16)
+            val base = memoryOs.pageIn(query, kk)
+            // 补充当前有效事实（activeFacts 只含未闭合的双时态边，pageIn 不扫 facts）
+            val factLines = memoryOs.activeFacts()
+                .map { f -> "${f.subject} ${f.predicate} ${f.obj}" to RaptorMemory.similarity("${f.subject} ${f.predicate} ${f.obj}", query) }
+                .filter { it.second > 0.0 }
+                .sortedByDescending { it.second }
+                .take(kk)
+                .map { it.first }
+            val merged = LinkedHashSet<String>()
+            if (base.isNotBlank()) merged.addAll(base.split('\n'))
+            merged.addAll(factLines)
+            merged.take(kk).joinToString("\n")
+        }.getOrDefault("")
     }
 
     fun startDrain() { draining = true }
@@ -718,12 +735,23 @@ object LlmGateway {
 
     private fun trimCacheLocked() {
         while (cache.size > cacheMax) {
-            // 淘汰：频率最低者（TinyLFU 近似），同频按 LRU 顺序（访问序 map 的第一个）
             var victim: String? = null
-            var victimFreq = Int.MAX_VALUE
-            for (k in cache.keys) {
-                val f = cmEstimate(k)
-                if (f < victimFreq) { victimFreq = f; victim = k }
+            if (cacheIndexEnabled) {
+                // S3-FIFO 优先：取一个仍存在于 cache 的 victim（索引可能有残留 key，跳过）
+                var attempts = 0
+                while (attempts < cache.size + 4) {
+                    attempts++
+                    val cand = runCatching { cacheIndex.evict() }.getOrNull() ?: break
+                    if (cand != null && cache.containsKey(cand)) { victim = cand; cacheIndexEvictions++; break }
+                }
+            }
+            if (victim == null) {
+                // 回退：频率最低者（TinyLFU 近似），同频按 LRU 顺序（访问序 map 的第一个）
+                var victimFreq = Int.MAX_VALUE
+                for (k in cache.keys) {
+                    val f = cmEstimate(k)
+                    if (f < victimFreq) { victimFreq = f; victim = k }
+                }
             }
             victim?.let { cache.remove(it) } ?: break
         }
@@ -808,6 +836,12 @@ object LlmGateway {
         val ctx0 = ctxRef.get()
         if (ctx0 != null) {
             val seen = HashSet<String>(candidates)
+            val ciCands = HashSet<String>()
+            if (cacheIndexEnabled) {
+                // CacheIndex（加权 MinHash+LSH）召回补充候选：仅扩充 seen，不改变 top1/top2+极性门控
+                val q = runCatching { cacheIndex.query(text, 8) }.getOrNull()
+                if (q != null) for ((ck, _) in q) { ciCands.add(ck); seen.add(ck) }
+            }
             for ((ck, e) in cache) if (e.text.isNotBlank()) seen.add(ck)
             val scored = ArrayList<Pair<String, Double>>(seen.size)
             for (ck in seen) {
@@ -824,9 +858,13 @@ object LlmGateway {
                 if (be != null && top1 >= semanticMinSim && top1 - top2 >= semanticMargin &&
                     (!semanticVerify || polaritySig(text) == polaritySig(be.text))) {
                     cacheSemanticHits.incrementAndGet()
+                    if (cacheIndexEnabled && ciCands.contains(bk)) cacheIndexHits++
                     return be
                 }
                 cacheSemanticRejected.incrementAndGet()
+                if (cacheIndexEnabled) cacheIndexMisses++
+            } else if (cacheIndexEnabled) {
+                cacheIndexMisses++
             }
         }
         null
@@ -838,7 +876,10 @@ object LlmGateway {
         cache[key] = CacheEntry(body, System.currentTimeMillis(), routed, sig, text)
         for (bk in bandKeys(sig)) lsh.getOrPut(bk) { ArrayList() }.add(key)
         trimCacheLocked()
-        if (cacheIndexEnabled) runCatching { cacheIndex.add(key, text) }
+        if (cacheIndexEnabled) runCatching {
+            cacheIndex.add(key, text)
+            cacheIndex.put(key)
+        }
     }
 
     /**
@@ -1042,7 +1083,12 @@ object LlmGateway {
         .put("sjfQueue", jobQueue.size)
         .put("inFlight", inFlight.get())
         .put("traceEnabled", traceEnabled)
+        .put("tracePath", tracePath)
+        .put("traceLines", traceLines)
         .put("cacheIndexEnabled", cacheIndexEnabled)
+        .put("cacheIndexHits", cacheIndexHits)
+        .put("cacheIndexMisses", cacheIndexMisses)
+        .put("cacheIndexEvictions", cacheIndexEvictions)
         .put("llmGuardEnabled", llmGuardEnabled)
         .put("guardBlocked", guardBlocked)
         .put("compressVerifyEnabled", compressVerifyEnabled)
@@ -1287,10 +1333,10 @@ object LlmGateway {
             }
             compressAlgoAutoFallback = p.getBoolean("cfg.compressAlgoAutoFallback", true)
             traceEnabled = p.getBoolean("cfg.traceEnabled", false)
-            cacheIndexEnabled = p.getBoolean("cfg.cacheIndexEnabled", false)
-            llmGuardEnabled = p.getBoolean("cfg.llmGuardEnabled", false)
-            compressVerifyEnabled = p.getBoolean("cfg.compressVerifyEnabled", false)
-            routePolicy = (p.getString("cfg.routePolicy", "off") ?: "off").let { if (it in setOf("off", "sprt", "bandit")) it else "off" }
+            cacheIndexEnabled = p.getBoolean("cfg.cacheIndexEnabled", true)
+            llmGuardEnabled = p.getBoolean("cfg.llmGuardEnabled", true)
+            compressVerifyEnabled = p.getBoolean("cfg.compressVerifyEnabled", true)
+            routePolicy = (p.getString("cfg.routePolicy", "sprt") ?: "sprt").let { if (it in setOf("off", "sprt", "bandit")) it else "sprt" }
             memoryEnabled = p.getBoolean("cfg.memoryEnabled", false)
             if (!p.contains("cfg.budgetTokens")) { lastLoadError = "no-cfg-keys"; return }
             budgetTokens = p.getLong("cfg.budgetTokens", budgetTokens)
