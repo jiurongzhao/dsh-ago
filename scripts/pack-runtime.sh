@@ -568,9 +568,15 @@ do_loose() {
     fi
   fi
   mkdir -p "$LOOSE_DIR/server"
-  for entry in start.js mcp-server.mjs acp-server.mjs memory-store.mjs workspace-snapshots.mjs repo-map.mjs package.json node_modules; do
+  for entry in start.js connectors-provision.js mcp-server.mjs acp-server.mjs memory-store.mjs workspace-snapshots.mjs repo-map.mjs package.json node_modules; do
     cp -aL "$SERVER_SRC/$entry" "$LOOSE_DIR/server/$entry"
   done
+  if [ -d "$CONNECTORS_SRC" ] && [ -f "$CONNECTORS_SRC/SHA256SUMS" ]; then
+    cp -a "$CONNECTORS_SRC" "$LOOSE_DIR/connectors"
+    chmod -R a+rX "$LOOSE_DIR/connectors" 2>/dev/null || true
+  else
+    echo "==> 警告：缺 $CONNECTORS_SRC（先跑 scripts/fetch-connectors-android.sh），松散 runtime 将不含连接器 CLI/skills"
+  fi
   cp -aL "$VENDOR_SRC" "$LOOSE_DIR/vendor-current"
   mkdir -p "$LOOSE_DIR/plugin" "$LOOSE_DIR/node_modules/@dshago"
   for name in "${PLUGIN_NAMES[@]}"; do

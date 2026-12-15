@@ -42,9 +42,10 @@ prebuilt 缓存进入 runtime：
 启动后 SHA 变化会自动同步到 `files/connectors`，已有登录态（`$HOME/.wecom`、`~/.dws`、`~/.tmeet`）
 与 dws 缓存保留。**回滚**：装回旧 APK/runtime 即可；若旧 runtime 不带 `connectors/`，启动不会改写
 现有 `files/connectors`，已装连接器仍可用；若需恢复旧版连接器，重新放入旧 `files/connectors` 并对
-该目录执行 `chown -R 10110:10110`。注意：`scripts/release-runtime.sh` 当前打包清单**未包含**
-`connectors/` 与 `connectors-provision.js`，App 内热更新 runtime 前需先补齐该脚本，否则新 runtime
-不会携带连接器（`start.js` 的 require 也会缺失）。
+该目录执行 `chown -R 10110:10110`。App 内热更新 runtime 使用 `scripts/release-runtime.sh`：其
+打包清单与 `manifest.json` 的必需文件已包含 `connectors/`、`server/connectors-provision.js` 及
+`connectors/skills/wecom/wecomcli-sheet/SKILL.md` 等条目；缺 prebuilt 时仅告警并打出不含连接器的
+runtime，因此发布前需确认 `server/prebuilt/connectors/connectors/SHA256SUMS` 存在。
 
 ## 结论一览
 

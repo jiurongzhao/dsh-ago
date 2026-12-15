@@ -2,15 +2,15 @@
   "schema": 1,
   "version": "0.3.0-rc.2",
   "minSdk": 29,
-  "url": "http://39.106.131.12/runtime-20261221.tar.gz",
-  "size": 339008530,
-  "sha256": "67353026d073880925dcc97082cac660604f92658df0c27cb01f5eadc270d0da",
+  "url": "http://39.106.131.12/runtime-20261222.tar.gz",
+  "size": 339024269,
+  "sha256": "485e2a886def4f3cfedbb9ba84d2d5a04dcee6f1846cb3ea17d2df7cbf980159",
   "filename": "runtime.tar.gz",
-  "unpackedBytes": 998264101,
+  "unpackedBytes": 998264994,
   "requiredFreeBytes": 2000000000,
   "notes": [
-    "DSH 0.3.0-rc.2 升级 + Android 原生扩展（require-builtin napi-v9）+ koffi 3.5.0",
-    "新增：pnpm worker.js（修复插件市场安装）、profile .npmrc seed（ignore-scripts）、连接器 CLI/skills 运行时（企微/钉钉/腾讯会议）与 node-pty PTY",
-    "tar.gz 资产（RuntimeUpdater 内置 gzip 解压，兼容旧版 App）；node v26.14.0 随包"
+    "DSH 0.3.0-rc.2 + Android require-builtin + koffi 3.5.0",
+    "pnpm worker.js（修复插件市场）+ profile .npmrc seed；连接器 CLI/skills 运行时（7 连接器+IM）；node-pty Android PTY",
+    "本轮修复：.npmrc seed 跳过 profiles/node_modules；connectors 旧目录清理失败降级告警；tar.gz 资产（RuntimeUpdater gzip 解压）"
   ]
 }

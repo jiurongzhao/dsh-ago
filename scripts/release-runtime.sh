@@ -434,7 +434,7 @@ write_manifest() { # write_manifest <url>
 ${PLUGIN_CONTENTS}    "connectors/bin-wecom/wecom-cli",
     "connectors/bin-tmeet/tmeet",
     "connectors/bin-dws/dws",
-    "connectors/skills/wecom/wecomcli-cli/SKILL.md",
+    "connectors/skills/wecom/wecomcli-sheet/SKILL.md",
     "control/hook.mjs",
     "control/policy.json",
     "control/atoms.json",
