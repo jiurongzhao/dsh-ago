@@ -1,6 +1,6 @@
 # 文档总索引（docs/INDEX）
 
-本索引收录 `docs/` 下的全部 118 篇 Markdown 文档（不含本索引自身），按主题分为 10 类，每篇给出一句话说明与状态标签。内容概括均依据各文档正文或文档头部的状态说明，未做推测性补充。
+本索引收录 `docs/` 下的全部 119 篇 Markdown 文档（不含本索引自身），按主题分为 10 类，每篇给出一句话说明与状态标签。内容概括均依据各文档正文或文档头部的状态说明，未做推测性补充。
 
 ## 状态标签说明
 
@@ -129,6 +129,7 @@
 
 ## 7. 构建、发布与更新
 
+- [DOWNLOAD-MIRRORS.md](DOWNLOAD-MIRRORS.md) — GitHub 下载加速源实测（ghfast/gh-proxy/直连/并行 Range）、`scripts/fetch-github-asset.sh` 用法、校验清单与安全限制。 `active`
 - [CONNECTORS-ANDROID.md](CONNECTORS-ANDROID.md) — 官方连接器（企微/钉钉/腾讯会议/飞书/Notion/腾讯文档/Linear）在 Android/bionic 的 CLI 适配、binDir/skillsDir 配置、运行时 provisioning；Telegram 无包。 `active`
 - [NODE-PTY-ANDROID.md](NODE-PTY-ANDROID.md) — node-pty Android arm64 交叉编译（NDK r27c、静态 libc++、bionic openpty shim）、落位与验证。 `active`
 - [PLUGIN-INSTALL-ANDROID.md](PLUGIN-INSTALL-ANDROID.md) — Android 插件市场 pnpm 修复（worker.js 缺失根因）与 profile `.npmrc` ignore-scripts seed。 `active`

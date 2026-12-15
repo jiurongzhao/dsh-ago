@@ -492,6 +492,7 @@ App 内网关监听 `127.0.0.1:18091`（基址，占用时顺延），提供 Ope
 
 - [`docs/SELF-CONTAINED.md`](docs/SELF-CONTAINED.md)：Android 自包含运行时（bionic node）
 - [`docs/ENGINE-UPGRADE.md`](docs/ENGINE-UPGRADE.md)、[`docs/RUNTIME-UPDATE.md`](docs/RUNTIME-UPDATE.md)、[`docs/UPDATE.md`](docs/UPDATE.md)：事务升级与更新通道
+- [`docs/DOWNLOAD-MIRRORS.md`](docs/DOWNLOAD-MIRRORS.md)：GitHub 下载加速源实测与 `scripts/fetch-github-asset.sh`（并行分片/校验）
 - [`docs/BUILD.md`](docs/BUILD.md)、[`docs/MANUAL-BUILD.md`](docs/MANUAL-BUILD.md)：从零构建 APK
 - [`docs/VERIFY.md`](docs/VERIFY.md)、[`docs/REGRESSION.md`](docs/REGRESSION.md)：冒烟验证与回归记录
 - [`docs/RELEASE.md`](docs/RELEASE.md)：GitHub 发布流程

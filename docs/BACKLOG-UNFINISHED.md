@@ -57,6 +57,6 @@
 
 ## P3 — 发布与运维
 
-- **镜像可能失效**：`39.106.131.12` 与云手机同生命周期，可能下线；权威源为 GitHub Releases（APK `apk-latest`、`runtime-20261222` 含 `.tar.zst`/`.tar.gz`/connectors 归档/校验和）。计划：把 `runtime/manifest.json` 资产 URL 或清单回退做到 GitHub；文档中明确镜像仅加速。
+- **镜像可能失效**：`39.106.131.12` 与云手机同生命周期，可能下线；权威源为 GitHub Releases（APK `apk-latest`、`runtime-20261222` 含 `.tar.zst`/`.tar.gz`/connectors 归档/校验和）。已补：`scripts/fetch-github-asset.sh`（并行 Range + 加速源回退 + size/sha256 校验）与 `docs/DOWNLOAD-MIRRORS.md`（实测可用性、校验清单）。计划：把 `runtime/manifest.json` 资产 URL 多源回退做到 GitHub；文档中明确镜像仅加速。
 - **资产归档**：`connectors-android-arm64.tar.zst` 与 `runtime-20261222.tar.gz` 已补传 GitHub Release；`server/prebuilt/connectors/` 仍不入库（用 `scripts/fetch-connectors-android.sh` 重建，缓存/网络依赖需验证）。
 - **未完成的功能级需求**（如后续用户提出）：CUA 替代方案、Telegram IM、原生图片/语音、S3-FIFO/RAPTOR 树检索接线（记录于 `docs/INTEGRATION-GATEWAY2.md`）。
