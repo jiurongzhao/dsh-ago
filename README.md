@@ -168,7 +168,7 @@
 | 下载地址（GitHub，权威） | <https://github.com/jiurongzhao/dsh-ago/releases/download/apk-latest/com.dshago.apk> |
 | 镜像地址（可能滞后，**以 GitHub 为准**） | <http://39.106.131.12/com.dshago.apk> |
 | 大小 | **1,433,821,192 字节** |
-| SHA-256 | `04f2bf78cf950f9cecfedf3fc0cf91710810f138c70c058e53c832fe9fb6bdb2` |
+| SHA-256 | `8bb56097e3926b094068ddbf82af5738ad8a40201c0ac2ff89dcf9fd440be8c5` |
 | 安装所需空闲空间 | **≥ 3 GB** |
 
 ### 校验并安装
@@ -182,7 +182,7 @@ curl -fL --retry 3 -o com.dshago.apk \
 ls -l com.dshago.apk
 # 期望：1433821192 字节
 sha256sum com.dshago.apk
-# 期望：04f2bf78cf950f9cecfedf3fc0cf91710810f138c70c058e53c832fe9fb6bdb2
+# 期望：8bb56097e3926b094068ddbf82af5738ad8a40201c0ac2ff89dcf9fd440be8c5
 ```
 
 Windows 可用 `certutil -hashfile com.dshago.apk SHA256` 校验。
