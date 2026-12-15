@@ -1329,7 +1329,8 @@ function ensureProfileNpmrc() {
     const names = ['web'];
     try {
       for (const entry of fs.readdirSync(profilesRoot, { withFileTypes: true })) {
-        if (entry.isDirectory() && !names.includes(entry.name)) names.push(entry.name);
+        // profiles/node_modules 是依赖目录不是 profile（往里写 .npmrc 会 EACCES 噪音）
+        if (entry.isDirectory() && entry.name !== 'node_modules' && !entry.name.startsWith('.') && !names.includes(entry.name)) names.push(entry.name);
       }
     } catch { /* profiles 根不存在（全新安装）：仅 seed 默认 web */ }
     for (const name of names) {

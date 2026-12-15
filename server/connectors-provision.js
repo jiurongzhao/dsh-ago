@@ -104,9 +104,10 @@ function syncConnectors(runtimeRoot, log = console.warn) {
     fs.cpSync(src, tmp, { recursive: true });
     preserveRuntimeCache(src, dest, tmp);
     normalizeModes(tmp);
-    if (fs.existsSync(dest)) { fs.rmSync(old, { recursive: true, force: true }); fs.renameSync(dest, old); movedOld = true; }
+    if (fs.existsSync(dest)) { try { fs.rmSync(old, { recursive: true, force: true }); } catch {} fs.renameSync(dest, old); movedOld = true; }
     fs.renameSync(tmp, dest);
-    if (movedOld) fs.rmSync(old, { recursive: true, force: true });
+    // 旧目录清理失败（如历史 root 属主残留导致 app uid 无法删）：保留旧目录并告警，不回滚新目录。
+    if (movedOld) { try { fs.rmSync(old, { recursive: true, force: true }); } catch (e) { log(`[start] connectors 旧目录清理失败（可忽略，占用磁盘）：${old}（${e.code || e.message}）`); } }
     log(`[start] connectors 已同步 ${src} → ${dest}`);
   } catch (err) {
     // 目标目录已存在且可用时继续用旧的；都没有则插件会自己报 CLI 缺失。
